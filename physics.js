@@ -11,8 +11,11 @@ export class PhysicsWorld {
     this.failed = false;
     this.world = null;
     this.staticBlockBodies = new Map();
+    this.fixedBodies = new Map();
     this.dynamicBodies = new Map();
+    this.dynamicMeta = new Map();
     this.nextId = 1;
+    this.accumulator = 0;
   }
 
   async init(blocks = []) {
@@ -128,7 +131,39 @@ export class PhysicsWorld {
     );
 
     this.dynamicBodies.set(id, body);
+    this.dynamicMeta.set(id, { halfH: hy, density });
     return id;
+  }
+
+  addFixedBox({ pos, quat, halfExtents, friction = 0.78, restitution = 0.12 }) {
+    if (!this.ready || !this.world) return null;
+    const id = this.nextId++;
+    const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(pos.x, pos.y, pos.z);
+    if (quat) {
+      bodyDesc.setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
+    }
+    const body = this.world.createRigidBody(bodyDesc);
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(
+        Math.max(0.04, halfExtents.x),
+        Math.max(0.04, halfExtents.y),
+        Math.max(0.04, halfExtents.z)
+      )
+        .setFriction(friction)
+        .setRestitution(restitution),
+      body
+    );
+    this.fixedBodies.set(id, body);
+    return id;
+  }
+
+  removeFixedBody(id) {
+    if (!this.world || id == null) return;
+    const body = this.fixedBodies.get(id);
+    if (body) {
+      this.world.removeRigidBody(body);
+      this.fixedBodies.delete(id);
+    }
   }
 
   getBodyState(id) {
@@ -147,6 +182,34 @@ export class PhysicsWorld {
     if (body) {
       this.world.removeRigidBody(body);
       this.dynamicBodies.delete(id);
+      this.dynamicMeta.delete(id);
+    }
+  }
+
+  applyBuoyancy(getWaterSurfaceAt, dt) {
+    if (!this.ready || !this.world || !getWaterSurfaceAt) return;
+    for (const [id, body] of this.dynamicBodies.entries()) {
+      if (body.isSleeping()) continue;
+      const t = body.translation();
+      const surf = getWaterSurfaceAt(t.x, t.y, t.z);
+      if (!surf || surf.depth <= 0.02) continue;
+      const meta = this.dynamicMeta.get(id);
+      const halfH = meta ? meta.halfH : 0.15;
+      const submerged = surf.surfaceY - (t.y - halfH);
+      if (submerged <= 0) continue;
+      const frac = Math.min(1.0, submerged / Math.max(0.08, halfH * 2));
+      const mass = body.mass();
+      // Upward Archimedes lift + water drag
+      const lift = mass * 11.2 * frac * dt;
+      const v = body.linvel();
+      body.applyImpulse(
+        {
+          x: -v.x * 0.45 * frac * mass * dt,
+          y: lift - v.y * 0.85 * frac * mass * dt,
+          z: -v.z * 0.45 * frac * mass * dt
+        },
+        true
+      );
     }
   }
 
@@ -198,15 +261,23 @@ export class PhysicsWorld {
 
   step(dt) {
     if (!this.ready || !this.world) return;
-    this.world.timestep = Math.min(0.033, Math.max(0.004, dt));
-    this.world.step();
+    const FIXED_DT = 1 / 60;
+    this.accumulator = Math.min(this.accumulator + Math.max(0, dt), FIXED_DT * 4);
+    this.world.timestep = FIXED_DT;
+    while (this.accumulator >= FIXED_DT) {
+      this.world.step();
+      this.accumulator -= FIXED_DT;
+    }
   }
 
   reset(blocks = []) {
     if (!this.ready) return;
     this.world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
     this.staticBlockBodies.clear();
+    this.fixedBodies.clear();
     this.dynamicBodies.clear();
+    this.dynamicMeta.clear();
+    this.accumulator = 0;
     this._createGround();
     this.syncStaticBlocks(blocks);
   }

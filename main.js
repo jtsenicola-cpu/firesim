@@ -170,7 +170,44 @@ const fireLights = [0, 1, 2].map((f) => {
 
 const { flammables, floorSurfaces, windows, smokeLayers, structuralBlocks, floorTrims } = buildBuilding(scene);
 const physics = new PhysicsWorld();
-physics.init(structuralBlocks);
+
+let cameraShake = 0;
+function addCameraShake(amount) {
+  cameraShake = Math.min(1.0, Math.max(cameraShake, amount));
+}
+
+function registerFurnitureColliders() {
+  if (!physics.ready) return;
+  for (const item of flammables) {
+    if (item.fallen || item.fuel < 0.32 || item.fixedBodyId != null || item.bodyId != null) continue;
+    if (item.isHanging) continue;
+    const box = new THREE.Box3().setFromObject(item.group);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    if (size.x < 0.05 || size.y < 0.05 || size.z < 0.05) continue;
+    item.fixedBodyId = physics.addFixedBox({
+      pos: center,
+      quat: item.group.quaternion,
+      halfExtents: { x: size.x * 0.48, y: size.y * 0.48, z: size.z * 0.48 },
+      friction: 0.72,
+      restitution: 0.15
+    });
+  }
+}
+
+physics.init(structuralBlocks).then((ok) => {
+  if (ok) registerFurnitureColliders();
+});
+
+function getWaterSurfaceAt(x, y, z) {
+  const f = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((y + 0.1) / FLOOR_HEIGHT)));
+  const wf = waterFloors[f];
+  if (!wf) return null;
+  const depth = wf.getDepthAt(x, z);
+  return { depth, surfaceY: f * FLOOR_HEIGHT + depth };
+}
 
 // Reusable tapered parabolic pressurized hose stream mesh (zero per-frame geometry allocation)
 const HOSE_SEGMENTS = 22;
@@ -702,6 +739,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
       if (fractured) {
         spawnBlockFracture(block, hit.point, raycaster.ray.direction);
         physics.applyImpulseAtPoint(hit.point, 2.8, 1.85, 0.4);
+        addCameraShake(0.24);
         for (let i = 0; i < 5; i++) {
           spawnParticle('steam', hit.point.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.8 + Math.random(), (Math.random() - 0.5) * 1.6), block.floor, 1.0);
         }
@@ -815,6 +853,13 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
           item.wetness = Math.min(1.0, item.wetness + 0.09);
           if (item.isHanging && !item.fallen) {
             item.swingVel += (dirX >= 0 ? 1 : -1) * (1.8 + pressureNorm * 1.4);
+          } else if (
+            !item.fallen &&
+            pressureNorm > 0.25 &&
+            item.group.position.distanceTo(pt) < 1.15 &&
+            /Chair|Magazines|Mug|Boxes|Basket|Beanbag|Tool|Lamp|Plant/i.test(item.name)
+          ) {
+            item.fallen = true;
           }
           if (item.burning || item.temp > 120) {
             item.temp -= 55;
@@ -922,6 +967,53 @@ function deformBurningMesh(item, targetChar, elapsed, dt, isHot) {
     item.group.rotation.z = tiltDir * collapse * 0.14;
     item.group.rotation.x = collapse * 0.07;
   }
+}
+
+function triggerBackdraftShockwave(winPos, floor) {
+  audio.playCollapseRumble();
+  addCameraShake(0.75);
+  physics.applyImpulseAtPoint(winPos, 3.4, 2.2, 0.45);
+  for (let i = 0; i < 16; i++) {
+    const outVel = new THREE.Vector3(
+      (Math.random() - 0.5) * 2.4,
+      0.8 + Math.random() * 2.0,
+      -(1.8 + Math.random() * 2.6)
+    );
+    spawnParticle(
+      i % 3 === 0 ? 'smoke' : 'fire',
+      winPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 0.6, -0.15)),
+      outVel,
+      floor,
+      i % 3 === 0 ? 1.15 : 0.95,
+      1.35
+    );
+  }
+  for (let i = 0; i < 10; i++) {
+    spawnParticle(
+      'spark',
+      winPos.clone(),
+      new THREE.Vector3((Math.random() - 0.5) * 3.0, 1.2 + Math.random() * 2.2, -(2.0 + Math.random() * 2.5)),
+      floor,
+      0.13
+    );
+  }
+  for (const item of flammables) {
+    if (item.floor === floor && item.group.position.distanceTo(winPos) < 2.8) {
+      if (item.isHanging && !item.fallen) {
+        item.swingVel += (Math.random() > 0.5 ? 1 : -1) * 4.5;
+      } else if (!item.fallen && !item.name.startsWith('Stairs ') && /Chair|Magazines|Mug|Boxes|Plant|Basket|Beanbag|Tool/i.test(item.name)) {
+        item.fallen = true;
+      }
+    }
+  }
+}
+
+function hasCeilingAbove(x, floor, z) {
+  if (floor >= NUM_FLOORS - 1) {
+    const roof = structuralBlocks.find((b) => b.isRoof);
+    return Boolean(roof && !roof.destroyed);
+  }
+  return getSupportingFloorY(x, (floor + 1) * FLOOR_HEIGHT + 0.1, z) >= (floor + 1) * FLOOR_HEIGHT - 0.1;
 }
 
 const clock = new THREE.Clock();
@@ -1101,6 +1193,16 @@ function stepSimulation(dt, elapsed) {
         item.group.rotation.z = item.swingAngle;
       }
     }
+    if (item.fallen || item.fuel < 0.32) {
+      if (item.fixedBodyId != null) {
+        physics.removeFixedBody(item.fixedBodyId);
+        item.fixedBodyId = null;
+      }
+    }
+    if (!item.fallen && !item.isHanging && /Plant|Lamp/i.test(item.name) && floorTemps[item.floor] > 70) {
+      const draftAmp = Math.min(0.05, ((floorTemps[item.floor] - 70) / 400) * 0.045);
+      item.group.rotation.z = Math.sin(elapsed * 3.8 + item.group.position.x) * draftAmp;
+    }
     if (item.fallen) {
       if (physics.ready && item.bodyId == null) {
         const box = new THREE.Box3().setFromObject(item.group);
@@ -1246,15 +1348,22 @@ function stepSimulation(dt, elapsed) {
       floorTemps[f] = Math.max(22, floorTemps[f] - dt * 8);
     }
 
-    // Thermal glass shattering at 360°C OR wall-support loss detaches window
+    // Thermal glass shattering at 360°C OR wall-support loss detaches window (hinge-break first)
     const win = windows[f];
     if (!win.fallen && win.supportBlock && win.supportBlock.destroyed) {
-      win.fallen = true;
-      if (!win.broken) {
-        win.broken = true;
-        win.glass.visible = false;
-        spawnGlassShards(win.group.position, f);
-        audio.playGlassShatter();
+      if (win.hingeTimer == null) {
+        win.hingeTimer = 0.28;
+        if (!win.broken) {
+          win.broken = true;
+          win.glass.visible = false;
+          spawnGlassShards(win.group.position, f);
+          audio.playGlassShatter();
+        }
+      } else {
+        win.hingeTimer -= dt;
+        win.group.rotation.z += dt * 1.4;
+        win.group.rotation.x += dt * 0.6;
+        if (win.hingeTimer <= 0) win.fallen = true;
       }
     }
     if (win.fallen) {
@@ -1294,51 +1403,7 @@ function stepSimulation(dt, elapsed) {
   const totalActiveFires = fireCounts[0] + fireCounts[1] + fireCounts[2];
   audio.update(totalActiveFires, isPointerDown && tool === 'water');
 
-  function triggerBackdraftShockwave(winPos, floor) {
-  audio.playCollapseRumble();
-  physics.applyImpulseAtPoint(winPos, 3.4, 2.2, 0.45);
-  for (let i = 0; i < 16; i++) {
-    const outVel = new THREE.Vector3(
-      (Math.random() - 0.5) * 2.4,
-      0.8 + Math.random() * 2.0,
-      -(1.8 + Math.random() * 2.6)
-    );
-    spawnParticle(
-      i % 3 === 0 ? 'smoke' : 'fire',
-      winPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 0.6, -0.15)),
-      outVel,
-      floor,
-      i % 3 === 0 ? 1.15 : 0.95,
-      1.35
-    );
-  }
-  for (let i = 0; i < 10; i++) {
-    spawnParticle(
-      'spark',
-      winPos.clone(),
-      new THREE.Vector3((Math.random() - 0.5) * 3.0, 1.2 + Math.random() * 2.2, -(2.0 + Math.random() * 2.5)),
-      floor,
-      0.13
-    );
-  }
-  for (const item of flammables) {
-    if (item.floor === floor && item.group.position.distanceTo(winPos) < 2.8) {
-      if (item.isHanging && !item.fallen) {
-        item.swingVel += (Math.random() > 0.5 ? 1 : -1) * 4.5;
-      } else if (!item.fallen && !item.name.startsWith('Stairs ') && /Chair|Magazines|Mug|Boxes|Plant|Basket|Beanbag|Tool/i.test(item.name)) {
-        item.fallen = true;
-      }
-    }
-  }
-}
-
-function hasCeilingAbove(x, floor, z) {
-  if (floor >= NUM_FLOORS - 1) {
-    const roof = structuralBlocks.find((b) => b.isRoof);
-    return Boolean(roof && !roof.destroyed);
-  }
-  return getSupportingFloorY(x, (floor + 1) * FLOOR_HEIGHT + 0.1, z) >= (floor + 1) * FLOOR_HEIGHT - 0.1;
-}
+  // Step tumbling glass shards with dynamic floor-slab support
   for (let i = debrisShards.length - 1; i >= 0; i--) {
     const s = debrisShards[i];
     s.life -= dt * 0.25;
@@ -1346,8 +1411,9 @@ function hasCeilingAbove(x, floor, z) {
     s.mesh.position.addScaledVector(s.vel, dt);
     s.mesh.rotation.x += s.spin.x * dt;
     s.mesh.rotation.y += s.spin.y * dt;
-    if (s.mesh.position.y <= s.floorY) {
-      s.mesh.position.y = s.floorY;
+    const shardGround = getSupportingFloorY(s.mesh.position.x, s.mesh.position.y, s.mesh.position.z) + 0.02;
+    if (s.mesh.position.y <= shardGround) {
+      s.mesh.position.y = shardGround;
       s.vel.set(s.vel.x * 0.4, Math.abs(s.vel.y) * 0.25, s.vel.z * 0.4);
       s.spin.multiplyScalar(0.5);
     }
@@ -1370,6 +1436,7 @@ function hasCeilingAbove(x, floor, z) {
     },
     onFloorCollapse: (f) => {
       audio.playCollapseRumble();
+      addCameraShake(0.55);
       for (let cf = f; cf < NUM_FLOORS; cf++) {
         if (floorTrims[cf]) floorTrims[cf].forEach((t) => { t.visible = false; });
       }
@@ -1402,6 +1469,7 @@ function hasCeilingAbove(x, floor, z) {
   }
 
   physics.syncStaticBlocks(structuralBlocks);
+  physics.applyBuoyancy(getWaterSurfaceAt, dt);
   physics.step(dt);
 
   // Step persistent tumbling rubble chunks & unsupported remnants (Rapier3D when ready, fallback otherwise)
@@ -1630,7 +1698,24 @@ function animate() {
   stepSimulation(dt, clock.elapsedTime);
   cinematicPass.uniforms.uTime.value = clock.elapsedTime;
   controls.update();
-  composer.render();
+
+  if (cameraShake > 0.005) {
+    const amp = cameraShake * cameraShake * 0.14;
+    const sx = (Math.random() - 0.5) * amp;
+    const sy = (Math.random() - 0.5) * amp;
+    const sz = (Math.random() - 0.5) * amp;
+    camera.position.x += sx;
+    camera.position.y += sy;
+    camera.position.z += sz;
+    composer.render();
+    camera.position.x -= sx;
+    camera.position.y -= sy;
+    camera.position.z -= sz;
+    cameraShake = Math.max(0, cameraShake - dt * 1.9);
+  } else {
+    cameraShake = 0;
+    composer.render();
+  }
 }
 
 window.__firesim = {
