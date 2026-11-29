@@ -88,6 +88,14 @@ import {
   restartDeathmatch
 } from './deathmatch.js';
 import { DeathmatchVisualManager } from './deathmatch-renderer.js';
+import {
+  TOWN_NAME,
+  FILIPINO_BUILDINGS,
+  FILIPINO_PROPS,
+  COCONUT_PALMS,
+  getTownCoverObstacles
+} from './filipino-town.js';
+import { buildFilipinoTown } from './filipino-town-renderer.js';
 
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -406,7 +414,7 @@ scene.add(stripeInst);
 
 // Warm neighborhood streetlamps along the enlarged boulevard & park paths (instanced for minimal draw calls!)
 const lampPostSpots = [
-  [-30.0, 4.88], [-19.5, 4.88], [-5.2, 4.88], [5.3, 4.88], [15.9, 4.88], [26.5, 4.88], [37.0, 4.88], [48.5, 4.88], [60.0, 4.88],
+  [-32.2, 4.88], [-19.5, 4.88], [-5.2, 4.88], [5.3, 4.88], [15.9, 4.88], [26.5, 4.88], [37.0, 4.88], [48.5, 4.88], [60.0, 4.88],
   [-24.0, 12.6], [-8.0, 12.6], [15.9, 12.6], [39.5, 12.6], [56.0, 12.6],
   [-18.0, -12.0], [15.9, -11.5], [49.5, -12.0]
 ];
@@ -441,14 +449,14 @@ scene.add(poleInst, bulbInst, poolInst);
 // Stylized trees & hedges framing the 4x enlarged neighborhood, park & outer woods (2 instanced draw calls)
 const treeSpots = [
   [-6.2, -3.2, 1.15], [-5.8, 1.9, 0.9], [5.3, -4.6, 1.25], [15.9, -4.8, 1.1],
-  [26.5, -4.5, 1.2], [38.2, -2.6, 1.15], [38.0, 2.1, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
+  [26.5, -4.5, 1.2], [37.2, -3.8, 1.15], [37.2, 3.0, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
   // West woods & park perimeter
   [-33.0, -18.5, 1.35], [-26.0, -19.0, 1.2], [-14.0, -18.0, 1.25], [-33.0, -7.5, 1.3],
   [-15.5, -2.5, 1.1], [-33.0, 14.5, 1.25], [-24.5, 22.5, 1.35], [-10.0, 16.0, 1.15],
   // North backyards & tree line
   [1.0, -19.2, 1.3], [14.0, -19.5, 1.4], [28.0, -19.2, 1.3], [40.5, -18.5, 1.25],
   // South park grove
-  [-2.5, 22.8, 1.3], [9.5, 16.5, 1.1], [23.5, 16.8, 1.15], [37.5, 22.5, 1.35], [24.0, 23.2, 1.25],
+  [-2.5, 22.8, 1.3], [6.2, 17.0, 1.1], [26.2, 17.0, 1.15], [37.5, 22.5, 1.35], [27.2, 23.2, 1.25],
   // East woods & park perimeter
   [44.0, -6.5, 1.15], [56.5, -18.5, 1.35], [64.5, -10.5, 1.3], [64.5, 0.5, 1.2],
   [64.5, 13.5, 1.25], [56.0, 22.8, 1.35], [42.5, 16.0, 1.1]
@@ -481,6 +489,11 @@ for (let i = 0; i < treeSpots.length; i++) {
 trunkInst.instanceMatrix.needsUpdate = true;
 crownInst.instanceMatrix.needsUpdate = true;
 scene.add(trunkInst, crownInst);
+
+// Filipino Town ("Barangay San Isidro") buildings & street objects: Simbahan, Barangay Hall,
+// Sari-Sari Store, Palengke, Bahay Kubo, Bahay na Bato, Karinderya, Panaderia, Basketball Court,
+// Plaza Kiosko, Waiting Sheds, Jeepneys, Tricycles, CHB walls, Welcome Arches, Palms & Banderitas
+const filipinoTown = buildFilipinoTown(scene);
 
 // Cinematic Warm-Key + Cool-Rim Lighting covering the 4x enlarged arena & all 4 houses
 scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.54));
@@ -904,13 +917,23 @@ outdoorWater.setBedElevationFn((wx, wz) => {
   return elev;
 });
 
-// Block interior footprints of all 4 houses so outdoor water flows cleanly around walls and through alleys
+// Block interior footprints of all 4 houses & solid Filipino town buildings so outdoor water flows cleanly around them
 for (const house of houses) {
   outdoorWater.setObstacleRect(
     house.offsetX - 4.05,
     house.offsetX + 4.05,
     house.offsetZ - 2.85,
     house.offsetZ + 2.85,
+    true
+  );
+}
+for (const b of FILIPINO_BUILDINGS) {
+  if (!b.solidFootprint) continue;
+  outdoorWater.setObstacleRect(
+    b.x - b.w * 0.5,
+    b.x + b.w * 0.5,
+    b.z - b.d * 0.5,
+    b.z + b.d * 0.5,
     true
   );
 }
@@ -2603,7 +2626,11 @@ let _lastDmHudSig = '';
 const _dmCamDesiredPos = new THREE.Vector3();
 const _dmCamDesiredTarget = new THREE.Vector3();
 const _dmLampPosts = lampPostSpots.map(([lx, lz]) => ({ x: lx, z: lz }));
-const _dmTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
+const _dmTrees = [
+  ...treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc })),
+  ...COCONUT_PALMS.map((cp) => ({ x: cp.x, z: cp.z, radius: 0.36 }))
+];
+const _dmTownObstacles = getTownCoverObstacles();
 
 function getDeathmatchSpawnAnchor(options = {}) {
   if (Number.isFinite(options.anchorX) && Number.isFinite(options.anchorZ)) {
@@ -2729,7 +2756,7 @@ function setGameMode(nextMode, options = {}) {
     }
     syncDeathmatchHud(true);
     if (changed) {
-      showDisasterHint(`☠️ Deathmatch 4× Map: First to ${activeDeathmatch.killLimit} kills! Scattered weapons, fists & fire hazards active!`, 3200);
+      showDisasterHint(`☠️ Barangay San Isidro Deathmatch: First to ${activeDeathmatch.killLimit} kills! Tactical cover AI, scattered weapons & fire hazards active!`, 3200);
     }
   } else {
     activeDeathmatch = null;
@@ -2900,6 +2927,7 @@ function buildDeathmatchEnvSnapshot() {
       return h.floorTemps[f] ?? 22;
     },
     blocks,
+    obstacles: _dmTownObstacles,
     windows: wins,
     props,
     hazards: {
@@ -5177,6 +5205,7 @@ function stepSimulation(dt, elapsed) {
   const meteorFlash = stepMeteors(dt, elapsed);
   const totalTornadoIntensity = stepTornadoes(dt, elapsed, { floodIntensity, meteorFlash });
   stepDeathmatchMode(dt, elapsed);
+  filipinoTown.update(elapsed);
 
   // 1. Step 3D shallow-water wave grids, stairwell cascades, exterior spilloffs & outdoor neighborhood water
   if ((waterSyncFrame++ & 7) === 0) {
@@ -6985,9 +7014,19 @@ window.__firesim = {
           envHitsLanded: f.envHitsLanded,
           propsThrown: f.propsThrown,
           wallsSmashed: f.wallsSmashed,
-          weaponHitsLanded: f.weaponHitsLanded ?? 0
+          weaponHitsLanded: f.weaponHitsLanded ?? 0,
+          inCover: Boolean(f.inCover),
+          crouching: Boolean(f.crouching),
+          coverUses: f.coverUses ?? 0,
+          peekShotsFired: f.peekShotsFired ?? 0
         }))
       } : null,
+      filipinoTown: {
+        name: TOWN_NAME,
+        buildingCount: FILIPINO_BUILDINGS.length,
+        propCount: FILIPINO_PROPS.length,
+        obstacleCount: _dmTownObstacles.length
+      },
       houseCount: houses.length,
       cutawayEnabled,
       floorTemps: h0.floorTemps.map((t) => Number(t.toFixed(2))),

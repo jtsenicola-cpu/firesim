@@ -8,6 +8,7 @@
 import { computeTornadoBodyForce } from './tornado.js';
 import { computeFloodBodyForce } from './disasters.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
+import { isInsideTownObstacle, isInsideAnyStructure } from './filipino-town.js';
 
 export const GAME_MODES = Object.freeze({
   SANDBOX: 'sandbox',
@@ -78,39 +79,40 @@ export function isInsideHouseFootprint(x, z, pad = 0.75) {
   return false;
 }
 
-// Scattered open-ground weapon spawn locations across all quadrants of the 4x enlarged map
+// Scattered open-ground weapon spawn locations across all quadrants of the 4x Filipino town map
+// (all kept cleanly outside core houses, town buildings, and solid street vehicles/walls)
 export const WEAPON_SPAWN_POINTS = Object.freeze([
-  // Northwest sector & West boulevard
+  // Northwest sector & Church plaza
   Object.freeze({ x: -29.0, z: -15.0 }),
-  Object.freeze({ x: -22.0, z: -6.0 }),
-  Object.freeze({ x: -30.5, z: 3.5 }),
-  Object.freeze({ x: -16.0, z: -14.5 }),
-  // Southwest park & West street
+  Object.freeze({ x: -23.0, z: 3.4 }),
+  Object.freeze({ x: -31.5, z: 6.5 }),
+  Object.freeze({ x: -16.2, z: -14.5 }),
+  // Southwest sector, Karinderya street & West boulevard
   Object.freeze({ x: -28.0, z: 16.5 }),
-  Object.freeze({ x: -17.5, z: 9.5 }),
-  Object.freeze({ x: -11.0, z: 20.5 }),
-  // North backyards behind the houses
-  Object.freeze({ x: -4.0, z: -15.5 }),
-  Object.freeze({ x: 8.5, z: -11.5 }),
-  Object.freeze({ x: 21.5, z: -16.5 }),
-  Object.freeze({ x: 35.0, z: -12.0 }),
-  // Central street, alleys & front plaza
+  Object.freeze({ x: -16.5, z: 7.4 }),
+  Object.freeze({ x: -11.5, z: 22.0 }),
+  // North barrio yards & alleys behind houses
+  Object.freeze({ x: -3.2, z: -15.5 }),
+  Object.freeze({ x: 10.6, z: -11.5 }),
+  Object.freeze({ x: 19.2, z: -16.5 }),
+  Object.freeze({ x: 29.5, z: -10.0 }),
+  // Central boulevard, house alleys & sidewalks
   Object.freeze({ x: 5.3, z: 6.2 }),
   Object.freeze({ x: 15.9, z: 10.4 }),
   Object.freeze({ x: 26.5, z: 6.2 }),
-  // South park & boulevard
+  // South Barangay Basketball Court & Plaza flanks
   Object.freeze({ x: 2.5, z: 19.5 }),
-  Object.freeze({ x: 16.5, z: 21.0 }),
-  Object.freeze({ x: 31.5, z: 18.5 }),
-  // Northeast sector & East boulevard
+  Object.freeze({ x: 16.0, z: 20.0 }),
+  Object.freeze({ x: 31.5, z: 19.2 }),
+  // Northeast sector & Barangay Hall forecourt
   Object.freeze({ x: 46.5, z: -15.0 }),
   Object.freeze({ x: 59.5, z: -13.5 }),
-  Object.freeze({ x: 51.0, z: -3.5 }),
-  Object.freeze({ x: 61.5, z: 5.5 }),
-  // Southeast park & East street
-  Object.freeze({ x: 45.0, z: 10.0 }),
+  Object.freeze({ x: 53.5, z: 4.1 }),
+  Object.freeze({ x: 63.5, z: 8.7 }),
+  // Southeast sector, Panaderia street & East boulevard
+  Object.freeze({ x: 42.5, z: 7.2 }),
   Object.freeze({ x: 59.0, z: 17.5 }),
-  Object.freeze({ x: 47.5, z: 20.5 })
+  Object.freeze({ x: 53.5, z: 19.5 })
 ]);
 
 // Scattered tactical burning fire hazards across the 4x arena (well away from spawn corners and house walls)
@@ -333,7 +335,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     colorHex: 0xef4444,
     accentHex: 0xfb923c,
     visorHex: 0xfef08a,
-    aggression: 1.06,
+    aggression: 1.04,
+    cautiousness: 0.96,
     throwBias: 1.08,
     propBias: 1.0,
     weaponBias: WEAPON_TYPES.ASSAULT_RIFLE
@@ -345,7 +348,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     colorHex: 0x0ea5e9,
     accentHex: 0x38bdf8,
     visorHex: 0xe0f2fe,
-    aggression: 1.02,
+    aggression: 1.0,
+    cautiousness: 1.02,
     throwBias: 1.04,
     propBias: 1.05,
     weaponBias: WEAPON_TYPES.RPG
@@ -357,7 +361,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     colorHex: 0x10b981,
     accentHex: 0x34d399,
     visorHex: 0xd1fae5,
-    aggression: 0.98,
+    aggression: 0.94,
+    cautiousness: 1.18,
     throwBias: 0.96,
     propBias: 1.02,
     weaponBias: WEAPON_TYPES.SNIPER_RIFLE
@@ -369,7 +374,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     colorHex: 0xa855f7,
     accentHex: 0xe879f9,
     visorHex: 0xf5d0fe,
-    aggression: 1.08,
+    aggression: 1.04,
+    cautiousness: 0.9,
     throwBias: 1.02,
     propBias: 1.1,
     weaponBias: WEAPON_TYPES.FLAMETHROWER
@@ -522,7 +528,7 @@ function createDefaultGroundWeapons(groundY, nextIdRef, matchNumber = 1) {
     const jz = pseudoSigned((matchNumber * 31 + i * 11.7)) * 1.2;
     let wx = clamp(pt.x + jx, ARENA_BOUNDS.minX + 2.0, ARENA_BOUNDS.maxX - 2.0);
     let wz = clamp(pt.z + jz, ARENA_BOUNDS.minZ + 2.0, ARENA_BOUNDS.maxZ - 2.0);
-    if (isInsideHouseFootprint(wx, wz, 1.0)) {
+    if (isInsideHouseFootprint(wx, wz, 1.0) || isInsideTownObstacle(wx, wz, 0.9)) {
       wx = pt.x;
       wz = pt.z;
     }
@@ -554,6 +560,7 @@ export function createFighter(config, spawn = {}) {
     accentHex: config.accentHex,
     visorHex: config.visorHex,
     aggression: config.aggression ?? 1.0,
+    cautiousness: config.cautiousness ?? 0.98,
     throwBias: config.throwBias ?? 1.0,
     propBias: config.propBias ?? 1.0,
     weaponBias: config.weaponBias ?? WEAPON_TYPES.ASSAULT_RIFLE,
@@ -607,6 +614,20 @@ export function createFighter(config, spawn = {}) {
     fistMoveName: 'Right Cross',
     fistHitsLanded: 0,
     fireDamageTaken: 0,
+
+    // Tactical cover & anti-blind-rush AI state
+    inCover: false,
+    crouching: false,
+    coverSpot: null,
+    coverTimer: 0,
+    peekTimer: 0,
+    peekDirSign: 1,
+    underFireTimer: 0,
+    recentDamageTaken: 0,
+    repositionCooldown: 0,
+    lastCoverId: null,
+    coverUses: 0,
+    peekShotsFired: 0,
 
     targetFighterId: null,
     grabbedBy: null,
@@ -760,7 +781,7 @@ export function createDeathmatchState(options = {}) {
     nextFireId: nextFireIdRef.id,
     projectiles: [],
     nextProjectileId: 1,
-    lastCommentary: `☠️ DEATHMATCH — 4× Arena · First to ${killLimit} kills! Hunt scattered weapons, brawl with fists, watch out for fire!`,
+    lastCommentary: `☠️ DEATHMATCH · Barangay San Isidro — First to ${killLimit} kills! Fighters use building cover, peek-fire, flank, brawl & dodge fire!`,
     commentaryAge: 0,
     stats: {
       totalKills: 0,
@@ -776,6 +797,8 @@ export function createDeathmatchState(options = {}) {
       totalWeaponPickups: 0,
       totalShotsFired: 0,
       totalExplosions: 0,
+      totalCoverUses: 0,
+      totalPeekShots: 0,
       weaponHits
     }
   };
@@ -1184,16 +1207,59 @@ export function dropFighterWeapon(match, fighter, events = null, impulseScale = 
 }
 
 /**
- * Casts a ray against intact load-bearing walls so streams, bullets, and lasers
- * stop realistically at solid masonry instead of shooting through buildings.
+ * Casts a 3D ray against intact load-bearing walls AND solid town obstacles
+ * (buildings, jeepneys, CHB walls, market stalls) so streams, bullets, lasers,
+ * and AI line-of-sight stop realistically at solid cover.
  */
+function intersectRayAABB(nx, ny, nz, dirX, dirY, dirZ, maxDist, minX, maxX, minY, maxY, minZ, maxZ) {
+  let tmin = 0.0;
+  let tmax = maxDist;
+
+  if (Math.abs(dirX) < 1e-6) {
+    if (nx < minX || nx > maxX) return -1;
+  } else {
+    let t1 = (minX - nx) / dirX;
+    let t2 = (maxX - nx) / dirX;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return -1;
+  }
+
+  if (Math.abs(dirY) < 1e-6) {
+    if (ny < minY || ny > maxY) return -1;
+  } else {
+    let t1 = (minY - ny) / dirY;
+    let t2 = (maxY - ny) / dirY;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return -1;
+  }
+
+  if (Math.abs(dirZ) < 1e-6) {
+    if (nz < minZ || nz > maxZ) return -1;
+  } else {
+    let t1 = (minZ - nz) / dirZ;
+    let t2 = (maxZ - nz) / dirZ;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return -1;
+  }
+
+  return tmin;
+}
+
 function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
   let bestDist = maxRange;
   let hitWall = false;
+  let hitObstacle = false;
   let blockId = null;
   let blockRef = null;
+  let obstacleRef = null;
 
-  const blocks = env.blocks || [];
+  const blocks = env?.blocks || [];
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b || b.destroyed || !b.isLoadBearing) continue;
@@ -1204,51 +1270,464 @@ function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
     const minZ = b.z - (b.d ?? 0.3) * 0.5;
     const maxZ = b.z + (b.d ?? 0.3) * 0.5;
 
-    let tmin = 0.0;
-    let tmax = bestDist;
-
-    if (Math.abs(dirX) < 1e-6) {
-      if (nx < minX || nx > maxX) continue;
-    } else {
-      let t1 = (minX - nx) / dirX;
-      let t2 = (maxX - nx) / dirX;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) continue;
-    }
-
-    if (Math.abs(dirY) < 1e-6) {
-      if (ny < minY || ny > maxY) continue;
-    } else {
-      let t1 = (minY - ny) / dirY;
-      let t2 = (maxY - ny) / dirY;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) continue;
-    }
-
-    if (Math.abs(dirZ) < 1e-6) {
-      if (nz < minZ || nz > maxZ) continue;
-    } else {
-      let t1 = (minZ - nz) / dirZ;
-      let t2 = (maxZ - nz) / dirZ;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) continue;
-    }
-
+    const tmin = intersectRayAABB(nx, ny, nz, dirX, dirY, dirZ, bestDist, minX, maxX, minY, maxY, minZ, maxZ);
     if (tmin > 0.15 && tmin < bestDist) {
       bestDist = tmin;
       hitWall = true;
+      hitObstacle = true;
       blockId = b.id;
       blockRef = b;
+      obstacleRef = null;
     }
   }
 
-  return { dist: bestDist, hitWall, blockId, blockRef };
+  const obstacles = env?.obstacles || [];
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (!ob) continue;
+    const minX = ob.minX ?? (ob.x - (ob.w ?? 1.0) * 0.5);
+    const maxX = ob.maxX ?? (ob.x + (ob.w ?? 1.0) * 0.5);
+    const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+    const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+    const minZ = ob.minZ ?? (ob.z - (ob.d ?? 1.0) * 0.5);
+    const maxZ = ob.maxZ ?? (ob.z + (ob.d ?? 1.0) * 0.5);
+
+    const tmin = intersectRayAABB(nx, ny, nz, dirX, dirY, dirZ, bestDist, minX, maxX, minY, maxY, minZ, maxZ);
+    if (tmin > 0.15 && tmin < bestDist) {
+      bestDist = tmin;
+      hitWall = true;
+      hitObstacle = true;
+      blockId = null;
+      blockRef = null;
+      obstacleRef = ob;
+    }
+  }
+
+  return { dist: bestDist, hitWall, hitObstacle, blockId, blockRef, obstacleRef };
+}
+
+/**
+ * Checks whether a clear 3D line-of-sight exists between point A and point B
+ * across all intact house walls and solid Filipino town buildings/objects.
+ */
+export function hasLineOfSight(ax, ay, az, bx, by, bz, env = {}) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 0.2) {
+    return { clear: true, dist, hitWall: false, hitObstacle: false, blockRef: null, obstacleRef: null };
+  }
+  const inv = 1 / dist;
+  const ray = computeWeaponRayEnd(ax, ay, az, dx * inv, dy * inv, dz * inv, dist - 0.12, env);
+  const blocked = ray.hitObstacle && ray.dist < dist - 0.18;
+  return {
+    clear: !blocked,
+    dist: ray.dist,
+    hitWall: blocked && ray.hitWall,
+    hitObstacle: blocked,
+    blockRef: blocked ? ray.blockRef : null,
+    obstacleRef: blocked ? ray.obstacleRef : null
+  };
+}
+
+/**
+ * Tests whether a candidate fighter position (x, y, z) is sheltered in cover
+ * from a given threat (ray from threat eye height to crouched fighter height is blocked).
+ */
+export function isPositionInCoverFrom(x, y, z, threat, env = {}, crouchHeight = 0.72) {
+  if (!threat) return false;
+  const los = hasLineOfSight(
+    threat.x,
+    (threat.y ?? -0.18) + 1.24,
+    threat.z,
+    x,
+    y + crouchHeight,
+    z,
+    env
+  );
+  return !los.clear;
+}
+
+function isPointBlockedBySolidEnv(x, y, z, pad, env) {
+  const blocks = env?.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const minY = (b.y ?? 1.4) - (b.h ?? 2.8) * 0.5;
+    const maxY = (b.y ?? 1.4) + (b.h ?? 2.8) * 0.5;
+    if (y + FIGHTER_HEIGHT < minY + 0.1 || y > maxY - 0.1) continue;
+    const hw = (b.w ?? 1.0) * 0.5 + pad;
+    const hd = (b.d ?? 0.3) * 0.5 + pad;
+    if (Math.abs(x - b.x) < hw && Math.abs(z - b.z) < hd) return true;
+  }
+  const obstacles = env?.obstacles || [];
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (!ob) continue;
+    const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+    const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+    if (y + FIGHTER_HEIGHT < minY + 0.1 || y > maxY - 0.1) continue;
+    const minX = (ob.minX ?? (ob.x - (ob.w ?? 1.0) * 0.5)) - pad;
+    const maxX = (ob.maxX ?? (ob.x + (ob.w ?? 1.0) * 0.5)) + pad;
+    const minZ = (ob.minZ ?? (ob.z - (ob.d ?? 1.0) * 0.5)) - pad;
+    const maxZ = (ob.maxZ ?? (ob.z + (ob.d ?? 1.0) * 0.5)) + pad;
+    if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) return true;
+  }
+  return false;
+}
+
+function isPointNearFire(x, z, match, env, extraPad = 1.15) {
+  const check = (list) => {
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const fh = list[i];
+      if (!fh) continue;
+      if (dist2D(x, z, fh.x, fh.z) < (fh.radius ?? FIRE_DAMAGE_CONFIG.defaultFireRadius) + extraPad) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return check(match?.fireHazards) || check(env?.hazards?.fires);
+}
+
+/**
+ * Evaluates surrounding buildings, intact house walls, jeepneys, CHB walls, and
+ * street structures to find the highest-value tactical cover & corner-peek position.
+ */
+export function findBestCoverSpot(fighter, primaryThreat, allThreats = [], env = {}, options = {}) {
+  if (!fighter || !primaryThreat) return null;
+  const maxSearchRadius = options.maxSearchRadius ?? 22.0;
+  const match = options.match ?? null;
+  const goalX = options.goalX ?? null;
+  const goalZ = options.goalZ ?? null;
+  const fy = fighter.y ?? -0.18;
+  const spec = fighter.weapon && fighter.weapon.ammo > 0 ? WEAPON_SPECS[fighter.weapon.type] : null;
+  const idealRange = spec ? spec.idealRange : 8.5;
+
+  // Gather candidate cover AABBs within search radius from both town obstacles & intact house walls
+  const coverBoxes = [];
+  const obstacles = env?.obstacles || [];
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (!ob) continue;
+    const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+    const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+    if (fy + 1.4 < minY || fy > maxY - 0.5) continue;
+    if (maxY - fy < 0.92) continue;
+    const cx = ob.x;
+    const cz = ob.z;
+    const w = ob.w ?? ((ob.maxX ?? 0) - (ob.minX ?? 0));
+    const d = ob.d ?? ((ob.maxZ ?? 0) - (ob.minZ ?? 0));
+    if (Math.max(w, d) < 0.85) continue;
+    const approxDist = dist2D(fighter.x, fighter.z, cx, cz) - Math.hypot(w, d) * 0.5;
+    if (approxDist > maxSearchRadius) continue;
+    coverBoxes.push({
+      id: ob.id ?? `ob_${i}`,
+      name: ob.name || 'Building Cover',
+      x: cx,
+      z: cz,
+      w,
+      d,
+      maxY,
+      coverType: ob.coverType || (maxY - fy < 1.85 ? 'low' : 'full')
+    });
+  }
+
+  const blocks = env?.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const minY = (b.y ?? 1.4) - (b.h ?? 2.8) * 0.5;
+    const maxY = (b.y ?? 1.4) + (b.h ?? 2.8) * 0.5;
+    if (fy + 1.4 < minY || fy > maxY - 0.6) continue;
+    const w = b.w ?? 1.0;
+    const d = b.d ?? 0.3;
+    if (Math.max(w, d) < 0.95) continue;
+    const approxDist = dist2D(fighter.x, fighter.z, b.x, b.z) - Math.hypot(w, d) * 0.5;
+    if (approxDist > maxSearchRadius) continue;
+    coverBoxes.push({
+      id: `blk_${b.id ?? i}`,
+      name: 'House Wall',
+      x: b.x,
+      z: b.z,
+      w,
+      d,
+      maxY,
+      coverType: maxY - fy < 1.85 ? 'low' : 'full'
+    });
+  }
+
+  if (coverBoxes.length === 0) return null;
+
+  const toThreatX = primaryThreat.x - fighter.x;
+  const toThreatZ = primaryThreat.z - fighter.z;
+  const curThreatDist = Math.hypot(toThreatX, toThreatZ) || 1;
+  const toThreatDirX = toThreatX / curThreatDist;
+  const toThreatDirZ = toThreatZ / curThreatDist;
+
+  const pad = FIGHTER_RADIUS + 0.44;
+  const peekOut = 1.05;
+  let best = null;
+
+  for (let i = 0; i < coverBoxes.length; i++) {
+    const ob = coverBoxes[i];
+    const hw = ob.w * 0.5;
+    const hd = ob.d * 0.5;
+    const minX = ob.x - hw;
+    const maxX = ob.x + hw;
+    const minZ = ob.z - hd;
+    const maxZ = ob.z + hd;
+
+    // Generate corner-cover + center-face cover candidates around the sheltered sides of the obstacle
+    const cornerInsetX = Math.min(0.45, hw * 0.45);
+    const cornerInsetZ = Math.min(0.45, hd * 0.45);
+    const rawSpots = [];
+
+    // Sheltered side opposite threat in Z
+    if (primaryThreat.z > ob.z - hd) {
+      // North face (-Z) shields against threat to the South
+      rawSpots.push({ x: ob.x, z: minZ - pad, peekX: ob.x, peekZ: minZ - pad, isCorner: false });
+      if (ob.w >= 1.5) {
+        rawSpots.push({ x: minX + cornerInsetX, z: minZ - pad, peekX: minX - peekOut, peekZ: minZ - pad * 0.5, isCorner: true, peekSign: -1 });
+        rawSpots.push({ x: maxX - cornerInsetX, z: minZ - pad, peekX: maxX + peekOut, peekZ: minZ - pad * 0.5, isCorner: true, peekSign: 1 });
+      }
+    }
+    if (primaryThreat.z < ob.z + hd) {
+      // South face (+Z) shields against threat to the North
+      rawSpots.push({ x: ob.x, z: maxZ + pad, peekX: ob.x, peekZ: maxZ + pad, isCorner: false });
+      if (ob.w >= 1.5) {
+        rawSpots.push({ x: minX + cornerInsetX, z: maxZ + pad, peekX: minX - peekOut, peekZ: maxZ + pad * 0.5, isCorner: true, peekSign: -1 });
+        rawSpots.push({ x: maxX - cornerInsetX, z: maxZ + pad, peekX: maxX + peekOut, peekZ: maxZ + pad * 0.5, isCorner: true, peekSign: 1 });
+      }
+    }
+    if (primaryThreat.x > ob.x - hw) {
+      // West face (-X) shields against threat to the East
+      rawSpots.push({ x: minX - pad, z: ob.z, peekX: minX - pad, peekZ: ob.z, isCorner: false });
+      if (ob.d >= 1.5) {
+        rawSpots.push({ x: minX - pad, z: minZ + cornerInsetZ, peekX: minX - pad * 0.5, peekZ: minZ - peekOut, isCorner: true, peekSign: -1 });
+        rawSpots.push({ x: minX - pad, z: maxZ - cornerInsetZ, peekX: minX - pad * 0.5, peekZ: maxZ + peekOut, isCorner: true, peekSign: 1 });
+      }
+    }
+    if (primaryThreat.x < ob.x + hw) {
+      // East face (+X) shields against threat to the West
+      rawSpots.push({ x: maxX + pad, z: ob.z, peekX: maxX + pad, peekZ: ob.z, isCorner: false });
+      if (ob.d >= 1.5) {
+        rawSpots.push({ x: maxX + pad, z: minZ + cornerInsetZ, peekX: maxX + pad * 0.5, peekZ: minZ - peekOut, isCorner: true, peekSign: -1 });
+        rawSpots.push({ x: maxX + pad, z: maxZ - cornerInsetZ, peekX: maxX + pad * 0.5, peekZ: maxZ + peekOut, isCorner: true, peekSign: 1 });
+      }
+    }
+
+    for (let si = 0; si < rawSpots.length; si++) {
+      const sp = rawSpots[si];
+      if (
+        sp.x < ARENA_BOUNDS.minX + 1.1 ||
+        sp.x > ARENA_BOUNDS.maxX - 1.1 ||
+        sp.z < ARENA_BOUNDS.minZ + 1.1 ||
+        sp.z > ARENA_BOUNDS.maxZ - 1.1
+      ) {
+        continue;
+      }
+      if (isPointBlockedBySolidEnv(sp.x, fy, sp.z, FIGHTER_RADIUS + 0.08, env)) continue;
+      if (isPointNearFire(sp.x, sp.z, match, env, 1.25)) continue;
+
+      const travelDist = dist2D(fighter.x, fighter.z, sp.x, sp.z);
+      if (travelDist > maxSearchRadius) continue;
+
+      // Must actually block line-of-sight from primary threat at crouch height!
+      if (!isPositionInCoverFrom(sp.x, fy, sp.z, primaryThreat, env, 0.72)) continue;
+
+      const threatDistFromCover = dist2D(sp.x, sp.z, primaryThreat.x, primaryThreat.z);
+      let score = 70.0 - travelDist * 2.85;
+
+      // Multi-threat protection bonus (avoid getting crossfired from behind!)
+      for (let ti = 0; ti < allThreats.length; ti++) {
+        const th = allThreats[ti];
+        if (!th || th.id === fighter.id || th.id === primaryThreat.id || th.state === 'ko') continue;
+        if (dist2D(sp.x, sp.z, th.x, th.z) < 28.0) {
+          if (isPositionInCoverFrom(sp.x, fy, sp.z, th, env, 0.72)) {
+            score += 18.0;
+          } else if (th.weapon && th.weapon.ammo > 0) {
+            score -= 14.0;
+          }
+        }
+      }
+
+      // Check peek viability: either corner peek (peekX, peekZ) OR standing pop-up over low cover!
+      const px = clamp(sp.peekX, ARENA_BOUNDS.minX + 1.0, ARENA_BOUNDS.maxX - 1.0);
+      const pz = clamp(sp.peekZ, ARENA_BOUNDS.minZ + 1.0, ARENA_BOUNDS.maxZ - 1.0);
+      let canPeek = false;
+      if (ob.coverType === 'low' && ob.maxY - fy < 1.55) {
+        const overLos = hasLineOfSight(sp.x, fy + 1.36, sp.z, primaryThreat.x, (primaryThreat.y ?? fy) + 1.05, primaryThreat.z, env);
+        if (overLos.clear) {
+          canPeek = true;
+          score += 24.0;
+        }
+      }
+      if (!canPeek && sp.isCorner && !isPointBlockedBySolidEnv(px, fy, pz, FIGHTER_RADIUS + 0.05, env)) {
+        const cornerLos = hasLineOfSight(px, fy + 1.24, pz, primaryThreat.x, (primaryThreat.y ?? fy) + 1.0, primaryThreat.z, env);
+        if (cornerLos.clear) {
+          canPeek = true;
+          score += 28.0;
+        }
+      }
+
+      // Anti-frontal-rush: penalize running straight toward an armed threat across open space
+      if (travelDist > 1.2 && primaryThreat.weapon && primaryThreat.weapon.ammo > 0) {
+        const moveDot = ((sp.x - fighter.x) / travelDist) * toThreatDirX + ((sp.z - fighter.z) / travelDist) * toThreatDirZ;
+        if (moveDot > 0.55 && threatDistFromCover < curThreatDist - 1.5) {
+          score -= 22.0;
+        }
+      }
+
+      // Tactical range preference for armed fighters vs safe flanking for unarmed
+      if (spec) {
+        const rangeErr = Math.abs(threatDistFromCover - idealRange);
+        score += Math.max(-18, 16 - rangeErr * 1.15);
+      } else if (goalX != null && goalZ != null) {
+        const curGoalDist = dist2D(fighter.x, fighter.z, goalX, goalZ);
+        const newGoalDist = dist2D(sp.x, sp.z, goalX, goalZ);
+        score += clamp((curGoalDist - newGoalDist) * 2.2, -14, 24);
+      }
+
+      // Don't take cover right in melee arm's reach of an enemy
+      if (threatDistFromCover < 3.2) {
+        score -= 42.0;
+      }
+      // Encourage rotating cover if already used this spot recently
+      if (fighter.lastCoverId && fighter.lastCoverId === ob.id && travelDist < 2.2) {
+        score -= 8.0;
+      }
+
+      if (!best || score > best.score) {
+        best = {
+          x: sp.x,
+          z: sp.z,
+          peekX: ob.coverType === 'low' && ob.maxY - fy < 1.55 && !sp.isCorner ? sp.x : px,
+          peekZ: ob.coverType === 'low' && ob.maxY - fy < 1.55 && !sp.isCorner ? sp.z : pz,
+          obstacleId: ob.id,
+          obstacleName: ob.name,
+          coverType: ob.coverType,
+          isCorner: sp.isCorner,
+          peekSign: sp.peekSign || 1,
+          canPeek,
+          dist: travelDist,
+          threatDist: threatDistFromCover,
+          score
+        };
+      }
+    }
+  }
+
+  return best && best.score > 10 ? best : null;
+}
+
+/**
+ * Evaluates whether a fighter should seek building/object cover rather than
+ * rushing blindly or standing exposed in open line-of-fire.
+ */
+export function shouldSeekCover(fighter, opp, match, env = {}, hasLOS = true) {
+  if (!fighter || !opp || opp.state === 'ko') return { wantCover: false, urgency: 0, reason: '' };
+  const hasObstacles = (env?.obstacles?.length || 0) > 0 || (env?.blocks?.length || 0) > 0;
+  if (!hasObstacles) return { wantCover: false, urgency: 0, reason: '' };
+
+  const horizDist = dist2D(fighter.x, fighter.z, opp.x, opp.z);
+  if (horizDist < 2.5) return { wantCover: false, urgency: 0, reason: 'melee_range' };
+  if (fighter.inFire) return { wantCover: false, urgency: 0, reason: 'escape_fire' };
+
+  const oppArmed = Boolean(opp.weapon && opp.weapon.ammo > 0);
+  const selfArmed = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
+  const cautious = fighter.cautiousness ?? 0.98;
+
+  // 1. Actively taking damage / under fire while exposed -> urgent cover!
+  if ((fighter.recentDamageTaken >= 10 || fighter.underFireTimer > 0.35) && hasLOS && horizDist > 2.8) {
+    return { wantCover: true, urgency: 1.0, reason: 'under_fire' };
+  }
+
+  // 2. Low health while exposed -> fall back to cover!
+  if (fighter.hp < 58 * cautious && hasLOS && horizDist > 3.2) {
+    return { wantCover: true, urgency: 0.92, reason: 'low_hp' };
+  }
+
+  // 3. Weapon on cooldown while exposed to an enemy -> duck behind cover between bursts!
+  if (selfArmed && fighter.weaponCooldown > 0.16 && hasLOS && horizDist > 3.5) {
+    return { wantCover: true, urgency: 0.85, reason: 'weapon_cooldown' };
+  }
+
+  // 4. Unarmed fighter exposed to an armed opponent at active threat range -> DO NOT rush blindly into bullets!
+  if (!selfArmed && oppArmed && hasLOS && horizDist > 3.8 && horizDist < 24.0) {
+    return { wantCover: true, urgency: 0.95, reason: 'avoid_blind_rush' };
+  }
+
+  // 5. Armed fighter facing an armed opponent in open ground -> establish a tactical cover/peek angle!
+  if (selfArmed && oppArmed && hasLOS && horizDist > 5.5 && horizDist < 24.0 && fighter.repositionCooldown <= 0) {
+    return { wantCover: true, urgency: 0.72, reason: 'tactical_position' };
+  }
+
+  return { wantCover: false, urgency: 0, reason: '' };
+}
+
+/**
+ * Steers a desired 2D movement vector smoothly around buildings, jeepneys,
+ * CHB walls, and active ground fire hazards so fighters bound cleanly around corners
+ * instead of walking head-first into walls or flames.
+ */
+export function computeObstacleAvoidanceSteering(fighter, dirX, dirZ, env = {}, match = null) {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-4) return { x: 0, z: 0, deflected: false };
+  const ux = dirX / len;
+  const uz = dirZ / len;
+  const fy = fighter.y ?? -0.18;
+
+  const isProbeBlocked = (px, pz) => {
+    if (
+      px < ARENA_BOUNDS.minX + 0.8 ||
+      px > ARENA_BOUNDS.maxX - 0.8 ||
+      pz < ARENA_BOUNDS.minZ + 0.8 ||
+      pz > ARENA_BOUNDS.maxZ - 0.8
+    ) {
+      return true;
+    }
+    if (isPointBlockedBySolidEnv(px, fy, pz, FIGHTER_RADIUS + 0.16, env)) return true;
+    if (!fighter.inFire && isPointNearFire(px, pz, match, env, 0.55)) return true;
+    return false;
+  };
+
+  const lookNear = 1.15;
+  const lookFar = 2.25;
+  const blockedAhead =
+    isProbeBlocked(fighter.x + ux * lookNear, fighter.z + uz * lookNear) ||
+    isProbeBlocked(fighter.x + ux * lookFar, fighter.z + uz * lookFar);
+
+  if (!blockedAhead) {
+    return { x: ux, z: uz, deflected: false };
+  }
+
+  // Test left & right angled steering rays to find the clearest corner path
+  const angles = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.1, -2.1];
+  const baseAng = Math.atan2(ux, uz);
+  // Prefer fighter's strafeSign side first for consistent non-oscillating corner navigation
+  const ordered = fighter.strafeSign >= 0
+    ? angles
+    : angles.map((a) => -a);
+
+  for (let i = 0; i < ordered.length; i++) {
+    const ang = baseAng + ordered[i];
+    const cx = Math.sin(ang);
+    const cz = Math.cos(ang);
+    if (
+      !isProbeBlocked(fighter.x + cx * lookNear, fighter.z + cz * lookNear) &&
+      !isProbeBlocked(fighter.x + cx * lookFar, fighter.z + cz * lookFar)
+    ) {
+      return { x: cx, z: cz, deflected: true };
+    }
+  }
+
+  // Fallback: perpendicular slide along strafeSign
+  const px = -uz * (fighter.strafeSign || 1);
+  const pz = ux * (fighter.strafeSign || 1);
+  return { x: px, z: pz, deflected: true };
 }
 
 function stepGroundWeapons(match, dt, env, events) {
@@ -1480,7 +1959,7 @@ function pickSafeRespawnPoint(match, fighter, env) {
   for (let i = 0; i < candidates.length; i++) {
     const cx = clamp(candidates[i][0], ARENA_BOUNDS.minX + 2.2, ARENA_BOUNDS.maxX - 2.2);
     const cz = clamp(candidates[i][1], ARENA_BOUNDS.minZ + 2.2, ARENA_BOUNDS.maxZ - 2.2);
-    if (isInsideHouseFootprint(cx, cz, 0.9)) continue;
+    if (isInsideHouseFootprint(cx, cz, 0.9) || isInsideTownObstacle(cx, cz, 0.9)) continue;
 
     let minEnemyDist = 999;
     for (let fi = 0; fi < match.fighters.length; fi++) {
@@ -1550,6 +2029,15 @@ function respawnFighter(match, fighter, env, events) {
   fighter.aimingLaser = false;
   fighter.lastAttackerId = null;
   fighter.launchedById = null;
+  fighter.inCover = false;
+  fighter.crouching = false;
+  fighter.coverSpot = null;
+  fighter.coverTimer = 0;
+  fighter.peekTimer = 0;
+  fighter.underFireTimer = 0;
+  fighter.recentDamageTaken = 0;
+  fighter.repositionCooldown = 0;
+  fighter.lastCoverId = null;
   fighter.streak = 0;
   fighter.actionLabel = '🥊 RESPAWNED';
 
@@ -1581,6 +2069,8 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
   victim.hp = Math.max(0, victim.hp - dmg);
   victim.hitFlash = 1.0;
   victim.rage = Math.min(100, victim.rage + dmg * 1.1);
+  victim.underFireTimer = Math.max(victim.underFireTimer || 0, 2.4);
+  victim.recentDamageTaken = (victim.recentDamageTaken || 0) + dmg;
   if (weaponType === 'fire') {
     victim.fireDamageTaken = (victim.fireDamageTaken || 0) + dmg;
     if (match.stats) {
@@ -1606,6 +2096,9 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     victim.targetWeapon = null;
     victim.targetProp = null;
     victim.inFire = false;
+    victim.inCover = false;
+    victim.crouching = false;
+    victim.coverSpot = null;
     victim.deaths++;
     victim.streak = 0;
     if (weaponType === 'fire' && match.stats) {
@@ -1825,13 +2318,20 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
     }
   }
 
-  // Damage / breach load-bearing walls inside blast radius
+  // Damage / breach load-bearing walls inside blast radius (using closest point on wall AABB!)
   if (env.blocks) {
     let wallsHit = 0;
     for (let bi = 0; bi < env.blocks.length && wallsHit < 3; bi++) {
       const b = env.blocks[bi];
       if (!b || b.destroyed || !b.isLoadBearing) continue;
-      const d = Math.hypot(b.x - x, (b.y ?? 1.4) - y, b.z - z);
+      const halfW = (b.w ?? 1.0) * 0.5;
+      const halfH = (b.h ?? 2.8) * 0.5;
+      const halfD = (b.d ?? 0.3) * 0.5;
+      const by = b.y ?? 1.4;
+      const nearX = clamp(x, b.x - halfW, b.x + halfW);
+      const nearY = clamp(y, by - halfH, by + halfH);
+      const nearZ = clamp(z, b.z - halfD, b.z + halfD);
+      const d = Math.hypot(nearX - x, nearY - y, nearZ - z);
       if (d <= radius * 0.78) {
         wallsHit++;
         const falloff = clamp(1 - d / (radius * 0.85), 0.35, 1.0);
@@ -1924,12 +2424,14 @@ function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
   let bestDist = rayRes.dist;
   let hitFighter = null;
 
-  // Check living opponents along the bullet ray
+  // Check living opponents along the bullet ray (respecting crouched low-cover profile!)
   for (let fi = 0; fi < match.fighters.length; fi++) {
     const cand = match.fighters[fi];
     if (!cand || cand.id === fighter.id || cand.state === 'ko') continue;
+    const bodyCenterY = cand.y + (cand.crouching ? 0.66 : 0.96);
+    const bodyHalfH = cand.crouching ? 0.66 : 1.08;
     const toX = cand.x - nx;
-    const toY = (cand.y + 0.96) - ny;
+    const toY = bodyCenterY - ny;
     const toZ = cand.z - nz;
     const proj = toX * dx + toY * dy + toZ * dz;
     if (proj <= 0.1 || proj >= bestDist) continue;
@@ -1938,7 +2440,7 @@ function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
     const cz = nz + dz * proj;
     const perpH = Math.hypot(cand.x - cx, cand.z - cz);
     const hitRad = w.type === WEAPON_TYPES.SNIPER_RIFLE ? 0.68 : 0.62;
-    if (perpH <= hitRad && Math.abs((cand.y + 0.96) - cy) <= 1.08) {
+    if (perpH <= hitRad && Math.abs(bodyCenterY - cy) <= bodyHalfH) {
       bestDist = proj;
       hitFighter = cand;
     }
@@ -2256,6 +2758,52 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     }
   }
 
+  // 2b. Solid Filipino town buildings & street cover objects (jeepneys, tricycles, CHB walls, market stalls, waiting sheds)
+  const obstacles = env.obstacles || [];
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (!ob) continue;
+    const halfW = (ob.w ?? 1.0) * 0.5 + FIGHTER_RADIUS;
+    const halfD = (ob.d ?? 1.0) * 0.5 + FIGHTER_RADIUS;
+    const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+    const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+    if (fighter.y + FIGHTER_HEIGHT < minY + 0.1 || fighter.y > maxY - 0.1) continue;
+
+    const dx = fighter.x - ob.x;
+    const dz = fighter.z - ob.z;
+    if (Math.abs(dx) >= halfW || Math.abs(dz) >= halfD) continue;
+
+    const penX = halfW - Math.abs(dx);
+    const penZ = halfD - Math.abs(dz);
+    if (isHighSpeed && speed > 5.8 && fighter.wallImpactCooldown <= 0) {
+      fighter.wallImpactCooldown = 0.3;
+      match.stats.totalEnvHits++;
+      if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
+      applyDamage(match, fighter, attacker, clamp(6 + speed * 0.62, 7, 16), events, `${ob.name || 'Building'} Impact`);
+      setCommentary(match, events, `💥 ${fighter.name} slammed into ${ob.name || 'a town building'}!`, fighter.id, 'env');
+      if (penX < penZ) {
+        const sgn = dx >= 0 ? 1 : -1;
+        fighter.x = ob.x + sgn * halfW;
+        fighter.vx = -fighter.vx * 0.45 + sgn * 1.8;
+      } else {
+        const sgn = dz >= 0 ? 1 : -1;
+        fighter.z = ob.z + sgn * halfD;
+        fighter.vz = -fighter.vz * 0.45 + sgn * 1.8;
+      }
+      fighter.vy = Math.max(fighter.vy * 0.45, 2.0);
+    } else {
+      if (penX < penZ) {
+        const sgn = dx >= 0 ? 1 : -1;
+        fighter.x = ob.x + sgn * halfW;
+        if (fighter.vx * sgn < 0) fighter.vx = 0;
+      } else {
+        const sgn = dz >= 0 ? 1 : -1;
+        fighter.z = ob.z + sgn * halfD;
+        if (fighter.vz * sgn < 0) fighter.vz = 0;
+      }
+    }
+  }
+
   // 3. Furniture & Explosive Solvent Can collisions
   if (isHighSpeed && speed > 4.4 && fighter.propImpactCooldown <= 0 && env.props) {
     for (let i = 0; i < env.props.length; i++) {
@@ -2394,7 +2942,7 @@ function stepProjectiles(match, dt, env, events) {
         }
       }
 
-      // Check solid wall collision
+      // Check solid wall & town obstacle collision
       if (!detonated && env.blocks) {
         for (let bi = 0; bi < env.blocks.length; bi++) {
           const b = env.blocks[bi];
@@ -2406,6 +2954,25 @@ function stepProjectiles(match, dt, env, events) {
             Math.abs(proj.x - b.x) < hw &&
             Math.abs(proj.z - b.z) < hd &&
             Math.abs(proj.y - (b.y ?? 1.4)) < hh
+          ) {
+            detonated = true;
+            break;
+          }
+        }
+      }
+      if (!detonated && env.obstacles) {
+        for (let oi = 0; oi < env.obstacles.length; oi++) {
+          const ob = env.obstacles[oi];
+          if (!ob) continue;
+          const hw = (ob.w ?? 1.0) * 0.5 + proj.radius;
+          const hd = (ob.d ?? 1.0) * 0.5 + proj.radius;
+          const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+          const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+          if (
+            Math.abs(proj.x - ob.x) < hw &&
+            Math.abs(proj.z - ob.z) < hd &&
+            proj.y >= minY &&
+            proj.y <= maxY
           ) {
             detonated = true;
             break;
@@ -2442,7 +3009,7 @@ function stepProjectiles(match, dt, env, events) {
       proj.spinAngle += proj.spinSpeed * dt;
       proj.fuse = (proj.fuse ?? 1.4) - dt;
 
-      // Bounce off intact walls
+      // Bounce off intact walls & town obstacles
       if (env.blocks) {
         for (let bi = 0; bi < env.blocks.length; bi++) {
           const b = env.blocks[bi];
@@ -2462,6 +3029,34 @@ function stepProjectiles(match, dt, env, events) {
             } else {
               const sgn = dz >= 0 ? 1 : -1;
               proj.z = b.z + sgn * hd;
+              proj.vz = -proj.vz * 0.45;
+            }
+            proj.bounces++;
+            events.push({ type: 'grenade_bounce', x: proj.x, y: proj.y, z: proj.z });
+            break;
+          }
+        }
+      }
+      if (env.obstacles) {
+        for (let oi = 0; oi < env.obstacles.length; oi++) {
+          const ob = env.obstacles[oi];
+          if (!ob) continue;
+          const hw = (ob.w ?? 1.0) * 0.5 + proj.radius;
+          const hd = (ob.d ?? 1.0) * 0.5 + proj.radius;
+          const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+          const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+          const dx = proj.x - ob.x;
+          const dz = proj.z - ob.z;
+          if (Math.abs(dx) < hw && Math.abs(dz) < hd && proj.y >= minY && proj.y <= maxY) {
+            const penX = hw - Math.abs(dx);
+            const penZ = hd - Math.abs(dz);
+            if (penX < penZ) {
+              const sgn = dx >= 0 ? 1 : -1;
+              proj.x = ob.x + sgn * hw;
+              proj.vx = -proj.vx * 0.45;
+            } else {
+              const sgn = dz >= 0 ? 1 : -1;
+              proj.z = ob.z + sgn * hd;
               proj.vz = -proj.vz * 0.45;
             }
             proj.bounces++;
@@ -2946,6 +3541,11 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.wallImpactCooldown = Math.max(0, f.wallImpactCooldown - dt);
     f.propImpactCooldown = Math.max(0, f.propImpactCooldown - dt);
     f.stunTimer = Math.max(0, f.stunTimer - dt);
+    f.underFireTimer = Math.max(0, (f.underFireTimer || 0) - dt);
+    f.recentDamageTaken = (f.recentDamageTaken || 0) * Math.exp(-0.9 * dt);
+    f.repositionCooldown = Math.max(0, (f.repositionCooldown || 0) - dt);
+    f.inCover = false;
+    f.crouching = false;
     f.stamina = Math.min(f.maxStamina, f.stamina + 14.5 * dt);
 
     stepFighterEnvironmentalForces(match, f, dt, env, events);
@@ -2966,6 +3566,32 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     const dirToOppX = dx / horizDist;
     const dirToOppZ = dz / horizDist;
     const yawToOpp = Math.atan2(dx, dz);
+
+    // Line-of-sight & active gunfire threat awareness
+    const losToOpp = hasLineOfSight(f.x, f.y + 1.24, f.z, opp.x, opp.y + 1.05, opp.z, env);
+    if (
+      losToOpp.clear &&
+      opp.weapon &&
+      opp.weapon.ammo > 0 &&
+      (opp.firingWeapon || opp.state === 'firing_weapon' || opp.state === 'peek_fire' || horizDist <= (WEAPON_SPECS[opp.weapon.type]?.range ?? 16))
+    ) {
+      f.underFireTimer = Math.max(f.underFireTimer, opp.firingWeapon ? 1.4 : 0.65);
+    }
+
+    // Helper: checks if fighter's held weapon has a valid line of fire (never waste bullets into indestructible buildings)
+    const canWeaponEngageOpp = (weaponObj) => {
+      if (!weaponObj || weaponObj.ammo <= 0) return false;
+      const wSpec = WEAPON_SPECS[weaponObj.type];
+      if (!wSpec) return false;
+      if (weaponObj.type === WEAPON_TYPES.GRENADE) return true; // Can lob over low cover
+      if (losToOpp.clear) return true;
+      // RPG can intentionally breach a destructible house wall shielding an opponent within blast radius!
+      if (weaponObj.type === WEAPON_TYPES.RPG && losToOpp.blockRef && !losToOpp.blockRef.destroyed) {
+        const wallToOpp = dist2D(losToOpp.blockRef.x, losToOpp.blockRef.z, opp.x, opp.z);
+        if (wallToOpp <= (wSpec.blastRadius ?? 4.6) + 0.6) return true;
+      }
+      return false;
+    };
 
     // State machine
     if (f.state === 'grabbed') {
@@ -3073,6 +3699,325 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.tumbleX = 0;
         f.tumbleZ = 0;
       }
+    } else if (f.state === 'seek_cover') {
+      const cs = f.coverSpot;
+      if (!cs || f.inFire || horizDist < 2.3 || f.stateTimer > 3.6) {
+        f.state = 'approach';
+        f.stateTimer = 0;
+        f.repositionCooldown = 1.4;
+      } else {
+        const cdx = cs.x - f.x;
+        const cdz = cs.z - f.z;
+        const cd = Math.hypot(cdx, cdz);
+        f.crouching = true;
+        f.actionLabel = '🛡️ TAKING COVER';
+        if (cd < 0.48) {
+          f.x = f.x + cdx * 0.45;
+          f.z = f.z + cdz * 0.45;
+          f.vx *= 0.2;
+          f.vz *= 0.2;
+          f.state = 'in_cover';
+          f.stateTimer = 0;
+          f.coverTimer = 0;
+          f.inCover = true;
+          f.crouching = true;
+          if (f.lastCoverId !== cs.obstacleId || f.repositionCooldown <= 0) {
+            f.coverUses = (f.coverUses || 0) + 1;
+            if (match.stats) match.stats.totalCoverUses = (match.stats.totalCoverUses || 0) + 1;
+          }
+          f.lastCoverId = cs.obstacleId;
+          f.repositionCooldown = 1.5;
+          events.push({
+            type: 'cover_enter',
+            fighterId: f.id,
+            obstacleId: cs.obstacleId,
+            obstacleName: cs.obstacleName,
+            coverType: cs.coverType,
+            x: f.x,
+            y: f.y,
+            z: f.z
+          });
+        } else {
+          const steer = computeObstacleAvoidanceSteering(f, cdx, cdz, env, match);
+          const sprintSpd = 7.2;
+          f.vx += (steer.x * sprintSpd - f.vx) * clamp(dt * 10.5, 0, 1);
+          f.vz += (steer.z * sprintSpd - f.vz) * clamp(dt * 10.5, 0, 1);
+          f.yaw = lerpAngle(f.yaw, Math.atan2(steer.x, steer.z), dt * 12);
+          f.animPhase += dt * 13.0;
+        }
+      }
+    } else if (f.state === 'in_cover') {
+      const cs = f.coverSpot;
+      f.inCover = true;
+      f.crouching = true;
+      f.coverTimer += dt;
+      f.stamina = Math.min(f.maxStamina, f.stamina + 11.5 * dt); // Extra tactical breather in cover
+      f.vx *= Math.exp(-11 * dt);
+      f.vz *= Math.exp(-11 * dt);
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 10);
+      f.actionLabel = f.hp < 55 ? '🛡️ RECOVERING' : '🛡️ IN COVER';
+
+      const stillProtected = isPositionInCoverFrom(f.x, f.y, f.z, opp, env, 0.72);
+      const armed = Boolean(f.weapon && f.weapon.ammo > 0);
+      const spec = armed ? WEAPON_SPECS[f.weapon.type] : null;
+      const holdDuration = f.hp < 52 ? 0.85 : (f.underFireTimer > 1.2 ? 0.55 : 0.36);
+
+      if (f.inFire || horizDist < 2.6) {
+        // Enemy closed to melee or fire broke out here -> leave cover immediately
+        f.inCover = false;
+        f.crouching = false;
+        f.state = 'approach';
+        f.stateTimer = 0;
+        f.repositionCooldown = 1.4;
+      } else if (!stillProtected && f.coverTimer > 0.22) {
+        // Enemy flanked our cover! Rotate to a DIFFERENT sheltered cover or counter-engage
+        const altCover = findBestCoverSpot(f, opp, match.fighters, env, { maxSearchRadius: 13.0, match });
+        if (altCover && altCover.dist > 1.5 && altCover.obstacleId !== cs?.obstacleId && (f.hp < 65 || !armed || f.weaponCooldown > 0.15)) {
+          f.coverSpot = altCover;
+          f.state = 'seek_cover';
+          f.stateTimer = 0;
+        } else {
+          f.inCover = false;
+          f.crouching = false;
+          f.state = 'approach';
+          f.stateTimer = 0;
+          f.repositionCooldown = 1.8;
+        }
+      } else if (armed && spec && f.weaponCooldown <= 0 && f.coverTimer >= holdDuration) {
+        const safeMin = spec.kind === 'projectile' ? (spec.minRange ?? 3.6) : 0.5;
+        if (horizDist <= spec.range + 0.8 && horizDist >= safeMin && cs) {
+          // Peek out from cover corner (or pop up over low cover) to fire a tactical burst!
+          f.state = 'peek_fire';
+          f.stateTimer = 0;
+          f.peekTimer = 0;
+          f.weaponFireTimer = 0;
+          f.weaponShotTimer = 0;
+          f.weaponBurstShotsFired = 0;
+          f.hydroPressureTime = 0;
+          f._burstHitCounted = false;
+          f.peekDirSign = cs.peekSign || 1;
+          f.inCover = false;
+          f.crouching = false;
+          f.actionLabel = `${spec.icon} PEEK FIRE`;
+        } else if (f.coverTimer >= 0.75) {
+          // Enemy is outside weapon range -> bound forward to closer cover or flank!
+          const nextCover = findBestCoverSpot(f, opp, match.fighters, env, {
+            maxSearchRadius: 18.0,
+            match,
+            goalX: opp.x,
+            goalZ: opp.z
+          });
+          if (nextCover && nextCover.obstacleId !== cs?.obstacleId && nextCover.threatDist < horizDist - 2.0 && nextCover.dist > 1.8) {
+            f.coverSpot = nextCover;
+            f.state = 'seek_cover';
+            f.stateTimer = 0;
+          } else {
+            f.inCover = false;
+            f.crouching = false;
+            f.state = 'approach';
+            f.stateTimer = 0;
+            f.repositionCooldown = 2.0;
+          }
+        }
+      } else if (!armed && f.coverTimer >= holdDuration) {
+        // Unarmed in cover: grab a nearby ground weapon OR bound cover-to-cover to flank!
+        const weaponChoice = f.weaponPickupCooldown <= 0 ? chooseBestGroundWeapon(f, opp, match, env) : null;
+        if (weaponChoice && weaponChoice.score > 16 && weaponChoice.dist < 22.0) {
+          const wSpec = WEAPON_SPECS[weaponChoice.weapon.type];
+          f.targetWeapon = weaponChoice.weapon;
+          f.inCover = false;
+          f.crouching = false;
+          f.state = 'pickup_weapon';
+          f.stateTimer = 0;
+          f.repositionCooldown = 1.6;
+          f.actionLabel = `GRAB ${wSpec?.shortName || 'WEAPON'}`;
+        } else if (f.coverTimer >= 1.1) {
+          const flankCover = findBestCoverSpot(f, opp, match.fighters, env, {
+            maxSearchRadius: 16.0,
+            match,
+            goalX: opp.x,
+            goalZ: opp.z
+          });
+          if (flankCover && flankCover.obstacleId !== cs?.obstacleId && flankCover.dist > 1.8) {
+            f.coverSpot = flankCover;
+            f.state = 'seek_cover';
+            f.stateTimer = 0;
+          } else {
+            f.inCover = false;
+            f.crouching = false;
+            f.state = 'approach';
+            f.stateTimer = 0;
+            f.repositionCooldown = 2.0;
+          }
+        }
+      } else if (f.coverTimer >= 1.8) {
+        // Never camp indefinitely — flank cleanly!
+        f.inCover = false;
+        f.crouching = false;
+        f.state = 'approach';
+        f.stateTimer = 0;
+        f.repositionCooldown = 2.0;
+      }
+    } else if (f.state === 'peek_fire') {
+      const w = f.weapon;
+      const cs = f.coverSpot;
+      f.peekTimer += dt;
+      if (!w || w.ammo <= 0 || !cs || opp.state === 'ko' || f.inFire || horizDist < 2.2) {
+        if (w && w.ammo <= 0) {
+          const emptyName = w.name;
+          dropFighterWeapon(match, f, events, 0.75);
+          setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+        }
+        f.firingWeapon = false;
+        f.aimingLaser = false;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const spec = WEAPON_SPECS[w.type];
+        f.spawnProtection = 0;
+        f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 14);
+        f.actionLabel = `${spec.icon} PEEK FIRE`;
+
+        // Step smoothly to corner peek coordinate (or stand upright behind low cover)
+        const pdx = cs.peekX - f.x;
+        const pdz = cs.peekZ - f.z;
+        const pd = Math.hypot(pdx, pdz);
+        if (pd > 0.22) {
+          const stepSpd = clamp(pd * 5.6, 2.2, 6.2);
+          f.vx += ((pdx / pd) * stepSpd - f.vx) * clamp(dt * 11, 0, 1);
+          f.vz += ((pdz / pd) * stepSpd - f.vz) * clamp(dt * 11, 0, 1);
+          f.animPhase += dt * 7.5;
+        } else {
+          f.vx *= Math.exp(-10 * dt);
+          f.vz *= Math.exp(-10 * dt);
+        }
+
+        const fwdX = Math.sin(f.yaw);
+        const fwdZ = Math.cos(f.yaw);
+        const rightX = Math.cos(f.yaw);
+        const rightZ = -Math.sin(f.yaw);
+        const nx = f.x + fwdX * 0.74 + rightX * 0.22;
+        const ny = f.y + (cs.coverType === 'low' ? 1.38 : 1.24);
+        const nz = f.z + fwdZ * 0.74 + rightZ * 0.22;
+
+        const aimDx = opp.x - nx;
+        const aimDy = (opp.y + 0.96) - ny;
+        const aimDz = opp.z - nz;
+        const aimLen = Math.hypot(aimDx, aimDy, aimDz) || 1;
+        const sdx = aimDx / aimLen;
+        const sdy = clamp(aimDy / aimLen, -0.45, 0.45);
+        const sdz = aimDz / aimLen;
+        const slen = Math.hypot(sdx, sdy, sdz) || 1;
+        const ndx = sdx / slen;
+        const ndy = sdy / slen;
+        const ndz = sdz / slen;
+
+        f.weaponNozzleX = nx;
+        f.weaponNozzleY = ny;
+        f.weaponNozzleZ = nz;
+
+        const peekLos = hasLineOfSight(nx, ny, nz, opp.x, opp.y + 0.96, opp.z, env);
+        const readyToShoot = (pd < 0.75 || f.peekTimer >= 0.26) && (peekLos.clear || w.type === WEAPON_TYPES.GRENADE);
+
+        // If enemy also ducked out of sight behind another building -> flank around to break the stalemate!
+        if (!readyToShoot && f.peekTimer >= 0.48 && !peekLos.clear) {
+          f.firingWeapon = false;
+          f.aimingLaser = false;
+          f.state = 'approach';
+          f.stateTimer = 0;
+          f.repositionCooldown = 2.2;
+        } else {
+          let finishedPeek = false;
+          if (readyToShoot) {
+            f.weaponFireTimer += dt;
+            f.firingWeapon = true;
+            f.weaponAimX = opp.x;
+            f.weaponAimY = opp.y + 0.96;
+            f.weaponAimZ = opp.z;
+
+            if (spec.kind === 'hitscan') {
+              f.aimingLaser = Boolean(spec.hasLaserSight);
+              const aimDelay = (spec.aimDelay ?? 0.08) * 0.85;
+              if (f.weaponFireTimer >= aimDelay) {
+                f.weaponShotTimer -= dt;
+                if (f.weaponShotTimer <= 0 && w.ammo > 0) {
+                  fireHitscanWeapon(match, f, opp, w, spec, nx, ny, nz, ndx, ndy, ndz, env, events);
+                  f.weaponBurstShotsFired++;
+                  f.peekShotsFired = (f.peekShotsFired || 0) + 1;
+                  if (match.stats) match.stats.totalPeekShots = (match.stats.totalPeekShots || 0) + 1;
+                  f.weaponShotTimer = spec.fireInterval ?? 0.24;
+                }
+              }
+              const maxPeekBurst = Math.min(spec.burstShots ?? 1, 4);
+              if (w.ammo <= 0 || f.weaponBurstShotsFired >= maxPeekBurst) {
+                finishedPeek = true;
+              }
+            } else if (spec.kind === 'projectile') {
+              if (f.weaponFireTimer >= (spec.aimDelay ?? 0.2) * 0.85) {
+                launchWeaponProjectile(match, f, opp, w, spec, nx, ny, nz, ndx, ndy, ndz, events);
+                f.peekShotsFired = (f.peekShotsFired || 0) + 1;
+                if (match.stats) match.stats.totalPeekShots = (match.stats.totalPeekShots || 0) + 1;
+                finishedPeek = true;
+              }
+            } else {
+              // Short controlled stream peek (flamethrower / watergun)
+              w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
+              const rayRes = computeWeaponRayEnd(nx, ny, nz, ndx, ndy, ndz, spec.range, env);
+              const endX = nx + ndx * rayRes.dist;
+              const endY = ny + ndy * rayRes.dist;
+              const endZ = nz + ndz * rayRes.dist;
+              f.weaponAimX = endX;
+              f.weaponAimY = endY;
+              f.weaponAimZ = endZ;
+              if (!f._burstHitCounted) {
+                f._burstHitCounted = true;
+                f.peekShotsFired = (f.peekShotsFired || 0) + 1;
+                if (match.stats) match.stats.totalPeekShots = (match.stats.totalPeekShots || 0) + 1;
+              }
+              events.push({
+                type: 'weapon_stream',
+                fighterId: f.id,
+                targetId: null,
+                weaponId: w.id,
+                weaponType: w.type,
+                x: nx,
+                y: ny,
+                z: nz,
+                endX,
+                endY,
+                endZ,
+                dirX: ndx,
+                dirY: ndy,
+                dirZ: ndz,
+                hitFighter: false,
+                hitWall: rayRes.hitWall,
+                dt
+              });
+              if (w.ammo <= 0 || f.weaponFireTimer >= 0.75) {
+                finishedPeek = true;
+              }
+            }
+          }
+
+          // Duck back behind cover once burst finishes, under heavy return fire, or peek window expires!
+          if (finishedPeek || (f.recentDamageTaken >= 14 && f.peekTimer > 0.32) || f.peekTimer >= 1.4) {
+            if (w.ammo <= 0) {
+              const emptyName = w.name;
+              dropFighterWeapon(match, f, events, 0.75);
+              setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+            }
+            f.weaponCooldown = spec.fireCooldown;
+            f.weaponFireTimer = 0;
+            f.weaponShotTimer = 0;
+            f.weaponBurstShotsFired = 0;
+            f.firingWeapon = false;
+            f.aimingLaser = false;
+            // Retreat back behind the cover spot!
+            f.state = 'seek_cover';
+            f.stateTimer = 0;
+          }
+        }
+      }
     } else if (f.state === 'pickup_weapon') {
       const w = f.targetWeapon;
       const closeEnoughToBrawl = horizDist < 2.0 && !(f.burnTimer > 0.5 && w?.type === WEAPON_TYPES.WATERGUN);
@@ -3085,7 +4030,6 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         const wdz = w.z - f.z;
         const wd = Math.hypot(wdx, wdz) || 1e-4;
         const spec = WEAPON_SPECS[w.type];
-        f.yaw = lerpAngle(f.yaw, Math.atan2(wdx, wdz), dt * 12);
         f.actionLabel = `GRAB ${spec?.shortName || 'WEAPON'}`;
         if (wd < 1.28 && Math.abs((w.y ?? f.y) - f.y) < 1.8) {
           w.heldBy = f.id;
@@ -3120,10 +4064,33 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           } else {
             setCommentary(match, events, `${spec?.icon || '🔫'} ${f.name} picked up the ${w.name}!`, f.id, 'weapon');
           }
+        } else if (f.recentDamageTaken >= 16 && wd > 4.5 && losToOpp.clear) {
+          // Under heavy fire while running for a distant weapon -> duck into nearby cover first!
+          const emergencyCover = findBestCoverSpot(f, opp, match.fighters, env, {
+            maxSearchRadius: 12.0,
+            match,
+            goalX: w.x,
+            goalZ: w.z
+          });
+          if (emergencyCover) {
+            f.targetWeapon = null;
+            f.coverSpot = emergencyCover;
+            f.state = 'seek_cover';
+            f.stateTimer = 0;
+          } else {
+            const steer = computeObstacleAvoidanceSteering(f, wdx, wdz, env, match);
+            const runSpd = 7.4;
+            f.vx += (steer.x * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
+            f.vz += (steer.z * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
+            f.yaw = lerpAngle(f.yaw, Math.atan2(steer.x, steer.z), dt * 12);
+            f.animPhase += dt * 13.5;
+          }
         } else {
+          const steer = computeObstacleAvoidanceSteering(f, wdx, wdz, env, match);
           const runSpd = 7.4;
-          f.vx += ((wdx / wd) * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
-          f.vz += ((wdz / wd) * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
+          f.vx += (steer.x * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
+          f.vz += (steer.z * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
+          f.yaw = lerpAngle(f.yaw, Math.atan2(steer.x, steer.z), dt * 12);
           f.animPhase += dt * 13.5;
         }
       }
@@ -3149,7 +4116,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 12);
         f.weaponFireTimer += dt;
 
-        // Tactical movement while firing
+        // Tactical movement while firing (with obstacle avoidance)
         const perpX = -dirToOppZ * f.strafeSign;
         const perpZ = dirToOppX * f.strafeSign;
         const idealDist = spec.idealRange ?? 6.0;
@@ -3157,10 +4124,27 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         const moveScale = w.type === WEAPON_TYPES.SNIPER_RIFLE ? 1.15 : 3.2;
         const moveX = dirToOppX * radial + perpX * 0.55;
         const moveZ = dirToOppZ * radial + perpZ * 0.55;
-        const ml = Math.hypot(moveX, moveZ) || 1;
-        f.vx += ((moveX / ml) * moveScale - f.vx) * clamp(dt * 7.5, 0, 1);
-        f.vz += ((moveZ / ml) * moveScale - f.vz) * clamp(dt * 7.5, 0, 1);
+        const steerFire = computeObstacleAvoidanceSteering(f, moveX, moveZ, env, match);
+        f.vx += (steerFire.x * moveScale - f.vx) * clamp(dt * 7.5, 0, 1);
+        f.vz += (steerFire.z * moveScale - f.vz) * clamp(dt * 7.5, 0, 1);
         f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 1.9);
+
+        // If taking heavy return fire mid-burst, break off and duck into nearby cover!
+        if (f.recentDamageTaken >= 18 && f.weaponFireTimer > 0.35 && horizDist > 3.5) {
+          const midBurstCover = findBestCoverSpot(f, opp, match.fighters, env, { maxSearchRadius: 12.0, match });
+          if (midBurstCover) {
+            f.coverSpot = midBurstCover;
+            f.weaponCooldown = Math.max(f.weaponCooldown, spec.fireCooldown * 0.7);
+            f.weaponFireTimer = 0;
+            f.weaponShotTimer = 0;
+            f.weaponBurstShotsFired = 0;
+            f.firingWeapon = false;
+            f.aimingLaser = false;
+            f.state = 'seek_cover';
+            f.stateTimer = 0;
+            continue;
+          }
+        }
 
         // Compute nozzle origin and aim vector
         const fwdX = Math.sin(f.yaw);
@@ -3643,9 +4627,37 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.strafeTimer = 1.0 + ((f.id * 0.47 + match.elapsed * 0.31) % 1.2);
       }
 
-      // Priority 0: Fire held weapon when in effective range!
       let decidedAction = false;
-      if (f.weapon && f.weapon.ammo > 0) {
+      const coverCheck = shouldSeekCover(f, opp, match, env, losToOpp.clear);
+
+      // Priority -0.5: Urgent cover-seeking when under fire, wounded, weapon on cooldown,
+      // or unarmed/outgunned in the open — NEVER rush blindly into gunfire!
+      if (
+        coverCheck.wantCover &&
+        (f.repositionCooldown <= 0 || f.recentDamageTaken >= 14 || f.hp < 50) &&
+        (
+          coverCheck.urgency >= 0.85 ||
+          !(f.weapon && f.weapon.ammo > 0 && f.weaponCooldown <= 0 && canWeaponEngageOpp(f.weapon))
+        )
+      ) {
+        const goalWeapon = !f.weapon ? chooseBestGroundWeapon(f, opp, match, env) : null;
+        const bestCover = findBestCoverSpot(f, opp, match.fighters, env, {
+          maxSearchRadius: coverCheck.urgency >= 0.9 ? 18.0 : 13.0,
+          match,
+          goalX: goalWeapon ? goalWeapon.weapon.x : opp.x,
+          goalZ: goalWeapon ? goalWeapon.weapon.z : opp.z
+        });
+        if (bestCover) {
+          f.coverSpot = bestCover;
+          f.state = 'seek_cover';
+          f.stateTimer = 0;
+          f.actionLabel = '🛡️ TAKING COVER';
+          decidedAction = true;
+        }
+      }
+
+      // Priority 0: Fire held weapon when in effective range & line-of-fire is valid!
+      if (!decidedAction && f.weapon && f.weapon.ammo > 0) {
         const spec = WEAPON_SPECS[f.weapon.type];
         const safeMin = spec.kind === 'projectile' ? (spec.minRange ?? 3.6) : 0.4;
         if (
@@ -3654,7 +4666,8 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           horizDist >= safeMin &&
           Math.abs(f.y - opp.y) < 3.6 &&
           opp.state !== 'grabbed' &&
-          opp.state !== 'ko'
+          opp.state !== 'ko' &&
+          canWeaponEngageOpp(f.weapon)
         ) {
           f.state = 'firing_weapon';
           f.stateTimer = 0;
@@ -3667,6 +4680,23 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         }
       } else if (f.weapon && f.weapon.ammo <= 0) {
         dropFighterWeapon(match, f, events, 0.7);
+      }
+
+      // Priority 0.25: Tactical positioning — if armed & nearby cover exists, establish a strong firing cover position!
+      if (!decidedAction && coverCheck.wantCover && coverCheck.urgency >= 0.7) {
+        const tacticalCover = findBestCoverSpot(f, opp, match.fighters, env, {
+          maxSearchRadius: 11.5,
+          match,
+          goalX: opp.x,
+          goalZ: opp.z
+        });
+        if (tacticalCover && tacticalCover.canPeek) {
+          f.coverSpot = tacticalCover;
+          f.state = 'seek_cover';
+          f.stateTimer = 0;
+          f.actionLabel = '🛡️ TAKING COVER';
+          decidedAction = true;
+        }
       }
 
       // Priority 0.5: Race to pick up one of the scattered ground weapons (unless brawling right next to an enemy)
@@ -3701,10 +4731,10 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         if (waterSpot && waterSpot.dist < 6.5) {
           const wx = waterSpot.x - f.x;
           const wz = waterSpot.z - f.z;
-          const wd = Math.hypot(wx, wz) || 1;
-          f.vx += ((wx / wd) * 6.8 - f.vx) * clamp(dt * 8, 0, 1);
-          f.vz += ((wz / wd) * 6.8 - f.vz) * clamp(dt * 8, 0, 1);
-          f.yaw = lerpAngle(f.yaw, Math.atan2(wx, wz), dt * 10);
+          const steerW = computeObstacleAvoidanceSteering(f, wx, wz, env, match);
+          f.vx += (steerW.x * 6.8 - f.vx) * clamp(dt * 8, 0, 1);
+          f.vz += (steerW.z * 6.8 - f.vz) * clamp(dt * 8, 0, 1);
+          f.yaw = lerpAngle(f.yaw, Math.atan2(steerW.x, steerW.z), dt * 10);
           f.animPhase += dt * 13;
           f.actionLabel = 'SEEKING WATER';
         }
@@ -3754,7 +4784,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           decidedAction = true;
         }
       } else if (
-        // Priority 3: Environmental prop pickup when unarmed
+        // Priority 3: Environmental prop pickup when unarmed (smart shoulder-ram only when path is clear & not charging into gunfire!)
         !decidedAction &&
         !f.weapon &&
         f.propCooldown <= 0 &&
@@ -3764,12 +4794,13 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         opp.state !== 'grabbed'
       ) {
         const propChoice = chooseBestThrowableProp(f, opp, env);
+        const oppHasGunAtRange = Boolean(opp.weapon && opp.weapon.ammo > 0 && horizDist > 3.4);
         if (propChoice && propChoice.score > 26) {
           f.targetProp = propChoice.prop;
           f.state = 'pickup_prop';
           f.stateTimer = 0;
           f.actionLabel = `GRAB ${propChoice.prop.name || 'PROP'}`;
-        } else if (horizDist > 2.6 && horizDist < 6.4 && f.stamina >= 22) {
+        } else if (losToOpp.clear && !oppHasGunAtRange && horizDist > 2.6 && horizDist < 6.4 && f.stamina >= 22) {
           f.stamina -= 22;
           f.state = 'dash';
           f.stateTimer = 0;
@@ -3782,6 +4813,8 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         !decidedAction &&
         !f.weapon &&
         f.actionCooldown <= 0 &&
+        losToOpp.clear &&
+        !(opp.weapon && opp.weapon.ammo > 0 && horizDist > 3.4) &&
         horizDist > 2.5 &&
         horizDist < 6.2 &&
         f.stamina >= 24 &&
@@ -3796,23 +4829,37 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.grounded = false;
       }
 
-      // Locomotion toward/around target based on weapon ideal range (with fast travel across 4x arena & fire evasion)
+      // Tactical locomotion: flanking, obstacle avoidance, spacing & fire evasion (never rush blindly into walls or gunfire!)
       if (f.state === 'approach' || f.state === 'circle' || f.state === 'idle') {
         const perpX = -dirToOppZ * f.strafeSign;
         const perpZ = dirToOppX * f.strafeSign;
         const armed = Boolean(f.weapon && f.weapon.ammo > 0);
+        const oppArmed = Boolean(opp.weapon && opp.weapon.ammo > 0);
         const spec = armed ? WEAPON_SPECS[f.weapon.type] : null;
         const ideal = spec ? spec.idealRange : 1.75;
         let closeFactor = 0.85;
+        let strafeFactor = armed ? 0.65 : (horizDist < 3.4 ? 0.48 : 0.25);
+
         if (armed) {
           if (horizDist < Math.max(spec.minRange ?? 1.5, ideal * 0.55)) closeFactor = -0.68;
-          else if (horizDist > ideal + 2.0) closeFactor = 0.95;
-          else closeFactor = 0.2;
+          else if (!losToOpp.clear) {
+            // Building blocking line of sight -> flank cleanly around the corner to get an angle!
+            closeFactor = 0.52;
+            strafeFactor = 0.85;
+          } else if (horizDist > ideal + 2.0) closeFactor = 0.88;
+          else closeFactor = 0.18;
+        } else if (oppArmed && losToOpp.clear && horizDist > 3.8) {
+          // Unarmed facing a shooter in the open -> flank laterally instead of suicidal straight-line rush!
+          closeFactor = 0.28;
+          strafeFactor = 0.94;
+        } else if (!losToOpp.clear) {
+          closeFactor = 0.65;
+          strafeFactor = 0.72;
         } else {
-          closeFactor = horizDist < 2.0 ? 0.45 : 0.95;
+          closeFactor = horizDist < 2.0 ? 0.45 : 0.92;
         }
-        const strafeFactor = armed ? 0.65 : (horizDist < 3.4 ? 0.48 : 0.14);
-        const desiredSpeed = horizDist > 12.0 ? 7.6 : (horizDist > 5.0 ? 6.2 : 5.0);
+
+        const desiredSpeed = horizDist > 12.0 ? 7.4 : (horizDist > 5.0 ? 6.1 : 5.0);
         let moveX = dirToOppX * closeFactor + perpX * strafeFactor;
         let moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
 
@@ -3838,15 +4885,19 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           moveZ += escapeZ;
         }
 
-        const ml = Math.hypot(moveX, moveZ) || 1;
-        f.vx += ((moveX / ml) * desiredSpeed - f.vx) * clamp(dt * 8.5, 0, 1);
-        f.vz += ((moveZ / ml) * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
+        const steered = computeObstacleAvoidanceSteering(f, moveX, moveZ, env, match);
+        f.vx += (steered.x * desiredSpeed - f.vx) * clamp(dt * 8.5, 0, 1);
+        f.vz += (steered.z * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
         f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 2.1);
         if (f.actionLabel !== 'SEEKING WATER') {
           if (f.inFire) {
             f.actionLabel = '🔥 BURNING!';
+          } else if (!losToOpp.clear) {
+            f.actionLabel = armed && spec ? `${spec.icon} FLANKING` : '🛡️ FLANKING';
           } else if (armed && spec) {
             f.actionLabel = `${spec.icon} ${spec.shortName}`;
+          } else if (oppArmed && horizDist > 3.8) {
+            f.actionLabel = '🛡️ EVADING FIRE';
           } else {
             f.actionLabel = horizDist > 10.0 ? '🥊 ADVANCING' : (horizDist > 3.2 ? '🥊 CLOSING IN' : '🥊 FISTS UP');
           }

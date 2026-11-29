@@ -796,14 +796,64 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     rig.leftLeg.hip.rotation.set(-0.18, 0, -0.15);
     rig.rightLeg.hip.rotation.set(0.18, 0, 0.15);
-  } else if (st === 'firing_weapon') {
+  } else if (st === 'in_cover') {
+    // Low tactical crouch behind building/jeepney/CHB cover!
+    const breathe = Math.sin(elapsed * 4.5 + fighter.id) * 0.025;
+    rig.bodyPivot.position.y = 0.64 + breathe;
+    rig.torsoPivot.rotation.set(0.36, Math.sin(elapsed * 2.2 + fighter.id) * 0.14, 0);
+    rig.headPivot.rotation.set(-0.22, Math.sin(elapsed * 3.1 + fighter.id) * 0.24, 0);
+    rig.leftLeg.hip.rotation.set(-1.12, 0, -0.18);
+    rig.rightLeg.hip.rotation.set(-0.85, 0, 0.18);
+    rig.leftLeg.knee.rotation.set(1.55, 0, 0);
+    rig.rightLeg.knee.rotation.set(1.32, 0, 0);
+    if (hasWeapon) {
+      rig.rightArm.shoulder.rotation.set(-1.05, -0.18, 0.15);
+      rig.rightArm.elbow.rotation.set(-1.05, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-1.15, 0.45, -0.25);
+      rig.leftArm.elbow.rotation.set(-1.1, 0, 0);
+      rig.weaponAnchor.position.set(0.18, 0.26, 0.28);
+      rig.weaponAnchor.rotation.set(-0.22, 0.18, 0);
+    } else {
+      rig.leftArm.shoulder.rotation.set(-1.12, -0.2, -0.28);
+      rig.rightArm.shoulder.rotation.set(-1.12, 0.2, 0.28);
+      rig.leftArm.elbow.rotation.set(-1.6, 0, 0);
+      rig.rightArm.elbow.rotation.set(-1.6, 0, 0);
+    }
+  } else if (st === 'seek_cover') {
+    // Low crouched tactical sprint darting for building cover!
+    const spd = Math.hypot(fighter.vx, fighter.vz);
+    const moveAmt = Math.min(1, spd / 4.2);
+    const stride = Math.sin(p) * 0.85 * moveAmt;
+    rig.bodyPivot.position.y = 0.78 + Math.abs(Math.cos(p)) * 0.06 * moveAmt;
+    rig.torsoPivot.rotation.set(0.42, Math.sin(p) * 0.14 * moveAmt, 0);
+    rig.headPivot.rotation.set(-0.28, 0, 0);
+    rig.leftLeg.hip.rotation.set(-0.32 + stride, 0, -0.08);
+    rig.rightLeg.hip.rotation.set(-0.32 - stride, 0, 0.08);
+    rig.leftLeg.knee.rotation.set(Math.max(0.35, -stride * 0.9 + 0.45), 0, 0);
+    rig.rightLeg.knee.rotation.set(Math.max(0.35, stride * 0.9 + 0.45), 0, 0);
+    if (hasWeapon) {
+      rig.rightArm.shoulder.rotation.set(-0.98, -0.1, 0.14);
+      rig.rightArm.elbow.rotation.set(-0.95, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-1.05, 0.4, -0.22);
+      rig.leftArm.elbow.rotation.set(-0.95, 0, 0);
+      rig.weaponAnchor.position.set(0.2, 0.24, 0.28);
+      rig.weaponAnchor.rotation.set(0.1, 0.12, 0);
+    } else {
+      rig.leftArm.shoulder.rotation.set(-0.95 - stride * 0.6, 0, -0.22);
+      rig.rightArm.shoulder.rotation.set(-0.95 + stride * 0.6, 0, 0.22);
+      rig.leftArm.elbow.rotation.set(-1.35, 0, 0);
+      rig.rightArm.elbow.rotation.set(-1.35, 0, 0);
+    }
+  } else if (st === 'firing_weapon' || st === 'peek_fire') {
+    const isPeek = st === 'peek_fire';
+    const peekLean = isPeek ? -(fighter.peekDirSign || 1) * 0.22 : 0;
     const spd = Math.hypot(fighter.vx, fighter.vz);
     const moveAmt = Math.min(1, spd / 3.2);
     const stride = Math.sin(p) * 0.45 * moveAmt;
     const recoil = Math.sin(elapsed * 44 + fighter.id) * 0.035;
-    rig.bodyPivot.position.y = 0.90;
-    rig.torsoPivot.rotation.set(-0.08 + recoil, -0.18, 0);
-    rig.headPivot.rotation.y = 0.16;
+    rig.bodyPivot.position.y = isPeek ? 0.85 : 0.90;
+    rig.torsoPivot.rotation.set(-0.08 + recoil, -0.18, peekLean);
+    rig.headPivot.rotation.set(0, 0.16, -peekLean * 0.4);
 
     if (wType === 'rpg') {
       // Shoulder-mounted RPG rocket launcher stance!

@@ -56,10 +56,16 @@ import {
   FISTS_SPEC,
   FIRE_DAMAGE_CONFIG,
   WEAPON_SPAWN_POINTS,
+  DEFAULT_FIRE_HAZARD_POINTS,
   WEAPON_TYPES,
   ALL_WEAPON_TYPES,
   WEAPON_SPECS,
   isInsideHouseFootprint,
+  hasLineOfSight,
+  isPositionInCoverFrom,
+  findBestCoverSpot,
+  shouldSeekCover,
+  computeObstacleAvoidanceSteering,
   normalizeGameMode,
   normalizeWeaponType,
   createDeathmatchState,
@@ -72,6 +78,19 @@ import {
   stepDeathmatch,
   restartDeathmatch
 } from '../deathmatch.js';
+import {
+  TOWN_NAME,
+  FILIPINO_BUILDINGS,
+  FILIPINO_PROPS,
+  WELCOME_ARCHES,
+  COCONUT_PALMS,
+  FIESTA_BANDERITAS,
+  UTILITY_POLES,
+  FILIPINO_TOWN_OBSTACLES,
+  getTownCoverObstacles,
+  isInsideTownObstacle,
+  isInsideAnyStructure
+} from '../filipino-town.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -2399,6 +2418,158 @@ test('Deathmatch fire hazards and ambient inferno heat deal fire damage that red
   // Verify default Deathmatch spawns live environmental fire hazards across the 4x map
   const defaultDm = createDeathmatchState();
   assert.ok(defaultDm.fireHazards.length >= 4, `Default 4x Deathmatch should include scattered fire hazards, got ${defaultDm.fireHazards.length}`);
+});
+
+test('Filipino town defines diverse non-overlapping buildings, iconic street objects, and valid weapon spawns across the 4x map', () => {
+  assert.equal(TOWN_NAME, 'Barangay San Isidro');
+  assert.ok(FILIPINO_BUILDINGS.length >= 10, `Expected rich variety of Filipino town buildings, got ${FILIPINO_BUILDINGS.length}`);
+  assert.ok(FILIPINO_PROPS.length >= 25, `Expected plenty of Filipino street props & cover objects, got ${FILIPINO_PROPS.length}`);
+
+  const buildingKinds = new Set(FILIPINO_BUILDINGS.map((b) => b.kind));
+  for (const required of [
+    'simbahan',
+    'sari_sari',
+    'barangay_hall',
+    'palengke',
+    'bahay_kubo',
+    'bahay_na_bato',
+    'karinderya',
+    'panaderia',
+    'basketball_court',
+    'kiosko',
+    'waiting_shed'
+  ]) {
+    assert.ok(buildingKinds.has(required), `Missing Filipino town building type: ${required}`);
+  }
+
+  const propKinds = new Set(FILIPINO_PROPS.map((p) => p.kind));
+  for (const required of ['jeepney', 'tricycle', 'street_cart', 'chb_wall', 'crate_cluster', 'monoblock_set', 'bleachers', 'arch_pillar']) {
+    assert.ok(propKinds.has(required), `Missing Filipino town prop type: ${required}`);
+  }
+  assert.ok(COCONUT_PALMS.length >= 10, 'Expected tropical coconut palms across the town');
+  assert.ok(FIESTA_BANDERITAS.length >= 8, 'Expected fiesta banderitas overhead strings');
+  assert.ok(WELCOME_ARCHES.length >= 2, 'Expected Barangay welcome arches');
+  assert.ok(UTILITY_POLES.length >= 5, 'Expected utility poles along the boulevard');
+
+  // Verify zero bounding-box overlaps among all 4 core houses and all solid Filipino town obstacles
+  const allBoxes = [
+    ...HOUSE_CONFIGS.map((h) => ({ id: h.name, ...computeHouseBounds(h.offsetX, h.offsetZ) })),
+    ...FILIPINO_TOWN_OBSTACLES.map((o) => ({ id: o.id, minX: o.minX, maxX: o.maxX, minZ: o.minZ, maxZ: o.maxZ }))
+  ];
+  for (let i = 0; i < allBoxes.length; i++) {
+    for (let j = i + 1; j < allBoxes.length; j++) {
+      const a = allBoxes[i];
+      const b = allBoxes[j];
+      const overlaps = a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ;
+      assert.equal(overlaps, false, `Structure overlap detected between ${a.id} and ${b.id}`);
+    }
+  }
+
+  // Verify every weapon spawn point & default fire hazard is outside all solid town buildings/objects
+  for (const wp of WEAPON_SPAWN_POINTS) {
+    assert.equal(isInsideAnyStructure(wp.x, wp.z, 0.25), false, `Weapon spawn (${wp.x}, ${wp.z}) overlaps a building or solid obstacle`);
+  }
+  for (const fh of DEFAULT_FIRE_HAZARD_POINTS) {
+    assert.equal(isInsideTownObstacle(fh.x, fh.z, 0.35), false, `Fire hazard (${fh.x}, ${fh.z}) overlaps a town building or obstacle`);
+  }
+});
+
+test('Deathmatch tactical cover AI uses building cover, avoids blind reckless rushes, blocks shots behind cover, and peeks to fire', () => {
+  const townObstacles = getTownCoverObstacles();
+  const townEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    obstacles: townObstacles,
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  // 1. Line-of-sight & cover detection across San Isidro Parish Church (simbahan at x=-23, z=-4.2) and Church Patio CHB low wall (z=1.8)
+  const blockedByChb = hasLineOfSight(-23.0, 0.72, 3.0, -23.0, 0.72, 0.2, townEnv);
+  assert.equal(blockedByChb.clear, false, 'Church Patio CHB low wall should shield a crouched fighter');
+  assert.equal(blockedByChb.obstacleRef?.sourceId, 'chb_church_front');
+
+  const clearOverChb = hasLineOfSight(-23.0, 1.45, 3.0, -23.0, 1.45, 0.2, townEnv);
+  assert.equal(clearOverChb.clear, true, 'Standing shooter should have clear sightline over waist-high CHB wall');
+
+  const blockedLos = hasLineOfSight(-23.0, 1.8, 1.0, -23.0, 1.8, -10.0, townEnv);
+  assert.equal(blockedLos.clear, false, 'Simbahan Parish Church should block line of sight');
+  assert.equal(blockedLos.obstacleRef?.sourceId, 'simbahan');
+
+  const clearLos = hasLineOfSight(-15.0, 1.0, 8.7, 10.0, 1.0, 8.7, townEnv);
+  assert.equal(clearLos.clear, true, 'Open center boulevard lane should have clear line of sight');
+
+  // 2. Obstacle avoidance steers cleanly around a Jeepney blocking straight-ahead movement
+  const probeFighter = { x: -19.8, y: -0.18, z: 10.6, strafeSign: 1, inFire: false };
+  const steer = computeObstacleAvoidanceSteering(probeFighter, 1, 0, townEnv, null);
+  assert.equal(steer.deflected, true, 'Obstacle avoidance should deflect fighter around parked Jeepney');
+  assert.ok(Math.abs(steer.z) > 0.25, 'Deflected steering vector should route laterally around the Jeepney');
+
+  // 3. Anti-blind-rush: Unarmed fighter exposed to an armed Rifleman seeks nearby building/jeepney cover instead of charging straight into gunfire!
+  const rushDm = createDeathmatchState({ anchorX: -12.0, anchorZ: 8.5, separation: 14.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const unarmed = rushDm.fighters[0];
+  const shooter = rushDm.fighters[1];
+  // Place unarmed fighter near Sari-Sari Store / Jeepney 1 while rifleman holds the open boulevard
+  unarmed.x = -14.0; unarmed.z = 7.4;
+  shooter.x = -2.0; shooter.z = 7.4;
+  const rifle = spawnDeathmatchWeapon(rushDm, WEAPON_TYPES.ASSAULT_RIFLE, -2.0, -0.18, 7.4);
+  rifle.heldBy = shooter.id;
+  shooter.weapon = rifle;
+  shooter.weaponCooldown = 0;
+
+  const decision = shouldSeekCover(unarmed, shooter, rushDm, townEnv, true);
+  assert.equal(decision.wantCover, true, 'Unarmed fighter exposed to an armed Rifleman must seek cover rather than rush blindly');
+  const coverChoice = findBestCoverSpot(unarmed, shooter, rushDm.fighters, townEnv, { match: rushDm });
+  assert.ok(coverChoice, 'AI should locate nearby Filipino town building/jeepney/CHB cover');
+  assert.equal(
+    isPositionInCoverFrom(coverChoice.x, unarmed.y, coverChoice.z, shooter, townEnv, 0.72),
+    true,
+    'Chosen cover spot must actually shelter the fighter from shooter LOS'
+  );
+
+  let unarmedEnteredCover = false;
+  let unarmedRecklesslyDashed = false;
+  for (let i = 0; i < 120; i++) {
+    const evs = stepDeathmatch(rushDm, 0.03, townEnv);
+    if (unarmed.state === 'dash') unarmedRecklesslyDashed = true;
+    if (unarmed.state === 'in_cover' || unarmed.inCover || evs.some((e) => e.type === 'cover_enter' && e.fighterId === unarmed.id)) {
+      unarmedEnteredCover = true;
+      break;
+    }
+  }
+  assert.equal(unarmedRecklesslyDashed, false, 'Unarmed fighter should NOT recklessly shoulder-ram blindly into an armed rifleman');
+  assert.equal(unarmedEnteredCover, true, 'Unarmed fighter should reach and hunker down in building/object cover');
+  assert.ok(unarmed.coverUses >= 1, `Expected unarmed fighter coverUses >= 1, got ${unarmed.coverUses}`);
+
+  // 4. Armed firefight in the Filipino town: both fighters use cover and peek out to shoot!
+  const firefightDm = createDeathmatchState({ anchorX: 16.0, anchorZ: 8.0, separation: 16.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const fA = firefightDm.fighters[0];
+  const fB = firefightDm.fighters[1];
+  fA.x = -11.5; fA.z = 4.2; // Near Sari-Sari Store & Tricycle
+  fB.x = 1.5; fB.z = 8.4;   // Near Jeepney 4 & Waiting Shed
+  const wA = spawnDeathmatchWeapon(firefightDm, WEAPON_TYPES.ASSAULT_RIFLE, fA.x, -0.18, fA.z);
+  const wB = spawnDeathmatchWeapon(firefightDm, WEAPON_TYPES.PISTOL, fB.x, -0.18, fB.z);
+  wA.heldBy = fA.id; fA.weapon = wA; fA.weaponCooldown = 0;
+  wB.heldBy = fB.id; fB.weapon = wB; fB.weaponCooldown = 0;
+
+  for (let i = 0; i < 320; i++) {
+    stepDeathmatch(firefightDm, 0.03, townEnv);
+    // Fighters must never clip inside solid town buildings
+    assert.equal(isInsideTownObstacle(fA.x, fA.z, -0.15, true), false, `Fighter A clipped inside a town building at (${fA.x.toFixed(2)}, ${fA.z.toFixed(2)})`);
+    assert.equal(isInsideTownObstacle(fB.x, fB.z, -0.15, true), false, `Fighter B clipped inside a town building at (${fB.x.toFixed(2)}, ${fB.z.toFixed(2)})`);
+  }
+
+  assert.ok(
+    firefightDm.stats.totalCoverUses >= 1,
+    `Expected armed fighters in Filipino town to actively use building/object cover, got ${firefightDm.stats.totalCoverUses}`
+  );
+  assert.ok(
+    firefightDm.stats.totalPeekShots >= 1 || firefightDm.stats.totalShotsFired >= 2,
+    `Expected fighters to engage tactically with peek/cover fire (peekShots=${firefightDm.stats.totalPeekShots}, shots=${firefightDm.stats.totalShotsFired})`
+  );
 });
 
 
