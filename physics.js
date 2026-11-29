@@ -150,6 +150,52 @@ export class PhysicsWorld {
     }
   }
 
+  applyImpulseAtPoint(origin, radius = 2.6, strength = 1.4, upwardBias = 0.35) {
+    if (!this.ready || !this.world || !origin) return;
+    const r2 = radius * radius;
+    for (const body of this.dynamicBodies.values()) {
+      const t = body.translation();
+      const dx = t.x - origin.x;
+      const dy = t.y - origin.y;
+      const dz = t.z - origin.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+      const d = Math.sqrt(d2) + 1e-4;
+      const falloff = 1.0 - d / radius;
+      const mag = strength * falloff;
+      body.wakeUp();
+      body.applyImpulse(
+        {
+          x: (dx / d) * mag,
+          y: ((dy / d) * 0.5 + upwardBias) * mag,
+          z: (dz / d) * mag
+        },
+        true
+      );
+    }
+  }
+
+  applyDirectionalImpulse(origin, dir, radius = 1.6, strength = 0.5) {
+    if (!this.ready || !this.world || !origin || !dir) return;
+    const r2 = radius * radius;
+    const len = Math.hypot(dir.x, dir.y, dir.z) + 1e-4;
+    const nx = dir.x / len;
+    const ny = dir.y / len;
+    const nz = dir.z / len;
+    for (const body of this.dynamicBodies.values()) {
+      const t = body.translation();
+      const dx = t.x - origin.x;
+      const dy = t.y - origin.y;
+      const dz = t.z - origin.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+      const falloff = 1.0 - Math.sqrt(d2) / radius;
+      const mag = strength * falloff;
+      body.wakeUp();
+      body.applyImpulse({ x: nx * mag, y: (ny + 0.18) * mag, z: nz * mag }, true);
+    }
+  }
+
   step(dt) {
     if (!this.ready || !this.world) return;
     this.world.timestep = Math.min(0.033, Math.max(0.004, dt));

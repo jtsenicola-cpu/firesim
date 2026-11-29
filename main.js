@@ -701,6 +701,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
       const fractured = damageBlock(block, 0.35 * dtScale);
       if (fractured) {
         spawnBlockFracture(block, hit.point, raycaster.ray.direction);
+        physics.applyImpulseAtPoint(hit.point, 2.8, 1.85, 0.4);
         for (let i = 0; i < 5; i++) {
           spawnParticle('steam', hit.point.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.8 + Math.random(), (Math.random() - 0.5) * 1.6), block.floor, 1.0);
         }
@@ -747,6 +748,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
         dirX,
         dirZ
       });
+      physics.applyDirectionalImpulse(pt, toTarget, 1.65, (0.35 + pressureNorm * 0.75) * dtScale);
 
       // High-velocity streaked jet droplets shearing off the stream
       const flightTime = 0.24;
@@ -812,7 +814,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
         if (item.floor === f && item.group.position.distanceTo(pt) < 1.65) {
           item.wetness = Math.min(1.0, item.wetness + 0.09);
           if (item.isHanging && !item.fallen) {
-            item.swingVel += (Math.random() > 0.5 ? 1 : -1) * 1.8;
+            item.swingVel += (dirX >= 0 ? 1 : -1) * (1.8 + pressureNorm * 1.4);
           }
           if (item.burning || item.temp > 120) {
             item.temp -= 55;
@@ -1062,6 +1064,11 @@ function stepSimulation(dt, elapsed) {
   const fireCentroids = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 
   // 2. Update Flammables, Gravity Collapse (#4), Boil-off Steam (#5), and Thermal/O2/Backdraft Physics
+  const breachedCeiling = [
+    structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === 1 && b.destroyed),
+    structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === 2 && b.destroyed),
+    false
+  ];
   const fireCounts = stepThermalCompartments({
     dt,
     flammables,
@@ -1069,6 +1076,7 @@ function stepSimulation(dt, elapsed) {
     floorSoot,
     floorO2,
     windows,
+    breachedCeiling,
     getPos: (item) => item.group.position
   });
 
@@ -1266,6 +1274,9 @@ function stepSimulation(dt, elapsed) {
       floorTemps[f] -= 45; // sudden ventilation cooling
       spawnGlassShards(win.group.position, f);
       audio.playGlassShatter();
+      if (floorO2[f] < 0.175) {
+        triggerBackdraftShockwave(win.group.position, f);
+      }
     }
 
     // Descending ceiling smoke layer as soot accumulates
@@ -1283,7 +1294,51 @@ function stepSimulation(dt, elapsed) {
   const totalActiveFires = fireCounts[0] + fireCounts[1] + fireCounts[2];
   audio.update(totalActiveFires, isPointerDown && tool === 'water');
 
-  // Step tumbling glass shards
+  function triggerBackdraftShockwave(winPos, floor) {
+  audio.playCollapseRumble();
+  physics.applyImpulseAtPoint(winPos, 3.4, 2.2, 0.45);
+  for (let i = 0; i < 16; i++) {
+    const outVel = new THREE.Vector3(
+      (Math.random() - 0.5) * 2.4,
+      0.8 + Math.random() * 2.0,
+      -(1.8 + Math.random() * 2.6)
+    );
+    spawnParticle(
+      i % 3 === 0 ? 'smoke' : 'fire',
+      winPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 0.6, -0.15)),
+      outVel,
+      floor,
+      i % 3 === 0 ? 1.15 : 0.95,
+      1.35
+    );
+  }
+  for (let i = 0; i < 10; i++) {
+    spawnParticle(
+      'spark',
+      winPos.clone(),
+      new THREE.Vector3((Math.random() - 0.5) * 3.0, 1.2 + Math.random() * 2.2, -(2.0 + Math.random() * 2.5)),
+      floor,
+      0.13
+    );
+  }
+  for (const item of flammables) {
+    if (item.floor === floor && item.group.position.distanceTo(winPos) < 2.8) {
+      if (item.isHanging && !item.fallen) {
+        item.swingVel += (Math.random() > 0.5 ? 1 : -1) * 4.5;
+      } else if (!item.fallen && !item.name.startsWith('Stairs ') && /Chair|Magazines|Mug|Boxes|Plant|Basket|Beanbag|Tool/i.test(item.name)) {
+        item.fallen = true;
+      }
+    }
+  }
+}
+
+function hasCeilingAbove(x, floor, z) {
+  if (floor >= NUM_FLOORS - 1) {
+    const roof = structuralBlocks.find((b) => b.isRoof);
+    return Boolean(roof && !roof.destroyed);
+  }
+  return getSupportingFloorY(x, (floor + 1) * FLOOR_HEIGHT + 0.1, z) >= (floor + 1) * FLOOR_HEIGHT - 0.1;
+}
   for (let i = debrisShards.length - 1; i >= 0; i--) {
     const s = debrisShards[i];
     s.life -= dt * 0.25;
@@ -1493,22 +1548,37 @@ function stepSimulation(dt, elapsed) {
     }
 
     const ceilLimit = (p.floor + 1) * FLOOR_HEIGHT - 0.18;
-    if (p.type === 'fire' && p.sprite.position.y >= ceilLimit && (p.sprite.position.x < 2.2 || p.floor === 2)) {
-      p.sprite.position.y = ceilLimit;
-      p.vel.y *= 0.1;
-      p.vel.x += (Math.random() - 0.5) * 2.2 * dt;
+    const blockedAbove = hasCeilingAbove(p.sprite.position.x, p.floor, p.sprite.position.z);
+    if (p.type === 'fire' && p.sprite.position.y >= ceilLimit) {
+      if (blockedAbove) {
+        p.sprite.position.y = ceilLimit;
+        p.vel.y *= 0.1;
+        p.vel.x += (Math.random() - 0.5) * 2.2 * dt;
+      } else if (p.floor < NUM_FLOORS - 1) {
+        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.sprite.position.y / FLOOR_HEIGHT));
+      }
     }
 
     if (p.type === 'smoke' || p.type === 'steam') {
       p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
+      // Vent buoyant smoke plumes out through broken windows
+      const win = windows[p.floor];
+      if (win && win.broken && p.sprite.position.y > p.floor * FLOOR_HEIGHT + 1.1) {
+        const dx = win.group.position.x - p.sprite.position.x;
+        const dz = (win.group.position.z - 0.8) - p.sprite.position.z;
+        if (Math.abs(dx) < 3.2) {
+          p.vel.x += dx * 0.45 * dt;
+          p.vel.z += dz * 0.75 * dt;
+        }
+      }
       const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
-      if (p.sprite.position.y >= ceilY && p.sprite.position.x < 2.2) {
+      if (p.sprite.position.y >= ceilY && blockedAbove) {
         p.sprite.position.y = ceilY;
         p.vel.y = 0;
         p.vel.x += (Math.random() - 0.38) * 2.5 * dt;
         p.vel.z += (Math.random() - 0.45) * 2.4 * dt;
-      } else if (p.sprite.position.x >= 2.2 && p.floor < 2) {
-        p.floor = Math.min(2, Math.floor(p.sprite.position.y / FLOOR_HEIGHT));
+      } else if (!blockedAbove && p.floor < NUM_FLOORS - 1) {
+        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.sprite.position.y / FLOOR_HEIGHT));
       }
       const grow = p.baseScale * (1.0 + (1.0 - p.life) * 1.85);
       p.sprite.scale.setScalar(grow);

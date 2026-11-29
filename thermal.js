@@ -18,6 +18,7 @@ export function stepThermalCompartments({
   floorSoot,
   floorO2 = [AMBIENT_O2, AMBIENT_O2, AMBIENT_O2],
   windows,
+  breachedCeiling = null,
   getPos,
   onIgnite
 }) {
@@ -83,14 +84,15 @@ export function stepThermalCompartments({
     }
   }
 
-  // 2. Stairwell chimney convection (hot gases & smoke rise to upper floors)
+  // 2. Stairwell & breached-slab chimney convection (hot gases & smoke rise to upper floors)
   for (let f = 0; f < numFloors - 1; f++) {
     const tempDiff = floorTemps[f] - floorTemps[f + 1];
+    const breachMult = breachedCeiling && breachedCeiling[f] ? 2.4 : 1.0;
     if (tempDiff > 15) {
-      const convect = tempDiff * 0.045 * dt;
+      const convect = tempDiff * 0.045 * breachMult * dt;
       floorTemps[f + 1] += convect;
       floorTemps[f] -= convect * 0.35;
-      floorSoot[f + 1] = Math.min(1.0, floorSoot[f + 1] + floorSoot[f] * 0.025 * dt);
+      floorSoot[f + 1] = Math.min(1.0, floorSoot[f + 1] + floorSoot[f] * 0.025 * breachMult * dt);
     }
     // Slight O2 mixing via stairwell
     const o2Diff = floorO2[f + 1] - floorO2[f];
