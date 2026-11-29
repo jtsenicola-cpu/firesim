@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { computeBuoyancyStep, computeOrientedHalfHeight } from './buoyancy.js';
 import { MATERIAL_PHYSICS, detectBodyImpact } from './impact.js';
+import { computeTornadoBodyForce } from './tornado.js';
 
 export { MATERIAL_PHYSICS, detectBodyImpact };
 
@@ -225,6 +226,7 @@ export class PhysicsWorld {
       inWater: false,
       prevVel: initV,
       lastBuoyDvY: 0,
+      lastWindDvY: 0,
       lastImpactTime: -1,
       lastWakeTime: -1
     });
@@ -483,6 +485,67 @@ export class PhysicsWorld {
     }
   }
 
+  applyTornadoForces(tornadoes, dt) {
+    if (!this.ready || !this.world || !Array.isArray(tornadoes) || tornadoes.length === 0) return;
+    for (const [id, body] of this.dynamicBodies.entries()) {
+      const meta = this.dynamicMeta.get(id);
+      if (meta) meta.lastWindDvY = 0;
+      const t = body.translation();
+      const v = body.linvel();
+      const mass = body.mass();
+      const halfExtents = meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 };
+      const density = meta?.density ?? 1.2;
+
+      let impX = 0;
+      let impY = 0;
+      let impZ = 0;
+      let tqX = 0;
+      let tqY = 0;
+      let tqZ = 0;
+      let dvY = 0;
+      let affected = false;
+
+      for (let k = 0; k < tornadoes.length; k++) {
+        const torn = tornadoes[k];
+        if (!torn.active || torn.intensity <= 0) continue;
+        const res = computeTornadoBodyForce({
+          tornado: torn,
+          pos: t,
+          vel: v,
+          mass,
+          density,
+          halfExtents,
+          dt
+        });
+        if (!res) continue;
+        affected = true;
+        impX += res.impulse.x;
+        impY += res.impulse.y;
+        impZ += res.impulse.z;
+        tqX += res.torqueImpulse.x;
+        tqY += res.torqueImpulse.y;
+        tqZ += res.torqueImpulse.z;
+        dvY += res.dv.y;
+      }
+
+      if (!affected) continue;
+      if (body.isSleeping()) body.wakeUp();
+      if (meta) meta.lastWindDvY = dvY;
+      body.applyImpulse({ x: impX, y: impY, z: impZ }, true);
+      if (typeof body.applyTorqueImpulse === 'function') {
+        body.applyTorqueImpulse({ x: tqX, y: tqY, z: tqZ }, true);
+      }
+
+      // Cap extreme linear velocity for solver stability
+      const nv = body.linvel();
+      const speed = Math.hypot(nv.x, nv.y, nv.z);
+      if (speed > 26.0) {
+        const s = 26.0 / speed;
+        body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
+      }
+    }
+  }
+
   step(dt, getWaterSurfaceAt = null, callbacks = null) {
     this.recentImpacts.length = 0;
     if (!this.ready || !this.world) return this.recentImpacts;
@@ -491,11 +554,19 @@ export class PhysicsWorld {
     this.world.timestep = FIXED_DT;
     const onImpact = callbacks?.onImpact ?? null;
     const onBodyWake = callbacks?.onBodyWake ?? null;
+    const tornadoes = callbacks?.tornadoes ?? null;
 
     while (this.accumulator >= FIXED_DT) {
       this.simTime += FIXED_DT;
       if (getWaterSurfaceAt) {
         this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT, onBodyWake);
+      }
+      if (tornadoes && tornadoes.length > 0) {
+        this.applyTornadoForces(tornadoes, FIXED_DT);
+      } else {
+        for (const meta of this.dynamicMeta.values()) {
+          meta.lastWindDvY = 0;
+        }
       }
 
       // Snapshot pre-step velocities for collision impact detection
@@ -519,7 +590,7 @@ export class PhysicsWorld {
         const hit = detectBodyImpact({
           prevVel: meta.prevVel,
           currVel: v,
-          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0),
+          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0) + (meta.lastWindDvY ?? 0),
           mass: body.mass(),
           minDeltaSpeed: 2.15
         });

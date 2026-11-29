@@ -812,3 +812,196 @@ export function createCeilingSmokeLayerMaterial(seed = 0.0) {
     side: THREE.DoubleSide
   });
 }
+
+export function createTornadoFunnelMaterial({ isOuter = false, seed = 0.0 } = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uFireGlow: { value: 0.0 },
+      uWaterGlow: { value: 0.0 },
+      uLightning: { value: 0.0 },
+      uSeed: { value: seed },
+      uSpinSpeed: { value: isOuter ? 4.6 : 7.2 },
+      uOpacityScale: { value: isOuter ? 0.34 : 0.78 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vViewNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uFireGlow;
+      uniform float uWaterGlow;
+      uniform float uLightning;
+      uniform float uSeed;
+      uniform float uSpinSpeed;
+      uniform float uOpacityScale;
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (uIntensity < 0.01) discard;
+        float h = clamp(vUv.y, 0.0, 1.0);
+
+        // Seamless 360-degree helical coordinates (zero UV wrap seam)
+        float theta1 = vUv.x * 6.2831853 + h * 9.5 - uTime * uSpinSpeed;
+        vec2 p1 = vec2(cos(theta1), sin(theta1)) * (1.55 + h * 1.15);
+        float n1 = fbm2D(p1 + vec2(h * 4.2 - uTime * 2.2, uSeed));
+
+        float theta2 = vUv.x * 6.2831853 * 2.0 + h * 15.0 - uTime * uSpinSpeed * 1.4;
+        vec2 p2 = vec2(cos(theta2), sin(theta2)) * 2.1;
+        float n2 = fbm2D(p2 + vec2(h * 7.0 - uTime * 3.6, -uSeed * 1.7));
+
+        float ribbons = n1 * 0.62 + n2 * 0.38;
+
+        // Soft volumetric silhouette: dense inner core, feathered grazing edge
+        vec3 N = normalize(vViewNormal);
+        vec3 V = normalize(vViewPos);
+        float ndotv = abs(dot(N, V));
+        float softEdge = smoothstep(0.05, 0.62, ndotv);
+
+        // Smooth fade at ground touch-down and cloud-deck merge
+        float endFade = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.86, 1.0, h));
+
+        // Stormy condensation funnel palette: dusty ground base -> brooding charcoal-slate -> lighter upper storm cloud
+        vec3 dustCol = vec3(0.24, 0.21, 0.19);
+        vec3 coreCol = vec3(0.20, 0.25, 0.32);
+        vec3 cloudCol = vec3(0.36, 0.42, 0.50);
+        vec3 col = mix(dustCol, coreCol, smoothstep(0.0, 0.32, h));
+        col = mix(col, cloudCol, smoothstep(0.45, 0.95, h));
+        col *= (0.68 + 0.62 * ribbons);
+
+        // Waterspout sea-spray mist brightening
+        col = mix(col, vec3(0.56, 0.74, 0.84) * (0.8 + 0.35 * ribbons), clamp(uWaterGlow * 0.55, 0.0, 0.55));
+
+        // Firenado incandescent swirling ember/flame veins when ingesting active fires
+        float fireRibbons = smoothstep(0.42, 0.84, ribbons) * (1.0 - h * 0.45) * clamp(uFireGlow, 0.0, 1.0);
+        vec3 fireCol = mix(vec3(1.0, 0.32, 0.04), vec3(1.0, 0.88, 0.45), smoothstep(0.55, 0.92, ribbons));
+        col += fireCol * fireRibbons * 1.65;
+
+        // Storm lightning flash rim illumination
+        col += vec3(0.75, 0.86, 1.0) * uLightning * (0.35 + 0.65 * (1.0 - ndotv)) * (0.4 + 0.6 * h);
+
+        float alpha = softEdge * endFade * (0.36 + 0.72 * ribbons) * uOpacityScale * uIntensity;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.9));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createTornadoCloudCapMaterial(seed = 0.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uFireGlow: { value: 0.0 },
+      uLightning: { value: 0.0 },
+      uSeed: { value: seed }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uFireGlow;
+      uniform float uLightning;
+      uniform float uSeed;
+      varying vec2 vUv;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (uIntensity < 0.01) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        // Swirl the mesocyclone cloud deck cyclonically
+        float ang = atan(p.y, p.x) + (1.2 - r) * 2.6 - uTime * 1.45;
+        vec2 swirlUv = vec2(cos(ang), sin(ang)) * (r * 2.6) + vec2(uSeed, -uSeed);
+        float n1 = fbm2D(swirlUv + vec2(uTime * 0.25, -uTime * 0.18));
+        float n2 = fbm2D(swirlUv * 2.05 - vec2(uTime * 0.4, uTime * 0.25));
+        float cloud = n1 * 0.65 + n2 * 0.35;
+
+        float radialFade = 1.0 - smoothstep(0.18, 1.0, r + (cloud - 0.5) * 0.28);
+        vec3 col = mix(vec3(0.08, 0.11, 0.16), vec3(0.26, 0.31, 0.39), cloud);
+        // Dark eerie supercell wall-cloud core
+        col = mix(col, vec3(0.05, 0.07, 0.10), (1.0 - smoothstep(0.0, 0.45, r)) * 0.55);
+        // Warm firenado under-glow on cloud belly
+        col += vec3(0.95, 0.35, 0.05) * clamp(uFireGlow, 0.0, 1.0) * (1.0 - smoothstep(0.05, 0.75, r)) * cloud * 0.7;
+        // Internal sheet lightning flashes
+        col += vec3(0.72, 0.85, 1.0) * uLightning * (0.4 + 0.6 * cloud) * 1.1;
+
+        float alpha = radialFade * (0.48 + 0.52 * cloud) * 0.85 * uIntensity;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createTornadoDebrisCollarMaterial(seed = 0.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uFireGlow: { value: 0.0 },
+      uSeed: { value: seed }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uFireGlow;
+      uniform float uSeed;
+      varying vec2 vUv;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (uIntensity < 0.01) discard;
+        float h = clamp(vUv.y, 0.0, 1.0);
+        float theta = vUv.x * 6.2831853 + h * 4.5 - uTime * 8.5;
+        vec2 p = vec2(cos(theta), sin(theta)) * 2.2;
+        float n = fbm2D(p + vec2(h * 3.5 - uTime * 2.8, uSeed));
+        float vFade = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.2, 1.0, h));
+        vec3 col = mix(vec3(0.28, 0.24, 0.20), vec3(0.46, 0.42, 0.37), n);
+        col += vec3(1.0, 0.36, 0.05) * clamp(uFireGlow, 0.0, 1.0) * n * 0.85;
+        float alpha = vFade * (0.35 + 0.65 * n) * 0.56 * uIntensity;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.78));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}

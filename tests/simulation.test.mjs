@@ -13,6 +13,16 @@ import {
 } from '../buoyancy.js';
 import { MATERIAL_PHYSICS, detectBodyImpact } from '../impact.js';
 import { HOUSE_CONFIGS, HOUSE_WIDTH, HOUSE_DEPTH, HOUSE_SPACING, computeHouseBounds, findHouseAt } from '../neighborhood.js';
+import {
+  createTornado,
+  computeTornadoIntensity,
+  stepTornado,
+  getFunnelCenterAtHeight,
+  computeTornadoWindAt,
+  computeTornadoBodyForce,
+  computeTornadoStructuralDamage,
+  shouldTornadoShatterWindow
+} from '../tornado.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -1116,6 +1126,112 @@ test('4-sided 14-wall structural floor supports upper stories until breached bel
   }
   assert.ok(oneWinO2[0] > sealedO2[0] + 0.03, 'Breaking 1 of 5 windows on a 4-sided floor must increase O2 inflow');
   assert.ok(threeWinO2[0] > oneWinO2[0] + 0.01, 'Breaking multiple windows on a 4-sided floor must increase cross-ventilation further');
+});
+
+test('tornado lifecycle ramps up smoothly, roams around clicked anchor, steers when dragged, and dissipates cleanly', () => {
+  const torn = createTornado(10.6, 0.5, { duration: 10.0, spinUpTime: 1.0, spinDownTime: 2.0, seed: 0.7 });
+  assert.equal(torn.active, true);
+  assert.equal(computeTornadoIntensity(0, 10, 1, 2), 0);
+  assert.equal(computeTornadoIntensity(4, 10, 1, 2), 1);
+  assert.ok(computeTornadoIntensity(9, 10, 1, 2) > 0 && computeTornadoIntensity(9, 10, 1, 2) < 1);
+  assert.equal(computeTornadoIntensity(10.1, 10, 1, 2), 0);
+
+  // Step through spin-up and mid-life roaming
+  for (let i = 0; i < 120; i++) {
+    stepTornado(torn, 0.025);
+  }
+  assert.equal(torn.active, true);
+  assert.equal(torn.intensity, 1);
+  const roamDist = Math.hypot(torn.x - 10.6, torn.z - 0.5);
+  assert.ok(roamDist > 0.2 && roamDist <= torn.wanderRadius * 1.2, `Tornado should roam around anchor, dist=${roamDist}`);
+
+  // Manual pointer drag steering pulls tornado toward target
+  torn.targetX = 21.2;
+  torn.targetZ = -1.0;
+  const distBefore = Math.hypot(torn.targetX - torn.x, torn.targetZ - torn.z);
+  for (let i = 0; i < 40; i++) stepTornado(torn, 0.025);
+  const distAfter = Math.hypot(torn.targetX - torn.x, torn.targetZ - torn.z);
+  assert.ok(distAfter < distBefore - 2.0, 'Steered tornado must move smoothly toward target');
+  torn.targetX = null;
+  torn.targetZ = null;
+
+  // Run past duration -> dissipates cleanly
+  for (let i = 0; i < 320; i++) stepTornado(torn, 0.025);
+  assert.equal(torn.active, false);
+  assert.equal(torn.intensity, 0);
+});
+
+test('tornado 3D Rankine vortex wind field produces cyclonic swirl, low-level suction, updraft, high-level ejection, and zero far field', () => {
+  const torn = createTornado(0, 0, { duration: 15, spinUpTime: 0.5, wanderRadius: 0, seed: 0 });
+  for (let i = 0; i < 30; i++) stepTornado(torn, 0.05);
+  assert.equal(torn.intensity, 1);
+
+  // Sample just outside eyewall at low altitude (y = 1.0)
+  const lowCenter = getFunnelCenterAtHeight(torn, 1.0);
+  const lowPos = { x: lowCenter.x + lowCenter.coreRadius * 1.1, y: 1.0, z: lowCenter.z };
+  const lowWind = computeTornadoWindAt(torn, lowPos);
+  assert.equal(lowWind.inInfluence, true);
+  assert.ok(lowWind.vx < -1.0, `Low-altitude wind at +X must have inward radial suction (vx < 0), got ${lowWind.vx}`);
+  assert.ok(lowWind.vz > 10.0, `Cyclonic CCW wind at +X must have strong +Z tangential swirl, got ${lowWind.vz}`);
+  assert.ok(lowWind.vy > 5.0, `Eyewall wind must have strong upward draft, got ${lowWind.vy}`);
+
+  // Sample near top of funnel (y = 13.5) -> radial outflow ejection (vx > 0 at +X)
+  const highCenter = getFunnelCenterAtHeight(torn, 13.5);
+  const highPos = { x: highCenter.x + highCenter.coreRadius * 1.0, y: 13.5, z: highCenter.z };
+  const highWind = computeTornadoWindAt(torn, highPos);
+  assert.equal(highWind.inInfluence, true);
+  assert.ok(highWind.vx > 0.5, `Upper-funnel wind at +X must eject debris outward (vx > 0), got ${highWind.vx}`);
+
+  // Far away -> zero wind
+  const farWind = computeTornadoWindAt(torn, { x: 40, y: 2, z: 40 });
+  assert.equal(farWind.inInfluence, false);
+  assert.equal(farWind.speed, 0);
+});
+
+test('tornado aerodynamic body force lifts and spins debris and structural wind load tears roofs before distant walls', () => {
+  const torn = createTornado(0, 0, { duration: 15, spinUpTime: 0.5, wanderRadius: 0, seed: 0 });
+  for (let i = 0; i < 30; i++) stepTornado(torn, 0.05);
+
+  const c = getFunnelCenterAtHeight(torn, 1.0);
+  const lightForce = computeTornadoBodyForce({
+    tornado: torn,
+    pos: { x: c.x + 1.2, y: 1.0, z: c.z },
+    vel: { x: 0, y: 0, z: 0 },
+    mass: 1.0,
+    density: 0.45,
+    halfExtents: { x: 0.35, y: 0.35, z: 0.35 },
+    dt: 1 / 60
+  });
+  const heavyForce = computeTornadoBodyForce({
+    tornado: torn,
+    pos: { x: c.x + 1.2, y: 1.0, z: c.z },
+    vel: { x: 0, y: 0, z: 0 },
+    mass: 4.0,
+    density: 2.2,
+    halfExtents: { x: 0.35, y: 0.35, z: 0.35 },
+    dt: 1 / 60
+  });
+  assert.ok(lightForce && lightForce.dv.y > 0.25, 'Light furniture/wood must receive strong upward lift acceleration');
+  assert.ok(Math.abs(lightForce.torqueImpulse.y) > 0, 'Swirling torque must spin lifted objects');
+  assert.ok(lightForce.dv.y > heavyForce.dv.y, 'Light low-density objects must accelerate upward faster than dense masonry');
+  assert.ok(Number.isFinite(lightForce.impulse.x) && Number.isFinite(heavyForce.impulse.y));
+
+  // Structural wind-load: roof takes heavier damage than ground wall at same offset; far house takes zero
+  const roofBlock = { isRoof: true, isSlab: true, isLoadBearing: false, floor: 2, integrity: 1.0, destroyed: false, origPos: { x: c.x + 1.0, y: 8.5, z: c.z } };
+  const wallBlock = { isRoof: false, isSlab: false, isLoadBearing: true, floor: 0, integrity: 1.0, destroyed: false, origPos: { x: c.x + 1.0, y: 1.4, z: c.z } };
+  const farBlock = { isRoof: true, isSlab: true, isLoadBearing: false, floor: 2, integrity: 1.0, destroyed: false, origPos: { x: 31.8, y: 8.5, z: 0 } };
+
+  const roofDmg = computeTornadoStructuralDamage({ tornado: torn, block: roofBlock, dt: 0.05 });
+  const wallDmg = computeTornadoStructuralDamage({ tornado: torn, block: wallBlock, dt: 0.05 });
+  const farDmg = computeTornadoStructuralDamage({ tornado: torn, block: farBlock, dt: 0.05 });
+
+  assert.ok(roofDmg.damage > wallDmg.damage, `Roof uplift damage (${roofDmg.damage}) must exceed lower wall damage (${wallDmg.damage})`);
+  assert.ok(wallDmg.damage > 0, 'Close load-bearing wall must take wind damage inside core');
+  assert.equal(farDmg.damage, 0, 'Distant house outside tornado radius must take zero damage');
+
+  // Window blowout check
+  assert.equal(shouldTornadoShatterWindow(torn, { x: c.x + 2.5, y: 1.5, z: c.z }), true);
+  assert.equal(shouldTornadoShatterWindow(torn, { x: 31.8, y: 1.5, z: 0 }), false);
 });
 
 

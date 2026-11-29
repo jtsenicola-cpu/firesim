@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>3D Fire & Volumetric Liquid Simulator</title>
+  <title>3D Natural Disaster Simulator</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
     html, body { background: #0b0f17; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; width: 100%; height: 100dvh; touch-action: none; overscroll-behavior: none; }
@@ -33,6 +33,7 @@
     button.water.active { background: #0284c7; border-color: #38bdf8; }
     button.orbit.active { background: #6366f1; border-color: #818cf8; }
     button.breach.active { background: #dc2626; border-color: #f87171; }
+    button.tornado.active { background: #0e7490; border-color: #22d3ee; box-shadow: 0 0 12px rgba(34, 211, 238, 0.35); }
     button.cutaway.active { background: #7c3aed; border-color: #a78bfa; }
     button.house-btn { padding: 6px 10px; min-height: 36px; font-size: 12px; }
     button.house-btn.active { background: #0f766e; border-color: #2dd4bf; }
@@ -94,6 +95,7 @@
       <button id="btn-ignite" class="active">🔥 Ignite</button>
       <button id="btn-water" class="water">💧 Hose</button>
       <button id="btn-breach" class="breach">🔨 Breach</button>
+      <button id="btn-tornado" class="tornado" title="Click anywhere to spawn a destructive tornado (drag to steer)">🌪️ Tornado</button>
       <button id="btn-orbit" class="orbit">👁️ Orbit</button>
       <button id="btn-cutaway" class="cutaway" title="Toggle front and left wall cutaway view">✂️ Cutaway</button>
       <button id="btn-drain">🌊 Drain</button>

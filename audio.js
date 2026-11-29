@@ -12,11 +12,15 @@ export class FireAudioEngine {
     this.fireGain = null;
     this.hoseGain = null;
     this.waterfallGain = null;
+    this.tornadoRumbleGain = null;
+    this.tornadoHowlGain = null;
+    this.tornadoHowlFilter = null;
     this.noiseBuffer = null;
     this.lastSteamTime = 0;
     this.lastCreakTime = 0;
     this.lastImpactTime = 0;
     this.lastSnapTime = 0;
+    this.lastThunderTime = 0;
   }
 
   unlock() {
@@ -80,6 +84,31 @@ export class FireAudioEngine {
     this.waterfallGain.gain.value = 0;
     wfSrc.connect(wfFilter).connect(this.waterfallGain).connect(this.ctx.destination);
     wfSrc.start();
+
+    // Tornado freight-train sub-bass roar loop
+    const tRumbleSrc = this.ctx.createBufferSource();
+    tRumbleSrc.buffer = this.noiseBuffer;
+    tRumbleSrc.loop = true;
+    const tRumbleFilter = this.ctx.createBiquadFilter();
+    tRumbleFilter.type = 'lowpass';
+    tRumbleFilter.frequency.value = 175;
+    this.tornadoRumbleGain = this.ctx.createGain();
+    this.tornadoRumbleGain.gain.value = 0;
+    tRumbleSrc.connect(tRumbleFilter).connect(this.tornadoRumbleGain).connect(this.ctx.destination);
+    tRumbleSrc.start();
+
+    // Tornado high-velocity howling wind vortex loop
+    const tHowlSrc = this.ctx.createBufferSource();
+    tHowlSrc.buffer = this.noiseBuffer;
+    tHowlSrc.loop = true;
+    this.tornadoHowlFilter = this.ctx.createBiquadFilter();
+    this.tornadoHowlFilter.type = 'bandpass';
+    this.tornadoHowlFilter.frequency.value = 540;
+    this.tornadoHowlFilter.Q.value = 2.4;
+    this.tornadoHowlGain = this.ctx.createGain();
+    this.tornadoHowlGain.gain.value = 0;
+    tHowlSrc.connect(this.tornadoHowlFilter).connect(this.tornadoHowlGain).connect(this.ctx.destination);
+    tHowlSrc.start();
   }
 
   toggleMute() {
@@ -88,20 +117,33 @@ export class FireAudioEngine {
       if (this.fireGain) this.fireGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       if (this.hoseGain) this.hoseGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       if (this.waterfallGain) this.waterfallGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      if (this.tornadoRumbleGain) this.tornadoRumbleGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      if (this.tornadoHowlGain) this.tornadoHowlGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
     }
     return this.muted;
   }
 
-  update(fireLevel, isSpraying, waterfallFlow = 0) {
+  update(fireLevel, isSpraying, waterfallFlow = 0, tornadoLevel = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     const targetFire = this.muted ? 0 : Math.min(0.28, fireLevel * 0.09);
     const targetHose = this.muted || !isSpraying ? 0 : 0.16;
     const targetWaterfall = this.muted ? 0 : Math.min(0.20, waterfallFlow * 0.25);
+    const clampedTornado = Math.max(0, Math.min(1.5, tornadoLevel));
+    const targetTRumble = this.muted ? 0 : Math.min(0.42, clampedTornado * 0.34);
+    const targetTHowl = this.muted ? 0 : Math.min(0.18, clampedTornado * 0.14);
     this.fireGain.gain.setTargetAtTime(targetFire, now, 0.08);
     this.hoseGain.gain.setTargetAtTime(targetHose, now, 0.04);
     if (this.waterfallGain) {
       this.waterfallGain.gain.setTargetAtTime(targetWaterfall, now, 0.12);
+    }
+    if (this.tornadoRumbleGain) {
+      this.tornadoRumbleGain.gain.setTargetAtTime(targetTRumble, now, 0.14);
+    }
+    if (this.tornadoHowlGain && this.tornadoHowlFilter) {
+      this.tornadoHowlGain.gain.setTargetAtTime(targetTHowl, now, 0.14);
+      const howlFreq = 460 + Math.sin(now * 1.9) * 110 + clampedTornado * 180;
+      this.tornadoHowlFilter.frequency.setTargetAtTime(howlFreq, now, 0.12);
     }
 
     // Random wood crackle pops when fire is active
@@ -359,5 +401,62 @@ export class FireAudioEngine {
     src.connect(hp).connect(g).connect(this.ctx.destination);
     src.start(now);
     src.stop(now + 0.24);
+  }
+
+  playTornadoTouchdown() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(220, now);
+    bp.frequency.exponentialRampToValueAtTime(760, now + 0.45);
+    bp.frequency.exponentialRampToValueAtTime(260, now + 1.05);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.32, now + 0.28);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    src.connect(bp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 1.15);
+  }
+
+  playThunder(intensity = 0.8) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastThunderTime < 1.2) return;
+    this.lastThunderTime = now;
+
+    const clamped = Math.max(0.25, Math.min(1.0, intensity));
+    // Initial lightning crack
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1250;
+    bp.Q.value = 0.7;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.28 * clamped, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    crack.connect(bp).connect(cg).connect(this.ctx.destination);
+    crack.start(now);
+    crack.stop(now + 0.25);
+
+    // Rolling low-frequency thunderclap
+    const rumble = this.ctx.createBufferSource();
+    rumble.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(240, now);
+    lp.frequency.exponentialRampToValueAtTime(65, now + 1.65);
+    const rg = this.ctx.createGain();
+    rg.gain.setValueAtTime(0.02, now);
+    rg.gain.linearRampToValueAtTime(0.42 * clamped, now + 0.14);
+    rg.gain.exponentialRampToValueAtTime(0.001, now + 1.75);
+    rumble.connect(lp).connect(rg).connect(this.ctx.destination);
+    rumble.start(now);
+    rumble.stop(now + 1.8);
   }
 }
