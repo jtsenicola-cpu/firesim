@@ -73,6 +73,14 @@ import {
   computeMeteorBlastForce,
   shouldMeteorShatterWindow
 } from './disasters.js';
+import {
+  GAME_MODES,
+  normalizeGameMode,
+  createDuelState,
+  stepDuel,
+  rematchDuel
+} from './duel.js';
+import { DuelVisualManager } from './duel-renderer.js';
 
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -2483,6 +2491,9 @@ document.getElementById('btn-orbit').onclick = () => setTool('orbit');
 document.getElementById('btn-cutaway').onclick = () => setCutaway(!cutawayEnabled);
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
+  if (gameMode === GAME_MODES.DUEL) {
+    setDuelFollowCam(false);
+  }
   document.querySelectorAll('.house-btn').forEach((btn) => {
     const val = btn.dataset.house;
     const isActive = (focusedHouseIndex === null && val === 'all') || (focusedHouseIndex !== null && Number(val) === focusedHouseIndex);
@@ -2518,6 +2529,547 @@ document.getElementById('btn-audio').onclick = () => {
   const muted = audio.toggleMute();
   document.getElementById('btn-audio').textContent = muted ? '🔇' : '🔊';
 };
+
+// --- Game Modes (Sandbox vs Duel) ---
+let gameMode = GAME_MODES.SANDBOX;
+let activeDuel = null;
+let duelFollowCam = true;
+const duelVisuals = new DuelVisualManager(scene);
+const structuralBlockById = new Map(structuralBlocks.map((b) => [b.id, b]));
+
+const _duelHudEl = document.getElementById('duel-hud');
+const _duelP1NameEl = document.getElementById('duel-p1-name');
+const _duelP2NameEl = document.getElementById('duel-p2-name');
+const _duelP1ActionEl = document.getElementById('duel-p1-action');
+const _duelP2ActionEl = document.getElementById('duel-p2-action');
+const _duelP1HpEl = document.getElementById('duel-p1-hp');
+const _duelP2HpEl = document.getElementById('duel-p2-hp');
+const _duelP1HpTextEl = document.getElementById('duel-p1-hp-text');
+const _duelP2HpTextEl = document.getElementById('duel-p2-hp-text');
+const _duelP1StatusEl = document.getElementById('duel-p1-status');
+const _duelP2StatusEl = document.getElementById('duel-p2-status');
+const _duelScoreEl = document.getElementById('duel-score');
+const _duelTickerEl = document.getElementById('duel-ticker');
+const _duelFollowBtn = document.getElementById('btn-duel-follow');
+let _lastDuelHudSig = '';
+
+const _duelCamDesiredPos = new THREE.Vector3();
+const _duelCamDesiredTarget = new THREE.Vector3();
+const _duelLampPosts = lampPostPositions.map((lx) => ({ x: lx, z: 4.88 }));
+const _duelTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
+
+function getDuelSpawnAnchor(options = {}) {
+  if (Number.isFinite(options.anchorX) && Number.isFinite(options.anchorZ)) {
+    return { anchorX: options.anchorX, anchorZ: options.anchorZ };
+  }
+  if (focusedHouseIndex !== null) {
+    const cfg = HOUSE_CONFIGS[focusedHouseIndex] ?? HOUSE_CONFIGS[0];
+    return { anchorX: cfg.offsetX, anchorZ: cfg.offsetZ + 5.2 };
+  }
+  return { anchorX: 5.3, anchorZ: 5.5 };
+}
+
+function setDuelFollowCam(enabled) {
+  duelFollowCam = Boolean(enabled);
+  if (_duelFollowBtn) _duelFollowBtn.classList.toggle('active', duelFollowCam);
+}
+
+function syncDuelHud(force = false) {
+  if (!_duelHudEl) return;
+  if (gameMode !== GAME_MODES.DUEL || !activeDuel) {
+    _duelHudEl.classList.remove('visible');
+    return;
+  }
+  _duelHudEl.classList.add('visible');
+  const f0 = activeDuel.fighters[0];
+  const f1 = activeDuel.fighters[1];
+  const hp0 = Math.ceil(f0.hp);
+  const hp1 = Math.ceil(f1.hp);
+  const st0 = `${f0.burnTimer > 0 ? '🔥 ' : (f0.wetTimer > 0 ? '💧 ' : '')}Throws: ${f0.throwsLanded} · Env: ${f0.envHitsLanded}`;
+  const st1 = `${f1.burnTimer > 0 ? '🔥 ' : (f1.wetTimer > 0 ? '💧 ' : '')}Throws: ${f1.throwsLanded} · Env: ${f1.envHitsLanded}`;
+  const scoreText = `${activeDuel.scores[0]} - ${activeDuel.scores[1]}`;
+  const sig = `${hp0}|${hp1}|${f0.actionLabel}|${f1.actionLabel}|${st0}|${st1}|${scoreText}|${activeDuel.lastCommentary}`;
+  if (!force && sig === _lastDuelHudSig) return;
+  _lastDuelHudSig = sig;
+
+  if (_duelP1NameEl) _duelP1NameEl.textContent = f0.name.toUpperCase();
+  if (_duelP2NameEl) _duelP2NameEl.textContent = f1.name.toUpperCase();
+  if (_duelP1ActionEl) _duelP1ActionEl.textContent = f0.actionLabel;
+  if (_duelP2ActionEl) _duelP2ActionEl.textContent = f1.actionLabel;
+  if (_duelP1HpEl) _duelP1HpEl.style.width = `${Math.max(0, Math.min(100, (f0.hp / f0.maxHp) * 100))}%`;
+  if (_duelP2HpEl) _duelP2HpEl.style.width = `${Math.max(0, Math.min(100, (f1.hp / f1.maxHp) * 100))}%`;
+  if (_duelP1HpTextEl) _duelP1HpTextEl.textContent = `${hp0} HP`;
+  if (_duelP2HpTextEl) _duelP2HpTextEl.textContent = `${hp1} HP`;
+  if (_duelP1StatusEl) _duelP1StatusEl.textContent = st0;
+  if (_duelP2StatusEl) _duelP2StatusEl.textContent = st1;
+  if (_duelScoreEl) _duelScoreEl.textContent = scoreText;
+  if (_duelTickerEl) _duelTickerEl.textContent = activeDuel.lastCommentary;
+}
+
+function setGameMode(nextMode, options = {}) {
+  const normalized = normalizeGameMode(nextMode);
+  const changed = normalized !== gameMode;
+  gameMode = normalized;
+
+  const btnSandbox = document.getElementById('btn-mode-sandbox');
+  const btnDuel = document.getElementById('btn-mode-duel');
+  if (btnSandbox) {
+    btnSandbox.classList.toggle('active', gameMode === GAME_MODES.SANDBOX);
+    btnSandbox.setAttribute('aria-selected', String(gameMode === GAME_MODES.SANDBOX));
+  }
+  if (btnDuel) {
+    btnDuel.classList.toggle('active', gameMode === GAME_MODES.DUEL);
+    btnDuel.setAttribute('aria-selected', String(gameMode === GAME_MODES.DUEL));
+  }
+
+  if (gameMode === GAME_MODES.DUEL) {
+    const anchor = getDuelSpawnAnchor(options);
+    activeDuel = createDuelState({
+      anchorX: anchor.anchorX,
+      anchorZ: anchor.anchorZ,
+      groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ)
+    });
+    duelVisuals.attachDuel(activeDuel);
+    setDuelFollowCam(options.followCam !== false);
+    if (options.frameNow !== false) {
+      camera.position.set(anchor.anchorX - 1.5, 6.2, anchor.anchorZ + 11.8);
+      controls.target.set(anchor.anchorX, 1.4, anchor.anchorZ - 1.6);
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+    syncDuelHud(true);
+    if (changed) {
+      showDisasterHint('⚔️ Duel Mode: Two fighters clash & weaponize the neighborhood!', 2600);
+    }
+  } else {
+    activeDuel = null;
+    duelVisuals.clear();
+    syncDuelHud(true);
+    if (changed) {
+      updateCameraFraming();
+      controls.update();
+      showDisasterHint('🧱 Sandbox Mode', 1600);
+    }
+  }
+  return gameMode;
+}
+
+function startDuelRematch(options = {}) {
+  if (gameMode !== GAME_MODES.DUEL) {
+    setGameMode(GAME_MODES.DUEL, options);
+    return;
+  }
+  const anchor = getDuelSpawnAnchor(options);
+  activeDuel = rematchDuel(activeDuel, {
+    anchorX: anchor.anchorX,
+    anchorZ: anchor.anchorZ,
+    groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ)
+  });
+  duelVisuals.attachDuel(activeDuel);
+  syncDuelHud(true);
+  showDisasterHint(`⚔️ Round ${activeDuel.round} — FIGHT!`, 1800);
+}
+
+function buildDuelEnvSnapshot() {
+  const blocks = [];
+  for (let i = 0; i < structuralBlocks.length; i++) {
+    const b = structuralBlocks[i];
+    if (b.destroyed || !b.isLoadBearing) continue;
+    const p = b.origPos ?? b.mesh.position;
+    blocks.push({
+      id: b.id,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      w: b.size ? b.size[0] : b.width,
+      h: b.size ? b.size[1] : b.height,
+      d: b.size ? b.size[2] : b.depth,
+      floor: b.floor,
+      houseIndex: b.houseIndex,
+      isLoadBearing: b.isLoadBearing,
+      hp: b.hp,
+      destroyed: false
+    });
+  }
+
+  const wins = [];
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i];
+    if (w.broken) continue;
+    wins.push({
+      id: i,
+      x: w.group.position.x,
+      y: w.group.position.y,
+      z: w.group.position.z,
+      floor: w.floor,
+      houseIndex: w.houseIndex,
+      broken: false
+    });
+  }
+
+  const props = [];
+  const fires = [];
+  for (let i = 0; i < flammables.length; i++) {
+    const item = flammables[i];
+    if (item.shattered) continue;
+    const pos = item.group.position;
+    if (item.burning) {
+      fires.push({ x: pos.x, y: pos.y, z: pos.z, intensity: Math.max(0.5, item.fuel ?? 1.0), ref: item });
+    }
+    if (item.isStructural || /rug|runner|stairs/i.test(item.name || '')) continue;
+    props.push({
+      id: `flam_${i}`,
+      kind: item.explosive ? 'explosive' : 'furniture',
+      name: item.name,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      radius: item.explosive ? 0.42 : 0.56,
+      explosive: Boolean(item.explosive),
+      burning: Boolean(item.burning),
+      intact: true,
+      houseIndex: item.houseIndex,
+      floor: item.floor,
+      ref: item
+    });
+  }
+
+  // Include loose broken masonry rubble & timber splinters fighters can pick up and hurl!
+  const f0 = activeDuel?.fighters[0];
+  const f1 = activeDuel?.fighters[1];
+  let rubbleAdded = 0;
+  for (let i = rubbleChunks.length - 1; i >= 0 && rubbleAdded < 18; i--) {
+    const r = rubbleChunks[i];
+    if (!r || r.pickedUp) continue;
+    const d0 = f0 ? Math.hypot(r.pos.x - f0.x, r.pos.z - f0.z) : 0;
+    const d1 = f1 ? Math.hypot(r.pos.x - f1.x, r.pos.z - f1.z) : 0;
+    if (Math.min(d0, d1) > 7.5) continue;
+    props.push({
+      id: `rub_${i}`,
+      kind: 'rubble',
+      name: 'Masonry Boulder',
+      x: r.pos.x,
+      y: r.pos.y,
+      z: r.pos.z,
+      radius: 0.34,
+      explosive: false,
+      burning: false,
+      intact: true,
+      ref: { chunkArray: 'rubble', chunk: r }
+    });
+    rubbleAdded++;
+  }
+  let timberAdded = 0;
+  for (let i = timberChunks.length - 1; i >= 0 && timberAdded < 12; i--) {
+    const t = timberChunks[i];
+    if (!t || t.pickedUp) continue;
+    const d0 = f0 ? Math.hypot(t.pos.x - f0.x, t.pos.z - f0.z) : 0;
+    const d1 = f1 ? Math.hypot(t.pos.x - f1.x, t.pos.z - f1.z) : 0;
+    if (Math.min(d0, d1) > 7.5) continue;
+    props.push({
+      id: `tim_${i}`,
+      kind: 'timber',
+      name: 'Timber Beam',
+      x: t.pos.x,
+      y: t.pos.y,
+      z: t.pos.z,
+      radius: 0.36,
+      explosive: false,
+      burning: false,
+      intact: true,
+      ref: { chunkArray: 'timber', chunk: t }
+    });
+    timberAdded++;
+  }
+
+  return {
+    getGroundY: (x, y, z) => getSupportingFloorY(x, y, z),
+    getWaterAt: (x, y, z) => {
+      const h = getHouseAt(x, z);
+      if (h) {
+        const f = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((y + 0.3) / FLOOR_HEIGHT)));
+        const wf = h.waterFloors[f];
+        const depth = wf.getDepthAt(x, z);
+        return { depth, surfaceY: f * FLOOR_HEIGHT + depth, flowX: 0, flowZ: 0 };
+      }
+      const depth = outdoorWater.getDepthAt(x, z);
+      return { depth, surfaceY: outdoorWater.getSurfaceYAt(x, z), flowX: 0, flowZ: 0 };
+    },
+    getTempAt: (x, y, z) => {
+      const h = getHouseAt(x, z);
+      if (!h) return 22;
+      const f = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((y + 0.3) / FLOOR_HEIGHT)));
+      return h.floorTemps[f] ?? 22;
+    },
+    blocks,
+    windows: wins,
+    props,
+    hazards: {
+      lampPosts: _duelLampPosts,
+      trees: _duelTrees,
+      fires,
+      tornadoes: activeTornadoes,
+      flashFlood: activeFlashFlood,
+      earthquake: activeEarthquake
+    }
+  };
+}
+
+function handleDuelEvents(events) {
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.type === 'wall_smash') {
+      const b = structuralBlockById.get(ev.blockId);
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const dir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0.1, ev.dirZ || 1).normalize();
+      if (b && !b.destroyed) {
+        const fractured = damageBlock(b, ev.damage ?? 0.65);
+        if (fractured) {
+          spawnBlockFracture(b, pt, dir, 'breach');
+        } else {
+          spawnDustBurst(pt, b.floor, 6, 0.9, 2.2);
+          spawnRubbleChunks(pt, b.rubbleColor ?? 0xcbd5e1, 4, 0.5, 1.9, 'masonry');
+        }
+      }
+      physics.applyDirectionalImpulse(pt, dir, 2.4, 1.4);
+      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.6), ev.z, 0xfb923c, 2.6);
+      audio.playImpactCrunch();
+      addCameraShake(0.42);
+    } else if (ev.type === 'window_smash') {
+      const win = windows[ev.windowId];
+      if (win && !win.broken) {
+        shatterWindow(win, new THREE.Vector3(ev.dirX || 0, 0.15, ev.dirZ || 1).normalize(), 'breach');
+      }
+      addCameraShake(0.24);
+    } else if (ev.type === 'furniture_smash') {
+      const item = ev.ref;
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const dir = new THREE.Vector3(ev.dirX || 0, 0.2, ev.dirZ || 1).normalize();
+      if (item && !item.shattered) {
+        if (ev.explosive) {
+          item.ruptured = true;
+          triggerSolventExplosion(item, pt);
+        } else {
+          shatterFurnitureItem(item, pt, dir);
+          addCameraShake(0.3);
+        }
+      }
+    } else if (ev.type === 'prop_pickup') {
+      const ref = ev.ref;
+      if (ref && ref.chunkArray) {
+        ref.chunk.pickedUp = true;
+        if (ref.chunk.bodyId != null) {
+          physics.removeDynamicBody(ref.chunk.bodyId);
+          ref.chunk.bodyId = null;
+        }
+        const arr = ref.chunkArray === 'rubble' ? rubbleChunks : timberChunks;
+        const idx = arr.indexOf(ref.chunk);
+        if (idx >= 0) arr.splice(idx, 1);
+      } else if (ref && ref.group && !ref.shattered) {
+        // Physically lift the furniture/canister off the floor
+        ref.shattered = true;
+        ref.burning = false;
+        ref.group.visible = false;
+        ref.group.traverse((c) => { c.userData.noRaycast = true; });
+        if (ref.fixedBodyId != null) {
+          physics.removeFixedBody(ref.fixedBodyId);
+          ref.fixedBodyId = null;
+        }
+        if (ref.bodyId != null) {
+          physics.removeDynamicBody(ref.bodyId);
+          ref.bodyId = null;
+        }
+      }
+      audio.playWoodSnap();
+    } else if (ev.type === 'prop_impact') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const dir = new THREE.Vector3(ev.dirX || 0, 0.2, ev.dirZ || 1).normalize();
+      const h = getHouseAt(ev.x, ev.z);
+      const f = h ? Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((ev.y + 0.2) / FLOOR_HEIGHT))) : 0;
+      const hIdx = h ? h.index : -1;
+
+      if (ev.explosive) {
+        // Full BLEVE detonation on impact!
+        if (ev.ref && ev.ref.group) {
+          ev.ref.ruptured = true;
+          triggerSolventExplosion(ev.ref, pt);
+        } else {
+          audio.playExplosion();
+          addCameraShake(0.85);
+          physics.applyImpulseAtPoint(pt, 4.2, 3.6, 0.55);
+          for (let k = 0; k < 22; k++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 1.6 + Math.random() * 3.2;
+            spawnParticle(k % 4 === 0 ? 'smoke' : 'fire', pt.clone(), new THREE.Vector3(Math.cos(ang) * spd, 1.0 + Math.random() * 2.2, Math.sin(ang) * spd), f, 1.2, 1.4, hIdx);
+          }
+        }
+        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0xf97316, 4.2);
+      } else {
+        if (ev.propKind === 'furniture' || ev.propKind === 'timber') {
+          spawnTimberSplinters(pt, 6, 0.7, 0x7c5332, dir, 1.15);
+          audio.playWoodSnap();
+        } else {
+          spawnRubbleChunks(pt, 0x94a3b8, 5, 0.5, 1.9, 'masonry');
+          audio.playImpactCrunch();
+        }
+        spawnDustBurst(pt, f, 5, 0.85, 2.0);
+        physics.applyImpulseAtPoint(pt, 2.0, 1.4, 0.35);
+        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, ev.hitFighter ? 0x38bdf8 : 0x94a3b8, 2.1);
+        addCameraShake(ev.hitFighter ? 0.35 : 0.18);
+      }
+
+      if (ev.burning || ev.explosive) {
+        // Ignite nearby combustibles!
+        for (let fi = 0; fi < flammables.length; fi++) {
+          const item = flammables[fi];
+          if (item.shattered || item.burning || item.wetness >= 0.55) continue;
+          if (item.group.position.distanceTo(pt) < 2.2) {
+            item.burning = true;
+            item.temp = Math.max(item.temp, 340);
+          }
+        }
+      }
+    } else if (ev.type === 'throw_launch') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      spawnDustBurst(pt, 0, 5, 0.8, 2.2);
+      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 1.1), ev.z, ev.attackerId === 0 ? 0xfb923c : 0x38bdf8, 2.4);
+      audio.playImpactCrunch();
+      addCameraShake(0.24);
+    } else if (ev.type === 'strike_hit') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      for (let k = 0; k < (ev.heavy ? 12 : 6); k++) {
+        spawnParticle(
+          'spark',
+          pt.clone(),
+          new THREE.Vector3((Math.random() - 0.5) * 4.5, 1.0 + Math.random() * 2.5, (Math.random() - 0.5) * 4.5),
+          0,
+          0.13,
+          1.0,
+          -1
+        );
+      }
+      if (ev.heavy) {
+        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.9), ev.z, ev.attackerId === 0 ? 0xfb923c : 0x38bdf8, 2.2);
+      }
+      audio.playImpactCrunch();
+      addCameraShake(ev.heavy ? 0.34 : 0.12);
+    } else if (ev.type === 'lamp_slam') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      for (let k = 0; k < 18; k++) {
+        spawnParticle(
+          'spark',
+          pt.clone(),
+          new THREE.Vector3((Math.random() - 0.5) * 5.2, 1.4 + Math.random() * 3.0, (Math.random() - 0.5) * 5.2),
+          0,
+          0.14,
+          1.2,
+          -1
+        );
+      }
+      duelVisuals.spawnShockwave(ev.x, -0.1, ev.z, 0xfacc15, 2.5);
+      audio.playDebrisImpact(0.95, 'metal');
+      addCameraShake(0.38);
+    } else if (ev.type === 'tree_slam') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      spawnTimberSplinters(pt, 6, 0.8, 0x5c3d24, null, 1.1);
+      spawnDustBurst(pt, 0, 5, 0.8, 1.8);
+      audio.playWoodSnap();
+      addCameraShake(0.32);
+    } else if (ev.type === 'ground_slam') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      spawnDustBurst(pt, 0, 7, 1.0, 2.5);
+      duelVisuals.spawnShockwave(ev.x, ev.y, ev.z, 0xe2e8f0, 2.6);
+      physics.applyImpulseAtPoint(pt, 2.6, 1.5, 0.4);
+      audio.playImpactCrunch();
+      addCameraShake(0.34);
+    } else if (ev.type === 'fire_ignite') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      for (let k = 0; k < 10; k++) {
+        spawnParticle('fire', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.8, 1.2 + Math.random() * 1.8, (Math.random() - 0.5) * 1.8), 0, 0.8, 1.2, -1);
+      }
+    } else if (ev.type === 'water_extinguish') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      for (let k = 0; k < 8; k++) {
+        spawnParticle('steam', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.2, 1.4 + Math.random() * 1.4, (Math.random() - 0.5) * 1.2), 0, 0.75, 1.0, -1);
+      }
+      audio.playSteamHiss();
+    } else if (ev.type === 'ko') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfef08a, 4.5);
+      for (let k = 0; k < 20; k++) {
+        spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 6.0, 1.5 + Math.random() * 3.5, (Math.random() - 0.5) * 6.0), 0, 0.15, 1.3, -1);
+      }
+      audio.playExplosion();
+      addCameraShake(0.62);
+    }
+  }
+}
+
+function stepDuelMode(dt, elapsed) {
+  if (gameMode !== GAME_MODES.DUEL || !activeDuel) return;
+  const env = buildDuelEnvSnapshot();
+  const events = stepDuel(activeDuel, dt, env);
+  if (events.length > 0) {
+    handleDuelEvents(events);
+  }
+
+  // Emit live burning / wet particles from fighters
+  for (let i = 0; i < activeDuel.fighters.length; i++) {
+    const f = activeDuel.fighters[i];
+    if (f.burnTimer > 0 && Math.random() < Math.min(0.65, dt * 28)) {
+      spawnParticle(
+        Math.random() < 0.75 ? 'fire' : 'smoke',
+        new THREE.Vector3(f.x + (Math.random() - 0.5) * 0.4, f.y + 0.6 + Math.random() * 0.9, f.z + (Math.random() - 0.5) * 0.4),
+        new THREE.Vector3(f.vx * 0.25 + (Math.random() - 0.5) * 0.8, 1.4 + Math.random() * 1.4, f.vz * 0.25 + (Math.random() - 0.5) * 0.8),
+        0,
+        0.52,
+        1.1,
+        -1
+      );
+    } else if (f.wetTimer > 0 && Math.random() < dt * 10) {
+      spawnParticle(
+        'water',
+        new THREE.Vector3(f.x + (Math.random() - 0.5) * 0.4, f.y + 0.9, f.z + (Math.random() - 0.5) * 0.4),
+        new THREE.Vector3((Math.random() - 0.5) * 0.8, -0.5, (Math.random() - 0.5) * 0.8),
+        0,
+        0.14,
+        0.8,
+        -1
+      );
+    }
+  }
+
+  // Auto-rematch shortly after a KO
+  if (activeDuel.koState && activeDuel.koState.timer >= activeDuel.koState.rematchDelay) {
+    startDuelRematch();
+    return;
+  }
+
+  duelVisuals.sync(activeDuel, elapsed, dt);
+  syncDuelHud(false);
+
+  // Smooth cinematic follow camera framing both fighters + destructible backdrop
+  if (duelFollowCam && !(tool === 'orbit' && isPointerDown)) {
+    const f0 = activeDuel.fighters[0];
+    const f1 = activeDuel.fighters[1];
+    const midX = (f0.x + f1.x) * 0.5;
+    const midY = (f0.y + f1.y) * 0.5 + 1.05;
+    const midZ = (f0.z + f1.z) * 0.5;
+    const sep = Math.hypot(f1.x - f0.x, f1.z - f0.z);
+    const camDist = Math.max(9.5, Math.min(20.0, 8.8 + sep * 0.92));
+    const camHeight = Math.max(4.6, Math.min(9.5, 4.4 + sep * 0.28 + Math.max(0, midY - 1.0) * 0.55));
+    _duelCamDesiredTarget.set(midX, midY, midZ - 0.6);
+    _duelCamDesiredPos.set(midX - 1.6, camHeight, midZ + camDist);
+    const alpha = 1 - Math.exp(-3.4 * dt);
+    controls.target.lerp(_duelCamDesiredTarget, alpha);
+    camera.position.lerp(_duelCamDesiredPos, alpha);
+  }
+}
+
+document.getElementById('btn-mode-sandbox')?.addEventListener('click', () => setGameMode(GAME_MODES.SANDBOX));
+document.getElementById('btn-mode-duel')?.addEventListener('click', () => setGameMode(GAME_MODES.DUEL));
+_duelFollowBtn?.addEventListener('click', () => setDuelFollowCam(!duelFollowCam));
+document.getElementById('btn-duel-rematch')?.addEventListener('click', () => startDuelRematch());
 
 function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = false) {
   if (tool === 'orbit') return;
@@ -4223,6 +4775,7 @@ function stepSimulation(dt, elapsed) {
   const quakeIntensity = stepEarthquakeDisaster(dt, elapsed);
   const meteorFlash = stepMeteors(dt, elapsed);
   const totalTornadoIntensity = stepTornadoes(dt, elapsed, { floodIntensity, meteorFlash });
+  stepDuelMode(dt, elapsed);
 
   // 1. Step 3D shallow-water wave grids, stairwell cascades, exterior spilloffs & outdoor neighborhood water
   if ((waterSyncFrame++ & 7) === 0) {
@@ -5960,6 +6513,34 @@ window.__firesim = {
       : 0;
     return {
       simTime: Number(simTime.toFixed(3)),
+      gameMode,
+      duel: activeDuel ? {
+        active: activeDuel.active,
+        round: activeDuel.round,
+        scores: [...activeDuel.scores],
+        elapsed: Number(activeDuel.elapsed.toFixed(2)),
+        ko: activeDuel.koState ? { winnerId: activeDuel.koState.winnerId, loserId: activeDuel.koState.loserId, message: activeDuel.koState.message } : null,
+        commentary: activeDuel.lastCommentary,
+        projectileCount: activeDuel.projectiles.length,
+        stats: { ...activeDuel.stats },
+        fighters: activeDuel.fighters.map((f) => ({
+          id: f.id,
+          name: f.name,
+          hp: Number(f.hp.toFixed(1)),
+          stamina: Number(f.stamina.toFixed(1)),
+          state: f.state,
+          actionLabel: f.actionLabel,
+          x: Number(f.x.toFixed(2)),
+          y: Number(f.y.toFixed(2)),
+          z: Number(f.z.toFixed(2)),
+          burning: f.burnTimer > 0,
+          wet: f.wetTimer > 0,
+          throwsLanded: f.throwsLanded,
+          envHitsLanded: f.envHitsLanded,
+          propsThrown: f.propsThrown,
+          wallsSmashed: f.wallsSmashed
+        }))
+      } : null,
       houseCount: houses.length,
       cutawayEnabled,
       floorTemps: h0.floorTemps.map((t) => Number(t.toFixed(2))),
@@ -6159,6 +6740,23 @@ window.__firesim = {
   setCutaway(enabled = false) {
     setCutaway(enabled);
     composer.render();
+  },
+  getMode() {
+    return gameMode;
+  },
+  setMode(mode = GAME_MODES.SANDBOX, options = {}) {
+    const res = setGameMode(mode, options);
+    composer.render();
+    return res;
+  },
+  rematchDuel(options = {}) {
+    startDuelRematch(options);
+    composer.render();
+    return this.getMetrics().duel;
+  },
+  setDuelFollowCam(enabled = true) {
+    setDuelFollowCam(enabled);
+    return duelFollowCam;
   },
   step(dt = 0.016, steps = 1) {
     for (let i = 0; i < steps; i++) {

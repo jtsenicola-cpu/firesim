@@ -47,6 +47,15 @@ import {
   computeMeteorBlastForce,
   shouldMeteorShatterWindow
 } from '../disasters.js';
+import {
+  GAME_MODES,
+  normalizeGameMode,
+  createDuelState,
+  evaluateEnvironmentalThrowTarget,
+  chooseBestThrowableProp,
+  stepDuel,
+  rematchDuel
+} from '../duel.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -1797,6 +1806,176 @@ test('upgraded procedural charring shader and building materials maintain Three.
   assert.ok(buildingSrc.includes('surfaceType: 1'), 'building.js should tag wood slabs/trims/doors as surfaceType 1');
   assert.ok(buildingSrc.includes('surfaceType: 2'), 'building.js should tag concrete/tar roof as surfaceType 2');
   assert.ok(buildingSrc.includes('isRoof: true'), 'building.js should register roof in floorSurfaces for ceiling-jet charring');
+});
+
+test('game modes define Sandbox and Duel with HUD switcher and Duel scoreboard markup', () => {
+  assert.equal(GAME_MODES.SANDBOX, 'sandbox');
+  assert.equal(GAME_MODES.DUEL, 'duel');
+  assert.equal(normalizeGameMode('duel'), 'duel');
+  assert.equal(normalizeGameMode('DUEL'), 'duel');
+  assert.equal(normalizeGameMode('sandbox'), 'sandbox');
+  assert.equal(normalizeGameMode('unknown'), 'sandbox');
+
+  const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.ok(html.includes('id="btn-mode-sandbox"'), 'Missing Sandbox mode toggle button');
+  assert.ok(html.includes('id="btn-mode-duel"'), 'Missing Duel mode toggle button');
+  assert.ok(html.includes('id="duel-hud"'), 'Missing Duel scoreboard HUD');
+  assert.ok(html.includes('id="btn-duel-rematch"'), 'Missing Duel rematch button');
+  assert.ok(html.includes('id="btn-duel-follow"'), 'Missing Duel follow-cam button');
+});
+
+test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, windows, and walls', () => {
+  const duel = createDuelState({ anchorX: 5.0, anchorZ: 5.0 });
+  const [f0, f1] = duel.fighters;
+
+  // With an explosive solvent can nearby, throw AI should prioritize hurling opponent into the blast!
+  const envExplosive = {
+    props: [
+      { id: 'c1', kind: 'explosive', name: 'Solvent Cans', x: 5.0, y: 0, z: 1.5, explosive: true, intact: true },
+      { id: 't1', kind: 'furniture', name: 'Oak Coffee Table', x: 2.0, y: 0, z: 4.0, explosive: false, intact: true }
+    ],
+    windows: [{ id: 0, x: 5.0, y: 1.2, z: 2.9, broken: false }],
+    blocks: [{ id: 10, x: 5.0, y: 1.4, z: 2.9, w: 2.0, h: 2.8, d: 0.25, isLoadBearing: true, hp: 1.0, destroyed: false }],
+    hazards: { lampPosts: [{ x: 5.3, z: 4.88 }], trees: [], fires: [{ x: 8.0, y: 0, z: 4.5, intensity: 1.0 }], tornadoes: [] }
+  };
+  const plan1 = evaluateEnvironmentalThrowTarget(f0, f1, envExplosive);
+  assert.equal(plan1.type, 'explosive', `Expected explosive throw priority, got ${plan1.type}`);
+
+  // Without explosives, active tornado beats fire/wall
+  const envTornado = {
+    ...envExplosive,
+    props: [envExplosive.props[1]],
+    hazards: { ...envExplosive.hazards, tornadoes: [{ id: 1, active: true, intensity: 0.85, x: 6.5, z: 2.0 }] }
+  };
+  const plan2 = evaluateEnvironmentalThrowTarget(f0, f1, envTornado);
+  assert.equal(plan2.type, 'tornado', `Expected tornado throw priority, got ${plan2.type}`);
+
+  // Without explosives or tornado, active fire beats walls/furniture
+  const envFire = {
+    ...envTornado,
+    hazards: { ...envExplosive.hazards, tornadoes: [] }
+  };
+  const plan3 = evaluateEnvironmentalThrowTarget(f0, f1, envFire);
+  assert.equal(plan3.type, 'fire', `Expected fire throw priority, got ${plan3.type}`);
+
+  // Without fire, unbroken window beats solid wall
+  const envWindow = {
+    ...envFire,
+    hazards: { ...envFire.hazards, fires: [] }
+  };
+  const plan4 = evaluateEnvironmentalThrowTarget(f0, f1, envWindow);
+  assert.equal(plan4.type, 'window', `Expected window throw priority, got ${plan4.type}`);
+});
+
+test('Duel fighters grapple, throw each other through walls/windows/furniture, hurl props, and reach KO', () => {
+  const duel = createDuelState({ anchorX: 5.0, anchorZ: 4.5, separation: 3.2 });
+  const env = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [
+      { id: 1, x: 5.0, y: 1.4, z: 1.6, w: 4.2, h: 2.8, d: 0.3, isLoadBearing: true, hp: 0.7, destroyed: false },
+      { id: 2, x: 5.0, y: 1.4, z: 7.4, w: 4.2, h: 2.8, d: 0.3, isLoadBearing: true, hp: 0.7, destroyed: false }
+    ],
+    windows: [
+      { id: 0, x: 3.2, y: 1.2, z: 2.2, broken: false },
+      { id: 1, x: 6.8, y: 1.2, z: 2.2, broken: false }
+    ],
+    props: [
+      { id: 'chair1', kind: 'furniture', name: 'Office Chair', x: 3.6, y: 0, z: 4.6, radius: 0.45, explosive: false, burning: false, intact: true },
+      { id: 'cans1', kind: 'explosive', name: 'Solvent Cans', x: 6.6, y: 0, z: 4.4, radius: 0.4, explosive: true, burning: false, intact: true },
+      { id: 'rub1', kind: 'rubble', name: 'Masonry Boulder', x: 5.0, y: 0, z: 5.4, radius: 0.34, explosive: false, burning: false, intact: true }
+    ],
+    hazards: {
+      lampPosts: [{ x: 5.3, z: 4.88 }],
+      trees: [{ x: 1.2, z: 4.5, radius: 0.5 }],
+      fires: [{ x: 5.0, y: 0, z: 2.4, intensity: 1.0 }],
+      tornadoes: [],
+      flashFlood: null,
+      earthquake: null
+    }
+  };
+
+  // Verify prop chooser picks the explosive solvent cans when in range
+  const propPick = chooseBestThrowableProp(duel.fighters[1], duel.fighters[0], env);
+  assert.ok(propPick && propPick.prop.explosive, 'Fighter should prioritize nearby explosive Solvent Cans as a thrown weapon');
+
+  const allEvents = [];
+  for (let step = 0; step < 900; step++) {
+    const evs = stepDuel(duel, 0.03, env);
+    for (const e of evs) allEvents.push(e);
+    if (duel.koState) break;
+  }
+
+  const eventTypes = new Set(allEvents.map((e) => e.type));
+  assert.ok(duel.stats.totalThrows > 0, `Expected fighters to throw each other, got ${duel.stats.totalThrows} throws`);
+  assert.ok(duel.stats.totalEnvHits > 0, `Expected environmental advantage hits, got ${duel.stats.totalEnvHits}`);
+  assert.ok(
+    eventTypes.has('throw_launch') && (eventTypes.has('wall_smash') || eventTypes.has('window_smash') || eventTypes.has('prop_throw') || eventTypes.has('lamp_slam')),
+    `Expected throw and environmental impact events, got: ${[...eventTypes].join(', ')}`
+  );
+  assert.ok(duel.koState !== null, 'Extended duel should conclude in a KO');
+
+  // Rematch preserves score tally and increments round with full HP fighters
+  const nextRound = rematchDuel(duel);
+  assert.equal(nextRound.round, 2);
+  assert.equal(nextRound.scores[0] + nextRound.scores[1], 1);
+  assert.equal(nextRound.fighters[0].hp, 100);
+  assert.equal(nextRound.fighters[1].hp, 100);
+});
+
+test('Duel fighters react to fire ignition, water extinguishing, and tornado vortex lift', () => {
+  const duel = createDuelState({ anchorX: 0, anchorZ: 0, separation: 6.0 });
+  const f0 = duel.fighters[0];
+  f0.x = 0; f0.z = 0;
+
+  // Standing in active fire ignites fighter
+  const fireEvents = stepDuel(duel, 0.03, {
+    getGroundY: () => 0,
+    getWaterAt: () => ({ depth: 0, surfaceY: 0, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 320,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [{ x: 0, y: 0, z: 0, intensity: 1.0 }], tornadoes: [] }
+  });
+  assert.ok(f0.burnTimer > 0, 'Fighter standing in fire should ignite');
+  assert.ok(fireEvents.some((e) => e.type === 'fire_ignite'), 'Should emit fire_ignite event');
+
+  // Stepping into water extinguishes the fire
+  const waterEvents = stepDuel(duel, 0.03, {
+    getGroundY: () => 0,
+    getWaterAt: () => ({ depth: 0.25, surfaceY: 0.25, flowX: 0.4, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  });
+  assert.equal(f0.burnTimer, 0, 'Water should extinguish burning fighter');
+  assert.ok(waterEvents.some((e) => e.type === 'water_extinguish'), 'Should emit water_extinguish event');
+
+  // Active tornado lifts fighter into the air!
+  const tornado = createTornado(f0.x, f0.z);
+  tornado.intensity = 1.0;
+  tornado.age = 3.0;
+  let caught = false;
+  for (let i = 0; i < 40; i++) {
+    const evs = stepDuel(duel, 0.03, {
+      getGroundY: () => 0,
+      getWaterAt: () => ({ depth: 0, surfaceY: 0, flowX: 0, flowZ: 0 }),
+      getTempAt: () => 22,
+      blocks: [],
+      windows: [],
+      props: [],
+      hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [tornado] }
+    });
+    if (evs.some((e) => e.type === 'tornado_catch') || f0.y > 0.6) {
+      caught = true;
+      break;
+    }
+  }
+  assert.ok(caught, 'Active tornado should lift fighter off the ground');
 });
 
 

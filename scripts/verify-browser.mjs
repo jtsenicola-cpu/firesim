@@ -126,7 +126,15 @@ try {
   await page.waitForTimeout(150);
   await page.screenshot({ path: path.join(OUT_DIR, '04-destruction-remnants.png') });
 
-  console.log(JSON.stringify({ executablePath, errors, metrics1, metrics2, metrics3Summary: { intactBlocks: metrics3.intactBlocks, totalBlocks: metrics3.totalBlocks } }, null, 2));
+  // Scenario 4: Duel Mode (2 fighters throwing each other & weaponizing environment)
+  const metrics4 = await page.evaluate(() => {
+    window.__firesim.setMode('duel', { anchorX: 15.9, anchorZ: 5.5 });
+    return window.__firesim.step(0.03, 240);
+  });
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: path.join(OUT_DIR, '05-duel-mode.png') });
+
+  console.log(JSON.stringify({ executablePath, errors, metrics1, metrics2, metrics3Summary: { intactBlocks: metrics3.intactBlocks, totalBlocks: metrics3.totalBlocks }, metrics4Duel: metrics4.duel }, null, 2));
   if (errors.length > 0) process.exitCode = 1;
 } finally {
   if (browser) await browser.close();
