@@ -8,14 +8,14 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBuilding, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { FloorWaterSystem } from './fluid.js';
-import { createSpriteGlowTexture } from './textures.js';
 import {
-  createFlameMaterial,
-  createSmokeMaterial,
+  createInstancedFlameMaterial,
+  createInstancedSmokeMaterial,
+  createInstancedWaterDropletMaterial,
+  createInstancedRippleMaterial,
+  createInstancedSparkMaterial,
   createHoseStreamMaterial,
-  createWaterfallMaterial,
-  createWaterDropletMaterial,
-  createRippleRingMaterial
+  createWaterfallMaterial
 } from './shaders.js';
 import { stepThermalCompartments } from './thermal.js';
 import { damageBlock, stepStructuralIntegrity } from './destruction.js';
@@ -344,17 +344,56 @@ const floorSoot = [0, 0, 0];
 const floorO2 = [0.21, 0.21, 0.21];
 const audio = new FireAudioEngine();
 
-// Scratch vectors for velocity-aligned droplet stretching (zero per-frame allocations)
+// Scratch vectors & matrices for GPU-instanced billboards & velocity-aligned droplet stretching
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
 const _rollQuat = new THREE.Quaternion();
+const _rippleFlatQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const _instMat4 = new THREE.Matrix4();
 
-// Soft Radial Sprite Particles (Fire, Smoke, Water Droplets, Mist, Ripples, Steam, Ember Sparks)
-const sparkTex = createSpriteGlowTexture('rgba(255,255,220,1)', 'rgba(255,155,30,0.9)', 'rgba(0,0,0,0)');
-const billboardGeom = new THREE.PlaneGeometry(1, 1);
+function createParticlePool(maxCount, material, extraAttrs = []) {
+  const geom = new THREE.PlaneGeometry(1, 1);
+  const attrs = {
+    aLife: new THREE.InstancedBufferAttribute(new Float32Array(maxCount), 1)
+  };
+  attrs.aLife.setUsage(THREE.DynamicDrawUsage);
+  geom.setAttribute('aLife', attrs.aLife);
+
+  for (const name of extraAttrs) {
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(maxCount), 1);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geom.setAttribute(name, attr);
+    attrs[name] = attr;
+  }
+
+  const mesh = new THREE.InstancedMesh(geom, material, maxCount);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.userData.noRaycast = true;
+  mesh.count = 0;
+  scene.add(mesh);
+  return { mesh, material, attrs, maxCount, active: 0 };
+}
+
+// GPU-Instanced Volumetric Particle Pools (6 total draw calls instead of 500+ individual Mesh/ShaderMaterials)
+const particlePools = {
+  fire: createParticlePool(420, createInstancedFlameMaterial(), ['aSeed', 'aIntensity']),
+  smoke: createParticlePool(360, createInstancedSmokeMaterial(false), ['aSeed', 'aOpacity']),
+  steam: createParticlePool(280, createInstancedSmokeMaterial(true), ['aSeed', 'aOpacity']),
+  water: createParticlePool(320, createInstancedWaterDropletMaterial(), ['aSeed']),
+  ripple: createParticlePool(96, createInstancedRippleMaterial(), []),
+  spark: createParticlePool(240, createInstancedSparkMaterial(), ['aSeed'])
+};
+particlePools.ripple.mesh.renderOrder = 1;
+particlePools.smoke.mesh.renderOrder = 2;
+particlePools.steam.mesh.renderOrder = 3;
+particlePools.water.mesh.renderOrder = 4;
+particlePools.fire.mesh.renderOrder = 5;
+particlePools.spark.mesh.renderOrder = 6;
 
 const particles = [];
+const particleTypeCounts = { fire: 0, smoke: 0, steam: 0, water: 0, ripple: 0, spark: 0 };
 const debrisShards = [];
 const MAX_RUBBLE = 260;
 const rubbleChunks = [];
@@ -630,67 +669,39 @@ function spawnGlassShards(origin, floor) {
 }
 
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0) {
-  if (particles.length > 560) return;
+  if (particles.length >= 1100) return;
+  const poolKey = type === 'mist' ? 'steam' : type;
+  const pool = particlePools[poolKey];
+  if (!pool || particleTypeCounts[poolKey] >= pool.maxCount) return;
+
   const seed = Math.random() * 6.283;
+  const scaleVec = type === 'fire'
+    ? new THREE.Vector3(scale * 0.82, scale * 1.65, 1)
+    : (type === 'water'
+      ? new THREE.Vector3(scale * 0.48, scale * 0.72, 1)
+      : (type === 'ripple'
+        ? new THREE.Vector3(scale * 0.45, scale * 0.45, 1)
+        : new THREE.Vector3(scale, scale, 1)));
 
-  if (type === 'fire' || type === 'smoke' || type === 'steam' || type === 'mist') {
-    const mat = type === 'fire'
-      ? createFlameMaterial(seed)
-      : createSmokeMaterial(seed, type === 'steam' || type === 'mist');
-    if (type === 'fire') mat.uniforms.uIntensity.value = intensity;
-    if (type === 'mist') mat.uniforms.uOpacity.value = 0.28 * intensity;
+  const opacity = type === 'mist'
+    ? 0.28 * intensity
+    : (type === 'steam' ? 0.55 : 0.65);
 
-    const mesh = new THREE.Mesh(billboardGeom, mat);
-    mesh.position.copy(pos);
-    mesh.quaternion.copy(camera.quaternion);
-    mesh.userData.noRaycast = true;
-    if (type === 'fire') {
-      mesh.scale.set(scale * 0.82, scale * 1.65, 1);
-    } else {
-      mesh.scale.setScalar(scale);
-    }
-    scene.add(mesh);
-    particles.push({ type, sprite: mesh, vel, floor, life: 1.0, baseScale: scale, seed, isShader: true });
-    return;
-  }
-
-  if (type === 'water') {
-    const mat = createWaterDropletMaterial(seed);
-    const mesh = new THREE.Mesh(billboardGeom, mat);
-    mesh.position.copy(pos);
-    mesh.quaternion.copy(camera.quaternion);
-    mesh.scale.set(scale * 0.48, scale * 0.72, 1);
-    mesh.userData.noRaycast = true;
-    scene.add(mesh);
-    particles.push({ type, sprite: mesh, vel, floor, life: 1.0, baseScale: scale, seed, isShader: true });
-    return;
-  }
-
-  if (type === 'ripple') {
-    const mat = createRippleRingMaterial();
-    const mesh = new THREE.Mesh(billboardGeom, mat);
-    mesh.position.copy(pos);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.scale.setScalar(scale * 0.45);
-    mesh.userData.noRaycast = true;
-    scene.add(mesh);
-    particles.push({ type, sprite: mesh, vel: new THREE.Vector3(), floor, life: 1.0, baseScale: scale, seed, isShader: true });
-    return;
-  }
-
-  const mat = new THREE.SpriteMaterial({
-    map: sparkTex,
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
+  particleTypeCounts[poolKey]++;
+  particles.push({
+    type,
+    poolKey,
+    pos: pos.clone(),
+    vel: type === 'ripple' ? new THREE.Vector3() : vel,
+    quat: type === 'ripple' ? _rippleFlatQuat.clone() : camera.quaternion.clone(),
+    scaleVec,
+    floor,
+    life: 1.0,
+    baseScale: scale,
+    seed,
+    intensity,
+    opacity
   });
-  const sprite = new THREE.Sprite(mat);
-  sprite.position.copy(pos);
-  sprite.scale.setScalar(scale);
-  sprite.userData.noRaycast = true;
-  scene.add(sprite);
-  particles.push({ type, sprite, vel, floor, life: 1.0, baseScale: scale, seed, isShader: false });
 }
 
 // Tool State & Multi-Touch Input
@@ -753,6 +764,10 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
           spawnParticle('steam', hit.point.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.8 + Math.random(), (Math.random() - 0.5) * 1.6), block.floor, 1.0);
         }
         audio.playImpactCrunch();
+        // Breaching an exterior wall into an oxygen-starved hot compartment triggers a backdraft shockwave
+        if (block.isLoadBearing && floorTemps[block.floor] > 320 && floorO2[block.floor] < 0.175) {
+          triggerBackdraftShockwave(hit.point, block.floor);
+        }
       } else {
         // Progressive stress feedback: panel tilts/jitters and chips off splinters
         const dmg = 1.0 - block.integrity;
@@ -979,7 +994,7 @@ function deformBurningMesh(item, targetChar, elapsed, dt, isHot) {
 }
 
 function triggerBackdraftShockwave(winPos, floor) {
-  audio.playCollapseRumble();
+  audio.playBackdraftBoom();
   addCameraShake(0.75);
   physics.applyImpulseAtPoint(winPos, 3.4, 2.2, 0.45);
   for (let i = 0; i < 16; i++) {
@@ -1027,45 +1042,41 @@ function hasCeilingAbove(x, floor, z) {
 
 const clock = new THREE.Clock();
 let simTime = 0;
-
-function stepSimulation(dt, elapsed) {
-  simTime += dt;
-
-  // Continuous held-pointer spraying / ignition
-  if (isPointerDown && activePointers.size === 1 && tool !== 'orbit') {
-    if (tool === 'water') hoseHoldTime += dt;
-    else hoseStreamMesh.visible = false;
-    applyToolAtPointer(lastPointerClientX, lastPointerClientY, Math.min(2.0, dt * 60));
-  } else {
-    hoseHoldTime = 0;
-    hoseStreamMesh.visible = false;
-  }
-
 let waterSyncFrame = 0;
+
 function syncWaterObstaclesAndEdges() {
   for (let f = 0; f < NUM_FLOORS; f++) {
     const wf = waterFloors[f];
     wf.clearObstacles();
-    let hasLeftWall = false;
-    let hasRightWall = false;
-    let hasBackWall = false;
+    wf.clearOpenEdgeCells();
+    // Cutaway front (+Z) and left (-X) planes act as invisible viewing glass so floodwater is visibly retained
+    wf.setOpenEdges({ left: false, right: false, back: false, front: false });
+
     for (const b of structuralBlocks) {
-      if (b.floor !== f || b.destroyed || !b.isLoadBearing || !b.origPos) continue;
-      if (b.origPos.x < -3.7) hasLeftWall = true;
-      else if (b.origPos.x > 3.7) hasRightWall = true;
-      else if (b.origPos.z < -2.6) hasBackWall = true;
-      else {
+      if (b.floor !== f || !b.isLoadBearing || !b.origPos) continue;
+      const bw = b.width ?? 1.8;
+      const bd = b.depth ?? 0.2;
+      if (b.origPos.z < -2.6) {
+        // Destroyed back wall segment opens only that exact edge span for spilloff
+        if (b.destroyed) {
+          wf.setOpenEdgeRect(b.origPos.x - bw * 0.5, b.origPos.x + bw * 0.5, -wf.depth * 0.5, -wf.depth * 0.5 + wf.grid.dz * 1.5, true);
+        }
+      } else if (b.origPos.x > 3.7) {
+        // Destroyed right wall segment opens only that exact edge span for spilloff
+        if (b.destroyed) {
+          wf.setOpenEdgeRect(wf.width * 0.5 - wf.grid.dx * 1.5, wf.width * 0.5, b.origPos.z - bd * 0.5, b.origPos.z + bd * 0.5, true);
+        }
+      } else if (!b.destroyed) {
         // Interior partition wall blocks water flow until breached
         wf.setObstacleRect(
-          b.origPos.x - (b.width ?? 1) * 0.5,
-          b.origPos.x + (b.width ?? 1) * 0.5,
-          b.origPos.z - (b.depth ?? 0.2) * 0.5,
-          b.origPos.z + (b.depth ?? 0.2) * 0.5,
+          b.origPos.x - bw * 0.5,
+          b.origPos.x + bw * 0.5,
+          b.origPos.z - bd * 0.5,
+          b.origPos.z + bd * 0.5,
           true
         );
       }
     }
-    wf.setOpenEdges({ left: !hasLeftWall, right: !hasRightWall, back: !hasBackWall, front: false });
 
     for (const item of flammables) {
       if (item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.name.startsWith('Stairs ')) continue;
@@ -1088,6 +1099,19 @@ function syncWaterObstaclesAndEdges() {
   }
 }
 
+function stepSimulation(dt, elapsed) {
+  simTime += dt;
+
+  // Continuous held-pointer spraying / ignition
+  if (isPointerDown && activePointers.size === 1 && tool !== 'orbit') {
+    if (tool === 'water') hoseHoldTime += dt;
+    else hoseStreamMesh.visible = false;
+    applyToolAtPointer(lastPointerClientX, lastPointerClientY, Math.min(2.0, dt * 60));
+  } else {
+    hoseHoldTime = 0;
+    hoseStreamMesh.visible = false;
+  }
+
   // 1. Step 3D shallow-water wave grids, stairwell cascades & cross-floor waterfalls
   if ((waterSyncFrame++ & 7) === 0) {
     syncWaterObstaclesAndEdges();
@@ -1101,6 +1125,7 @@ function syncWaterObstaclesAndEdges() {
     waterfallPool[w].mesh.visible = false;
   }
   let wfIdx = 0;
+  let totalWaterfallFlow = 0;
 
   for (let f = 1; f < NUM_FLOORS; f++) {
     const spills = waterFloors[f].getSpillPoints();
@@ -1108,6 +1133,7 @@ function syncWaterObstaclesAndEdges() {
     const clusters = [];
     for (let sIdx = 0; sIdx < spills.length; sIdx++) {
       const sp = spills[sIdx];
+      totalWaterfallFlow += sp.amount;
       let matched = null;
       for (let c = 0; c < clusters.length; c++) {
         const dx = clusters[c].x - sp.x;
@@ -1220,6 +1246,18 @@ function syncWaterObstaclesAndEdges() {
     structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === 2 && b.destroyed),
     false
   ];
+  const wallVentFactor = [0, 0, 0];
+  for (let f = 0; f < NUM_FLOORS; f++) {
+    let totalWalls = 0;
+    let brokenWalls = 0;
+    for (const b of structuralBlocks) {
+      if (b.floor === f && b.isLoadBearing) {
+        totalWalls++;
+        if (b.destroyed) brokenWalls++;
+      }
+    }
+    wallVentFactor[f] = totalWalls > 0 ? brokenWalls / totalWalls : 0;
+  }
   const fireCounts = stepThermalCompartments({
     dt,
     flammables,
@@ -1228,6 +1266,7 @@ function syncWaterObstaclesAndEdges() {
     floorO2,
     windows,
     breachedCeiling,
+    wallVentFactor,
     getPos: (item) => item.group.position
   });
 
@@ -1308,6 +1347,11 @@ function syncWaterObstaclesAndEdges() {
         } else {
           item.vy = 0;
         }
+      }
+      // Dynamically update floor assignment when fallen furniture drops through a breached floor slab
+      const dynamicFloor = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((item.group.position.y + 0.25) / FLOOR_HEIGHT)));
+      if (dynamicFloor !== item.floor) {
+        item.floor = dynamicFloor;
       }
     }
 
@@ -1447,12 +1491,18 @@ function syncWaterObstaclesAndEdges() {
       }
     }
 
-    // Descending ceiling smoke layer as soot accumulates
+    // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter
     const sl = smokeLayers[f];
     if (sl) {
       const soot = floorSoot[f];
       sl.mesh.visible = soot > 0.04;
-      sl.mat.opacity = Math.min(0.56, soot * 0.56);
+      if (sl.mat.uniforms) {
+        sl.mat.uniforms.uTime.value = elapsed;
+        sl.mat.uniforms.uSoot.value = soot;
+        sl.mat.uniforms.uFireGlow.value = Math.min(1.0, fireLights[f].intensity / 4.2);
+      } else {
+        sl.mat.opacity = Math.min(0.56, soot * 0.56);
+      }
       const drop = soot * 0.72;
       sl.mesh.scale.y = 1.0 + soot * 1.4;
       sl.mesh.position.y = sl.baseY + FLOOR_HEIGHT - 0.32 - drop * 0.5;
@@ -1460,7 +1510,7 @@ function syncWaterObstaclesAndEdges() {
   }
 
   const totalActiveFires = fireCounts[0] + fireCounts[1] + fireCounts[2];
-  audio.update(totalActiveFires, isPointerDown && tool === 'water');
+  audio.update(totalActiveFires, isPointerDown && tool === 'water', totalWaterfallFlow * 18.0);
 
   // Step tumbling glass shards with dynamic floor-slab support
   for (let i = debrisShards.length - 1; i >= 0; i--) {
@@ -1506,9 +1556,11 @@ function syncWaterObstaclesAndEdges() {
   });
 
   // Animate progressive structural sag & pre-collapse tremor
+  let maxBlockSag = 0;
   for (const block of structuralBlocks) {
     if (block.destroyed || !block.origPos) continue;
     const sag = block.sagAmount ?? 0;
+    if (sag > maxBlockSag) maxBlockSag = sag;
     if (sag > 0.01) {
       const tremor = block.collapsing ? Math.sin(elapsed * 44 + block.id * 1.7) * 0.022 : 0;
       block.mesh.position.y = block.origPos.y - sag * (block.isSlab ? 0.16 : 0.07) + tremor * 0.5;
@@ -1525,6 +1577,9 @@ function syncWaterObstaclesAndEdges() {
         );
       }
     }
+  }
+  if (maxBlockSag > 0.45) {
+    audio.playStructuralCreak();
   }
 
   physics.syncStaticBlocks(structuralBlocks);
@@ -1634,7 +1689,14 @@ function syncWaterObstaclesAndEdges() {
   _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
   _camFwd.set(0, 0, 1).applyQuaternion(camera.quaternion);
 
-  // 4. Step Volumetric Flame/Smoke/Water Billboards & Particles with Buoyant Curl & Fluid Splashes
+  // 4. Step GPU-Instanced Volumetric Flame/Smoke/Water/Spark Particles with Buoyant Curl & Fluid Splashes
+  for (const key in particlePools) {
+    particlePools[key].active = 0;
+    if (particlePools[key].material.uniforms?.uTime) {
+      particlePools[key].material.uniforms.uTime.value = elapsed;
+    }
+  }
+
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     const decayRate = p.type === 'fire'
@@ -1655,10 +1717,12 @@ function syncWaterObstaclesAndEdges() {
       p.vel.y += 1.05 * dt;
       const w = p.baseScale * (0.55 + p.life * 0.5);
       const h = p.baseScale * (1.25 + (1.0 - p.life) * 0.65);
-      p.sprite.scale.set(w, h, 1);
+      p.scaleVec.set(w, h, 1);
     } else if (p.type === 'spark') {
       p.vel.x += Math.sin(elapsed * 12.0 + p.seed) * 1.4 * dt;
       p.vel.y -= 1.6 * dt;
+      const s = p.baseScale * (0.6 + p.life * 0.45);
+      p.scaleVec.set(s, s, 1);
     } else if (p.type === 'water') {
       // Realistic gravity + mild aerodynamic drag
       p.vel.y -= 9.8 * dt;
@@ -1670,26 +1734,26 @@ function syncWaterObstaclesAndEdges() {
       p.vel.multiplyScalar(drag);
       p.vel.y += 0.32 * dt;
       const grow = p.baseScale * (0.85 + (1.0 - p.life) * 1.65);
-      p.sprite.scale.setScalar(grow);
+      p.scaleVec.set(grow, grow, 1);
     } else if (p.type === 'ripple') {
       const wf = waterFloors[p.floor];
       if (wf) {
-        const wd = wf.getDepthAt(p.sprite.position.x, p.sprite.position.z);
-        p.sprite.position.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
+        const wd = wf.getDepthAt(p.pos.x, p.pos.z);
+        p.pos.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
       }
       const expand = p.baseScale * (0.45 + (1.0 - p.life) * 2.15);
-      p.sprite.scale.setScalar(expand);
+      p.scaleVec.set(expand, expand, 1);
     }
 
-    p.sprite.position.addScaledVector(p.vel, dt);
+    p.pos.addScaledVector(p.vel, dt);
 
     // Falling water droplets collide cleanly with the water surface / floor slab instead of clipping through
     if (p.type === 'water' && p.vel.y < 0) {
       const wf = waterFloors[p.floor];
-      const px = p.sprite.position.x;
-      const pz = p.sprite.position.z;
+      const px = p.pos.x;
+      const pz = p.pos.z;
       const waterY = wf ? (p.floor * FLOOR_HEIGHT + wf.getDepthAt(px, pz) + 0.012) : (p.floor * FLOOR_HEIGHT + 0.012);
-      if (p.sprite.position.y <= waterY) {
+      if (p.pos.y <= waterY) {
         if (wf && p.vel.y < -2.2 && Math.abs(px) < 4.0 && Math.abs(pz) < 2.8) {
           wf.addSplashImpulse(px, pz, 0.16, 0.28);
         }
@@ -1698,14 +1762,14 @@ function syncWaterObstaclesAndEdges() {
     }
 
     const ceilLimit = (p.floor + 1) * FLOOR_HEIGHT - 0.18;
-    const blockedAbove = hasCeilingAbove(p.sprite.position.x, p.floor, p.sprite.position.z);
-    if (p.type === 'fire' && p.sprite.position.y >= ceilLimit) {
+    const blockedAbove = hasCeilingAbove(p.pos.x, p.floor, p.pos.z);
+    if (p.type === 'fire' && p.pos.y >= ceilLimit) {
       if (blockedAbove) {
-        p.sprite.position.y = ceilLimit;
+        p.pos.y = ceilLimit;
         p.vel.y *= 0.1;
         p.vel.x += (Math.random() - 0.5) * 2.2 * dt;
       } else if (p.floor < NUM_FLOORS - 1) {
-        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.sprite.position.y / FLOOR_HEIGHT));
+        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
       }
     }
 
@@ -1713,60 +1777,74 @@ function syncWaterObstaclesAndEdges() {
       p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
       // Vent buoyant smoke plumes out through broken windows
       const win = windows[p.floor];
-      if (win && win.broken && p.sprite.position.y > p.floor * FLOOR_HEIGHT + 1.1) {
-        const dx = win.group.position.x - p.sprite.position.x;
-        const dz = (win.group.position.z - 0.8) - p.sprite.position.z;
+      if (win && win.broken && p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
+        const dx = win.group.position.x - p.pos.x;
+        const dz = (win.group.position.z - 0.8) - p.pos.z;
         if (Math.abs(dx) < 3.2) {
           p.vel.x += dx * 0.45 * dt;
           p.vel.z += dz * 0.75 * dt;
         }
       }
       const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
-      if (p.sprite.position.y >= ceilY && blockedAbove) {
-        p.sprite.position.y = ceilY;
+      if (p.pos.y >= ceilY && blockedAbove) {
+        p.pos.y = ceilY;
         p.vel.y = 0;
         p.vel.x += (Math.random() - 0.38) * 2.5 * dt;
         p.vel.z += (Math.random() - 0.45) * 2.4 * dt;
       } else if (!blockedAbove && p.floor < NUM_FLOORS - 1) {
-        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.sprite.position.y / FLOOR_HEIGHT));
+        p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
       }
       const grow = p.baseScale * (1.0 + (1.0 - p.life) * 1.85);
-      p.sprite.scale.setScalar(grow);
-    }
-
-    if (p.isShader) {
-      if (p.type === 'water') {
-        // Align liquid droplet streak along screen-space velocity vector
-        const vxScreen = p.vel.dot(_camRight);
-        const vyScreen = p.vel.dot(_camUp);
-        const screenSpeed = Math.hypot(vxScreen, vyScreen);
-        p.sprite.quaternion.copy(camera.quaternion);
-        if (screenSpeed > 0.15) {
-          const angle = Math.atan2(-vxScreen, vyScreen);
-          _rollQuat.setFromAxisAngle(_camFwd, angle);
-          p.sprite.quaternion.premultiply(_rollQuat);
-          const stretch = 1.0 + Math.min(3.4, screenSpeed * 0.36);
-          p.sprite.scale.set(p.baseScale * 0.44, p.baseScale * 0.56 * stretch, 1);
-        } else {
-          p.sprite.scale.set(p.baseScale * 0.48, p.baseScale * 0.48, 1);
-        }
-        p.sprite.material.uniforms.uTime.value = elapsed;
-        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
-      } else if (p.type === 'ripple') {
-        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
-      } else {
-        p.sprite.quaternion.copy(camera.quaternion);
-        p.sprite.material.uniforms.uTime.value = elapsed;
-        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
-      }
-    } else {
-      p.sprite.material.opacity = Math.max(0, p.life * 0.92);
+      p.scaleVec.set(grow, grow, 1);
     }
 
     if (p.life <= 0) {
-      scene.remove(p.sprite);
-      p.sprite.material.dispose();
+      particleTypeCounts[p.poolKey]--;
       particles.splice(i, 1);
+      continue;
+    }
+
+    if (p.type === 'water') {
+      // Align liquid droplet streak along screen-space velocity vector
+      const vxScreen = p.vel.dot(_camRight);
+      const vyScreen = p.vel.dot(_camUp);
+      const screenSpeed = Math.hypot(vxScreen, vyScreen);
+      p.quat.copy(camera.quaternion);
+      if (screenSpeed > 0.15) {
+        const angle = Math.atan2(-vxScreen, vyScreen);
+        _rollQuat.setFromAxisAngle(_camFwd, angle);
+        p.quat.premultiply(_rollQuat);
+        const stretch = 1.0 + Math.min(3.4, screenSpeed * 0.36);
+        p.scaleVec.set(p.baseScale * 0.44, p.baseScale * 0.56 * stretch, 1);
+      } else {
+        p.scaleVec.set(p.baseScale * 0.48, p.baseScale * 0.48, 1);
+      }
+    } else if (p.type === 'ripple') {
+      p.quat.copy(_rippleFlatQuat);
+    } else {
+      p.quat.copy(camera.quaternion);
+    }
+
+    const pool = particlePools[p.poolKey];
+    if (pool && pool.active < pool.maxCount) {
+      const idx = pool.active++;
+      _instMat4.compose(p.pos, p.quat, p.scaleVec);
+      pool.mesh.setMatrixAt(idx, _instMat4);
+      pool.attrs.aLife.setX(idx, Math.max(0, p.life));
+      if (pool.attrs.aSeed) pool.attrs.aSeed.setX(idx, p.seed);
+      if (pool.attrs.aIntensity) pool.attrs.aIntensity.setX(idx, p.intensity);
+      if (pool.attrs.aOpacity) pool.attrs.aOpacity.setX(idx, p.opacity);
+    }
+  }
+
+  for (const key in particlePools) {
+    const pool = particlePools[key];
+    pool.mesh.count = pool.active;
+    if (pool.active > 0) {
+      pool.mesh.instanceMatrix.needsUpdate = true;
+      for (const attrName in pool.attrs) {
+        pool.attrs[attrName].needsUpdate = true;
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applySurfacePhysicsShader } from './shaders.js';
+import { applySurfacePhysicsShader, createCeilingSmokeLayerMaterial } from './shaders.js';
 import {
   createWoodTextures,
   createPlasterTextures,
@@ -164,13 +164,8 @@ export function buildBuilding(scene) {
     winObj.vy = 0;
     windows.push(winObj);
 
-    // Descending Ceiling Smoke Layer per floor
-    const smokeLayerMat = new THREE.MeshBasicMaterial({
-      color: 0x0f1117,
-      transparent: true,
-      opacity: 0.0,
-      depthWrite: false
-    });
+    // Descending Volumetric FBM Ceiling Smoke Layer per floor
+    const smokeLayerMat = createCeilingSmokeLayerMaterial(f * 2.17);
     const smokeLayer = new THREE.Mesh(new THREE.BoxGeometry(8.0, 0.55, 5.5), smokeLayerMat);
     smokeLayer.position.set(0, baseY + FLOOR_HEIGHT - 0.35, 0);
     smokeLayer.userData.noRaycast = true;

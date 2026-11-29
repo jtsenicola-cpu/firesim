@@ -436,3 +436,293 @@ export function createRippleRingMaterial() {
     side: THREE.DoubleSide
   });
 }
+
+export function createInstancedFlameMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      attribute float aLife;
+      attribute float aSeed;
+      attribute float aIntensity;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vIntensity;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vSeed = aSeed;
+        vIntensity = aIntensity;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vIntensity;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        vec2 uv = vUv;
+        float y = uv.y;
+        float x = (uv.x - 0.5) * 2.0;
+
+        float flow = uTime * 4.4 + vSeed * 10.0;
+        float n1 = fbm2D(vec2(uv.x * 3.2 + vSeed, y * 2.8 - flow));
+        float n2 = fbm2D(vec2(uv.x * 6.5 - vSeed, y * 5.2 - flow * 1.45));
+        float turb = (n1 * 0.65 + n2 * 0.35) - 0.48;
+
+        float taper = mix(0.86, 0.12, pow(y, 0.72));
+        float dist = abs(x + turb * (0.35 + y * 0.88)) / max(0.08, taper);
+        float shape = smoothstep(1.0, 0.16, dist) * smoothstep(0.0, 0.15, y) * smoothstep(1.0, 0.60, y + n2 * 0.28);
+
+        // Blackbody thermal ramp: deep crimson -> blazing orange -> white-hot core
+        float heat = clamp((1.0 - y * 0.72) * (0.75 + 0.52 * n1) * vLife * vIntensity, 0.0, 1.35);
+        vec3 col = mix(vec3(0.72, 0.07, 0.01), vec3(1.0, 0.42, 0.04), smoothstep(0.10, 0.52, heat));
+        col = mix(col, vec3(1.0, 0.96, 0.78), smoothstep(0.54, 1.02, heat));
+
+        float alpha = shape * smoothstep(0.0, 0.24, vLife) * 0.92;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col * (1.18 + heat * 0.55), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+}
+
+export function createInstancedSmokeMaterial(isSteam = false) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      attribute float aLife;
+      attribute float aSeed;
+      attribute float aOpacity;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vOpacity;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vSeed = aSeed;
+        vOpacity = aOpacity;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vOpacity;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float n = fbm2D(vUv * 3.4 + vec2(vSeed, -uTime * 0.72));
+        float mask = smoothstep(1.0, 0.14, r + (n - 0.5) * 0.56);
+        float alpha = mask * smoothstep(0.0, 0.20, vLife) * smoothstep(1.0, 0.85, vLife) * vOpacity;
+        if (alpha < 0.01) discard;
+        vec3 baseCol = ${isSteam ? 'vec3(0.90, 0.95, 0.99)' : 'vec3(0.085, 0.088, 0.105)'};
+        vec3 col = baseCol * (0.75 + 0.48 * n);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false
+  });
+}
+
+export function createInstancedWaterDropletMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      attribute float aLife;
+      attribute float aSeed;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vSeed = aSeed;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float taper = mix(0.85, 1.15, vUv.y);
+        vec2 q = vec2(p.x / taper, p.y);
+        float r = length(q);
+        float body = smoothstep(1.0, 0.24, r);
+        if (body < 0.01) discard;
+
+        float glint = smoothstep(0.42, 0.05, length(p - vec2(-0.24, 0.28)));
+        float rim = smoothstep(0.45, 0.92, r) * body;
+        vec3 col = mix(vec3(0.45, 0.80, 0.96), vec3(0.95, 0.99, 1.0), clamp(glint * 0.9 + rim * 0.45, 0.0, 1.0));
+        float alpha = body * smoothstep(0.0, 0.22, vLife) * 0.86;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createInstancedRippleMaterial() {
+  return new THREE.ShaderMaterial({
+    vertexShader: `
+      attribute float aLife;
+      varying vec2 vUv;
+      varying float vLife;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying float vLife;
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        float r = length((vUv - 0.5) * 2.0);
+        float progress = 1.0 - vLife;
+        float r1 = mix(0.18, 0.92, progress);
+        float r2 = mix(0.05, 0.68, progress);
+        float ring1 = exp(-pow((r - r1) * 14.0, 2.0));
+        float ring2 = exp(-pow((r - r2) * 16.0, 2.0)) * 0.65;
+        float mask = (ring1 + ring2) * smoothstep(1.0, 0.78, r);
+        float alpha = mask * vLife * smoothstep(0.0, 0.12, progress) * 0.72;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(vec3(0.84, 0.95, 1.0), alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createInstancedSparkMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      attribute float aLife;
+      attribute float aSeed;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vSeed = aSeed;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        float r = length((vUv - 0.5) * 2.0);
+        float core = exp(-r * r * 5.2);
+        if (core < 0.02) discard;
+        float flicker = 0.78 + 0.22 * sin(uTime * 22.0 + vSeed * 8.0);
+        vec3 col = mix(vec3(1.0, 0.35, 0.02), vec3(1.0, 0.95, 0.72), smoothstep(0.25, 0.85, core));
+        float alpha = core * smoothstep(0.0, 0.18, vLife) * 0.95;
+        gl_FragColor = vec4(col * (1.8 * flicker), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+}
+
+export function createCeilingSmokeLayerMaterial(seed = 0.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uSoot: { value: 0.0 },
+      uFireGlow: { value: 0.0 },
+      uSeed: { value: seed }
+    },
+    vertexShader: `
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uSoot;
+      uniform float uFireGlow;
+      uniform float uSeed;
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (uSoot < 0.03) discard;
+        // Soft edge feathering inside the 8.0 x 0.55 x 5.5 smoke box
+        float edgeX = smoothstep(4.0, 3.35, abs(vLocalPos.x));
+        float edgeZ = smoothstep(2.75, 2.2, abs(vLocalPos.z));
+        float vertNorm = clamp((vLocalPos.y + 0.275) / 0.55, 0.0, 1.0);
+        float vertMask = smoothstep(0.0, 0.42, vertNorm);
+
+        vec2 p = vWorldPos.xz * 0.52 + vec2(uTime * 0.14 + uSeed, -uTime * 0.09);
+        float n1 = fbm2D(p);
+        float n2 = fbm2D(p * 2.1 - vec2(uTime * 0.22, uTime * 0.16));
+        float billow = n1 * 0.65 + n2 * 0.35;
+
+        vec3 sootCol = mix(vec3(0.04, 0.045, 0.06), vec3(0.11, 0.115, 0.135), billow);
+        // Warm firelight scattering along the billowing underside of the ceiling smoke layer
+        float underScatter = (1.0 - vertNorm) * smoothstep(0.32, 0.78, billow) * uFireGlow;
+        sootCol += vec3(0.95, 0.34, 0.06) * underScatter * 0.42;
+
+        float alpha = edgeX * edgeZ * vertMask * (0.45 + 0.55 * billow) * min(0.68, uSoot * 0.68);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(sootCol, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}

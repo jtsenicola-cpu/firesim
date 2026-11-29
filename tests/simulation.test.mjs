@@ -416,6 +416,80 @@ test('localized spatial load-path collapse drops unsupported side while preservi
   assert.equal(blocks[4].destroyed, false, 'Supported right upper slab should remain intact');
 });
 
+test('addWaterAt avoids trapping water inside blocked obstacle cells while conserving total volume', () => {
+  const grid = new WaterGrid();
+  // Place a blocked sofa footprint around (-1.5, 0.3)
+  grid.setObstacleRect(-2.0, -1.0, -0.1, 0.7, true);
+  // Inject directly on the obstacle boundary/interior
+  grid.addWaterAt(-1.2, 0.3, 0.35);
+
+  const vol = grid.getTotalVolume();
+  assert.ok(Math.abs(vol - 0.35) < 1e-5, `Expected strict volume conservation 0.35, got ${vol}`);
+  assert.equal(grid.getDepthAt(-1.5, 0.3), 0, 'Interior blocked cell must not trap injected water');
+
+  for (let i = 0; i < 40; i++) grid.step(0.02, null, 22);
+  assertFiniteGrid(grid);
+  assert.ok(Math.abs(grid.getTotalVolume() - 0.35) < 1e-4, 'Volume must stay conserved after flowing around obstacle');
+});
+
+test('per-segment open edge rect spills only through breached wall span while retaining water at intact walls', () => {
+  const upper = new WaterGrid();
+  const lower = new WaterGrid();
+
+  // Breach only one back-wall segment around x in [-2.0, 0.0], z near -2.8
+  upper.setOpenEdgeRect(-2.0, 0.0, -2.8, -2.5, true);
+
+  // Water near an intact back-wall segment (x = 2.0, z = -2.65) stays retained
+  upper.addWaterAt(1.8, -2.6, 0.12);
+  for (let i = 0; i < 15; i++) upper.step(0.02, lower, 22);
+  const volAfterIntact = lower.getTotalVolume();
+  assert.equal(volAfterIntact, 0, 'Intact wall edge must not spill water');
+
+  // Water near the breached back-wall segment spills through to lower floor
+  upper.addWaterAt(-1.0, -2.65, 0.6);
+  let sawEdgeSpill = false;
+  for (let i = 0; i < 35; i++) {
+    upper.step(0.03, lower, 22);
+    if (upper.spillPoints.some((sp) => sp.isEdge)) sawEdgeSpill = true;
+  }
+  assert.equal(sawEdgeSpill, true, 'Breached back-wall segment should emit edge spilloff');
+  assert.ok(lower.getTotalVolume() > 0.08, 'Lower floor should catch water spilling through breached wall segment');
+});
+
+test('breached exterior walls increase compartment ventilation and oxygen inflow in thermal solver', () => {
+  const sealedO2 = [0.10, 0.21, 0.21];
+  const breachedO2 = [0.10, 0.21, 0.21];
+  const sealedTemps = [400, 22, 22];
+  const breachedTemps = [400, 22, 22];
+  const windows = [{ broken: false }, { broken: false }, { broken: false }];
+
+  for (let i = 0; i < 80; i++) {
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables: [],
+      floorTemps: sealedTemps,
+      floorSoot: [0.5, 0, 0],
+      floorO2: sealedO2,
+      windows,
+      wallVentFactor: [0, 0, 0],
+      getPos: () => ({ x: 0, y: 0, z: 0 })
+    });
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables: [],
+      floorTemps: breachedTemps,
+      floorSoot: [0.5, 0, 0],
+      floorO2: breachedO2,
+      windows,
+      wallVentFactor: [0.5, 0, 0],
+      getPos: () => ({ x: 0, y: 0, z: 0 })
+    });
+  }
+
+  assert.ok(breachedO2[0] > sealedO2[0] + 0.03, 'Breached exterior walls must replenish O2 faster than sealed compartment');
+  assert.ok(breachedTemps[0] < sealedTemps[0] - 25, 'Breached exterior walls must vent compartment heat faster');
+});
+
 
 
 

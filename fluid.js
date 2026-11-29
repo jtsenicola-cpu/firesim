@@ -436,6 +436,14 @@ export class FloorWaterSystem {
     this.grid.setOpenEdges(edges);
   }
 
+  clearOpenEdgeCells() {
+    this.grid.clearOpenEdgeCells();
+  }
+
+  setOpenEdgeRect(minX, maxX, minZ, maxZ, isOpen = true) {
+    this.grid.setOpenEdgeRect(minX, maxX, minZ, maxZ, isOpen);
+  }
+
   getSpillPoints() {
     return this.grid.spillPoints;
   }

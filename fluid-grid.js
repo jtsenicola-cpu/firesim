@@ -29,6 +29,7 @@ export class WaterGrid {
     this._prevH = new Float32Array(count);
     this.breached = new Uint8Array(count);
     this.blocked = new Uint8Array(count);
+    this.edgeOpen = new Uint8Array(count);
     this.openEdges = { left: false, right: false, back: false, front: false };
     this.spillPoints = [];
 
@@ -62,13 +63,65 @@ export class WaterGrid {
     const { gx, gz } = this._worldToGrid(worldX, worldZ);
 
     let weightSum = 0;
+    let useUnblockedOnly = true;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const ix = gx + dx;
         const iz = gz + dz;
         if (ix >= 0 && ix < this.nx && iz >= 0 && iz < this.nz) {
+          if (this.blocked[iz * this.nx + ix]) continue;
           const d2 = dx * dx + dz * dz;
           weightSum += d2 === 0 ? 0.52 : (d2 === 1 ? 0.085 : 0.035);
+        }
+      }
+    }
+    if (weightSum <= 0) {
+      // Fallback: search outer 5x5 ring for unblocked floor cells around an obstacle before injecting onto blocked cell
+      let outerCount = 0;
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const ix = gx + dx;
+          const iz = gz + dz;
+          if (ix >= 0 && ix < this.nx && iz >= 0 && iz < this.nz && !this.blocked[iz * this.nx + ix]) {
+            outerCount++;
+          }
+        }
+      }
+      if (outerCount > 0) {
+        const w = 1 / outerCount;
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const ix = gx + dx;
+            const iz = gz + dz;
+            if (ix >= 0 && ix < this.nx && iz >= 0 && iz < this.nz && !this.blocked[iz * this.nx + ix]) {
+              const idx = iz * this.nx + ix;
+              this.h[idx] = Math.min(12.0, this.h[idx] + amount * w);
+              this.wetness[idx] = Math.min(1.0, this.wetness[idx] + Math.min(1.0, amount * 14.0) * w + 0.12 * w);
+            }
+          }
+        }
+        const impulseStrength = options?.impulse ?? Math.min(1.2, amount * 6.5);
+        if (impulseStrength > 0.001) {
+          this.addSplashImpulse(
+            worldX,
+            worldZ,
+            impulseStrength,
+            options?.radius ?? 0.55,
+            options?.dirX ?? 0,
+            options?.dirZ ?? 0
+          );
+        }
+        return;
+      }
+      useUnblockedOnly = false;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const ix = gx + dx;
+          const iz = gz + dz;
+          if (ix >= 0 && ix < this.nx && iz >= 0 && iz < this.nz) {
+            const d2 = dx * dx + dz * dz;
+            weightSum += d2 === 0 ? 0.52 : (d2 === 1 ? 0.085 : 0.035);
+          }
         }
       }
     }
@@ -79,10 +132,11 @@ export class WaterGrid {
         const ix = gx + dx;
         const iz = gz + dz;
         if (ix >= 0 && ix < this.nx && iz >= 0 && iz < this.nz) {
+          const idx = iz * this.nx + ix;
+          if (useUnblockedOnly && this.blocked[idx]) continue;
           const d2 = dx * dx + dz * dz;
           const rawW = d2 === 0 ? 0.52 : (d2 === 1 ? 0.085 : 0.035);
           const w = rawW / weightSum;
-          const idx = iz * this.nx + ix;
           this.h[idx] = Math.min(12.0, this.h[idx] + amount * w);
           this.wetness[idx] = Math.min(1.0, this.wetness[idx] + Math.min(1.0, amount * 14.0) * w + 0.12 * w);
         }
@@ -224,6 +278,24 @@ export class WaterGrid {
 
   setOpenEdges(edges) {
     Object.assign(this.openEdges, edges);
+  }
+
+  clearOpenEdgeCells() {
+    this.edgeOpen.fill(0);
+  }
+
+  setOpenEdgeRect(minX, maxX, minZ, maxZ, isOpen = true) {
+    const val = isOpen ? 1 : 0;
+    for (let z = 0; z < this.nz; z++) {
+      const wz = ((z + 0.5) / this.nz) * this.depth - this.depth * 0.5;
+      if (wz < minZ || wz > maxZ) continue;
+      for (let x = 0; x < this.nx; x++) {
+        const wx = ((x + 0.5) / this.nx) * this.width - this.width * 0.5;
+        if (wx >= minX && wx <= maxX) {
+          this.edgeOpen[z * this.nx + x] = val;
+        }
+      }
+    }
   }
 
   setBreachedRect(minX, maxX, minZ, maxZ) {
@@ -399,6 +471,7 @@ export class WaterGrid {
 
           // Open-edge slab spilloff when exterior walls are breached/destroyed
           const onOpenEdge =
+            this.edgeOpen[i] === 1 ||
             (this.openEdges.left && x === 0) ||
             (this.openEdges.right && x === nx - 1) ||
             (this.openEdges.back && z === 0) ||
