@@ -782,4 +782,38 @@ export class FireAudioEngine {
     osc.start(now);
     osc.stop(now + 0.09);
   }
+
+  playFistPunch(heavy = false, pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // Punchy leather-glove thump
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(heavy ? 135 : 175, now);
+    osc.frequency.exponentialRampToValueAtTime(heavy ? 36 : 52, now + (heavy ? 0.14 : 0.09));
+    og.gain.setValueAtTime(heavy ? 0.28 : 0.18, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.15 : 0.10));
+    osc.connect(og);
+    const op = this._connectOutput(og, pan);
+    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
+    osc.start(now);
+    osc.stop(now + (heavy ? 0.16 : 0.11));
+
+    // Short flesh/armor snap noise burst
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(heavy ? 950 : 1400, now);
+    bp.Q.value = 1.2;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(heavy ? 0.2 : 0.12, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.10 : 0.06));
+    src.connect(bp).connect(ng);
+    const np = this._connectOutput(ng, pan);
+    this._autoCleanup(src, np ? [src, bp, ng, np] : [src, bp, ng]);
+    src.start(now, Math.random() * 2.5, heavy ? 0.11 : 0.07);
+  }
 }

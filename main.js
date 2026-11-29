@@ -75,11 +75,15 @@ import {
 } from './disasters.js';
 import {
   GAME_MODES,
+  ARENA_BOUNDS,
+  ARENA_CENTER,
+  FISTS_SPEC,
   WEAPON_TYPES,
   WEAPON_SPECS,
   normalizeGameMode,
   createDeathmatchState,
   spawnDeathmatchWeapon,
+  spawnDeathmatchFire,
   stepDeathmatch,
   restartDeathmatch
 } from './deathmatch.js';
@@ -88,9 +92,9 @@ import { DeathmatchVisualManager } from './deathmatch-renderer.js';
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x070a10);
-scene.fog = new THREE.FogExp2(0x070a10, 0.0085);
+scene.fog = new THREE.FogExp2(0x070a10, 0.0042);
 
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 200);
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 420);
 
 const isMobileViewport = () => window.matchMedia('(max-width: 640px)').matches;
 const isMobileDevice = isMobileViewport() || window.matchMedia('(pointer: coarse)').matches;
@@ -216,7 +220,7 @@ let focusedHouseIndex = null;
 
 // Atmospheric Procedural Night Sky Dome (stars, moon halo, drifting clouds & dynamic fire-haze glow)
 const skyDomeMat = createSkyDomeMaterial();
-const skyDome = new THREE.Mesh(new THREE.SphereGeometry(125, 24, 16), skyDomeMat);
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyDomeMat);
 skyDome.position.set(NEIGHBORHOOD_CENTER_X, 0, NEIGHBORHOOD_CENTER_Z);
 skyDome.userData.noRaycast = true;
 skyDome.frustumCulled = false;
@@ -227,7 +231,7 @@ controls.target.set(NEIGHBORHOOD_CENTER_X, 3.8, NEIGHBORHOOD_CENTER_Z);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.485; // prevent camera from clipping underground
 controls.minDistance = 3.2;
-controls.maxDistance = 82.0;
+controls.maxDistance = 160.0;
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 controls.enabled = false;
 
@@ -280,13 +284,13 @@ window.addEventListener('resize', () => {
   cachedCanvasRect = renderer.domElement.getBoundingClientRect();
 });
 
-// Textured Neighborhood Environment: grass lawns, concrete pads/sidewalks/walkways, asphalt street, curbs, streetlamps & trees
-const grassTex = createGrassTextures([24, 18]);
+// Textured 4x Enlarged Neighborhood Environment: grass lawns, concrete pads/sidewalks/walkways, asphalt boulevard, curbs, streetlamps, trees & perimeter markers
+const grassTex = createGrassTextures([48, 36]);
 const concreteTex = createConcreteTextures([6, 2]);
-const asphaltTex = createAsphaltTextures([14, 2]);
+const asphaltTex = createAsphaltTextures([28, 2]);
 
 const stageGround = new THREE.Mesh(
-  new THREE.PlaneGeometry(160, 120),
+  new THREE.PlaneGeometry(320, 240),
   new THREE.MeshStandardMaterial({
     color: 0xb6ccb8,
     map: grassTex.map,
@@ -330,7 +334,7 @@ for (const cfg of HOUSE_CONFIGS) {
   scene.add(walk);
 }
 
-const streetLen = HOUSE_CONFIGS.length * 10.6 + 22.0;
+const streetLen = 114.0;
 const sidewalk = new THREE.Mesh(
   new THREE.BoxGeometry(streetLen, 0.055, 1.45),
   walkwayMat
@@ -340,9 +344,19 @@ sidewalk.receiveShadow = true;
 sidewalk.userData.noRaycast = true;
 scene.add(sidewalk);
 
-// Asphalt street in front of sidewalk + dashed yellow centerline
+// Matching south sidewalk across the enlarged boulevard leading into the south park
+const southSidewalk = new THREE.Mesh(
+  new THREE.BoxGeometry(streetLen, 0.055, 1.45),
+  walkwayMat
+);
+southSidewalk.position.set(NEIGHBORHOOD_CENTER_X, -0.16, 13.05);
+southSidewalk.receiveShadow = true;
+southSidewalk.userData.noRaycast = true;
+scene.add(southSidewalk);
+
+// Asphalt boulevard spanning the full 4x enlarged map + dashed yellow centerline
 const road = new THREE.Mesh(
-  new THREE.BoxGeometry(streetLen + 14.0, 0.03, 7.2),
+  new THREE.BoxGeometry(streetLen + 18.0, 0.03, 7.2),
   new THREE.MeshStandardMaterial({
     color: 0xb8c2d0,
     map: asphaltTex.map,
@@ -357,10 +371,28 @@ road.receiveShadow = true;
 road.userData.noRaycast = true;
 scene.add(road);
 
+// Subtle concrete park plazas & pathways across the West, East, North & South expanded sectors
+const parkPlazaCoords = [
+  [-22.0, -6.0, 6.2, 6.2],
+  [52.0, -5.0, 6.2, 6.2],
+  [16.0, 19.5, 10.5, 5.4],
+  [-18.0, 18.5, 6.8, 5.2],
+  [50.0, 18.5, 6.8, 5.2],
+  [16.0, -14.5, 9.5, 4.8]
+];
+for (let i = 0; i < parkPlazaCoords.length; i++) {
+  const [px, pz, pw, pd] = parkPlazaCoords[i];
+  const plaza = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.03, pd), lotPadMat);
+  plaza.position.set(px, -0.172, pz);
+  plaza.receiveShadow = true;
+  plaza.userData.noRaycast = true;
+  scene.add(plaza);
+}
+
 const stripeGeom = new THREE.PlaneGeometry(2.1, 0.14);
 stripeGeom.rotateX(-Math.PI / 2);
 const stripeMat = new THREE.MeshBasicMaterial({ color: 0xc99c2e });
-const stripeCount = 14;
+const stripeCount = 28;
 const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
 stripeInst.userData.noRaycast = true;
 const _envMat4 = new THREE.Matrix4();
@@ -372,29 +404,33 @@ for (let i = 0; i < stripeCount; i++) {
 stripeInst.instanceMatrix.needsUpdate = true;
 scene.add(stripeInst);
 
-// Warm neighborhood streetlamps along curb + stylized yard trees (instanced for minimal draw calls!)
-const lampPostPositions = [-5.2, 5.3, 15.9, 26.5, 37.0];
+// Warm neighborhood streetlamps along the enlarged boulevard & park paths (instanced for minimal draw calls!)
+const lampPostSpots = [
+  [-30.0, 4.88], [-19.5, 4.88], [-5.2, 4.88], [5.3, 4.88], [15.9, 4.88], [26.5, 4.88], [37.0, 4.88], [48.5, 4.88], [60.0, 4.88],
+  [-24.0, 12.6], [-8.0, 12.6], [15.9, 12.6], [39.5, 12.6], [56.0, 12.6],
+  [-18.0, -12.0], [15.9, -11.5], [49.5, -12.0]
+];
 const poleGeom = new THREE.CylinderGeometry(0.065, 0.085, 4.4, 8);
 const poleMat = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.45, metalness: 0.7 });
-const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, lampPostPositions.length);
+const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, lampPostSpots.length);
 poleInst.castShadow = true;
 poleInst.userData.noRaycast = true;
 const bulbGeom = new THREE.SphereGeometry(0.18, 10, 8);
 const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.55, 0.72) }); // HDR emissive blooms!
-const bulbInst = new THREE.InstancedMesh(bulbGeom, bulbMat, lampPostPositions.length);
+const bulbInst = new THREE.InstancedMesh(bulbGeom, bulbMat, lampPostSpots.length);
 bulbInst.userData.noRaycast = true;
 const poolGeom = new THREE.CircleGeometry(2.6, 16);
 poolGeom.rotateX(-Math.PI / 2);
 const poolMat = new THREE.MeshBasicMaterial({ color: 0x3b2c16, transparent: true, opacity: 0.24, depthWrite: false, blending: THREE.AdditiveBlending });
-const poolInst = new THREE.InstancedMesh(poolGeom, poolMat, lampPostPositions.length);
+const poolInst = new THREE.InstancedMesh(poolGeom, poolMat, lampPostSpots.length);
 poolInst.userData.noRaycast = true;
-for (let i = 0; i < lampPostPositions.length; i++) {
-  const lx = lampPostPositions[i];
-  _envMat4.makeTranslation(lx, 2.02, 4.88);
+for (let i = 0; i < lampPostSpots.length; i++) {
+  const [lx, lz] = lampPostSpots[i];
+  _envMat4.makeTranslation(lx, 2.02, lz);
   poleInst.setMatrixAt(i, _envMat4);
-  _envMat4.makeTranslation(lx, 4.25, 4.88);
+  _envMat4.makeTranslation(lx, 4.25, lz);
   bulbInst.setMatrixAt(i, _envMat4);
-  _envMat4.makeTranslation(lx, -0.15, 5.4);
+  _envMat4.makeTranslation(lx, -0.15, lz + 0.4);
   poolInst.setMatrixAt(i, _envMat4);
 }
 poleInst.instanceMatrix.needsUpdate = true;
@@ -402,10 +438,20 @@ bulbInst.instanceMatrix.needsUpdate = true;
 poolInst.instanceMatrix.needsUpdate = true;
 scene.add(poleInst, bulbInst, poolInst);
 
-// Stylized trees & hedges framing the neighborhood lots (2 instanced draw calls)
+// Stylized trees & hedges framing the 4x enlarged neighborhood, park & outer woods (2 instanced draw calls)
 const treeSpots = [
   [-6.2, -3.2, 1.15], [-5.8, 1.9, 0.9], [5.3, -4.6, 1.25], [15.9, -4.8, 1.1],
-  [26.5, -4.5, 1.2], [38.2, -2.6, 1.15], [38.0, 2.1, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3]
+  [26.5, -4.5, 1.2], [38.2, -2.6, 1.15], [38.0, 2.1, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
+  // West woods & park perimeter
+  [-33.0, -18.5, 1.35], [-26.0, -19.0, 1.2], [-14.0, -18.0, 1.25], [-33.0, -7.5, 1.3],
+  [-15.5, -2.5, 1.1], [-33.0, 14.5, 1.25], [-24.5, 22.5, 1.35], [-10.0, 16.0, 1.15],
+  // North backyards & tree line
+  [1.0, -19.2, 1.3], [14.0, -19.5, 1.4], [28.0, -19.2, 1.3], [40.5, -18.5, 1.25],
+  // South park grove
+  [-2.5, 22.8, 1.3], [9.5, 16.5, 1.1], [23.5, 16.8, 1.15], [37.5, 22.5, 1.35], [24.0, 23.2, 1.25],
+  // East woods & park perimeter
+  [44.0, -6.5, 1.15], [56.5, -18.5, 1.35], [64.5, -10.5, 1.3], [64.5, 0.5, 1.2],
+  [64.5, 13.5, 1.25], [56.0, 22.8, 1.35], [42.5, 16.0, 1.1]
 ];
 const trunkGeom = new THREE.CylinderGeometry(0.12, 0.18, 1.8, 7);
 const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.92 });
@@ -436,22 +482,22 @@ trunkInst.instanceMatrix.needsUpdate = true;
 crownInst.instanceMatrix.needsUpdate = true;
 scene.add(trunkInst, crownInst);
 
-// Cinematic Warm-Key + Cool-Rim Lighting covering all 4 houses
-scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.50));
+// Cinematic Warm-Key + Cool-Rim Lighting covering the 4x enlarged arena & all 4 houses
+scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.54));
 
 const keyLight = new THREE.DirectionalLight(0xfff1e0, 0.94);
-keyLight.position.set(NEIGHBORHOOD_CENTER_X - 10, 24, 18);
-keyLight.target.position.set(NEIGHBORHOOD_CENTER_X, 2, 0);
+keyLight.position.set(NEIGHBORHOOD_CENTER_X - 18, 36, 26);
+keyLight.target.position.set(NEIGHBORHOOD_CENTER_X, 2, 2);
 scene.add(keyLight.target);
 keyLight.castShadow = true;
 const shadowRes = isMobileViewport() ? 1024 : 2048;
 keyLight.shadow.mapSize.set(shadowRes, shadowRes);
 keyLight.shadow.camera.near = 2;
-keyLight.shadow.camera.far = 68;
-keyLight.shadow.camera.left = -26;
-keyLight.shadow.camera.right = 26;
-keyLight.shadow.camera.top = 16;
-keyLight.shadow.camera.bottom = -14;
+keyLight.shadow.camera.far = 140;
+keyLight.shadow.camera.left = -58;
+keyLight.shadow.camera.right = 58;
+keyLight.shadow.camera.top = 34;
+keyLight.shadow.camera.bottom = -32;
 keyLight.shadow.bias = -0.0004;
 keyLight.shadow.normalBias = 0.035;
 scene.add(keyLight);
@@ -803,10 +849,10 @@ for (const house of houses) {
   }
 }
 
-// Outdoor Neighborhood Shallow-Water Heightfield (lawns, alleys, lot pads, walkways, sidewalk & asphalt street)
+// Outdoor Neighborhood Shallow-Water Heightfield spanning the 4x enlarged arena (lawns, parks, alleys, lot pads, sidewalks & boulevard)
 const OUTDOOR_WATER_BASE_Y = -0.185;
-const OUTDOOR_WATER_WIDTH = 64.0;
-const OUTDOOR_WATER_DEPTH = 28.0;
+const OUTDOOR_WATER_WIDTH = 112.0;
+const OUTDOOR_WATER_DEPTH = 52.0;
 const OUTDOOR_WATER_OFFSET_X = NEIGHBORHOOD_CENTER_X;
 const OUTDOOR_WATER_OFFSET_Z = 2.0;
 const outdoorWater = new FloorWaterSystem(
@@ -818,8 +864,8 @@ const outdoorWater = new FloorWaterSystem(
   OUTDOOR_WATER_OFFSET_X,
   OUTDOOR_WATER_OFFSET_Z,
   {
-    nx: isMobileDevice ? 112 : 160,
-    nz: isMobileDevice ? 49 : 70,
+    nx: isMobileDevice ? 128 : 192,
+    nz: isMobileDevice ? 60 : 90,
     showSkirts: false,
     hasStairwell: false,
     reliefAmp: 0.0075,
@@ -832,15 +878,15 @@ const outdoorWater = new FloorWaterSystem(
 );
 outdoorWater.setOpenEdges({ left: true, right: true, back: true, front: true });
 
-// Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalk & crowned-road heights
+// Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalks & crowned-road heights
 outdoorWater.setBedElevationFn((wx, wz) => {
   let elev = 0.0;
-  // Sidewalk strip (top y = -0.1325 -> +0.0525 above grass base -0.185)
-  if (wz >= 3.62 && wz <= 5.08 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+  // North & south sidewalk strips (top y = -0.1325 -> +0.0525 above grass base -0.185)
+  if (((wz >= 3.62 && wz <= 5.08) || (wz >= 12.32 && wz <= 13.78)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
     elev = Math.max(elev, 0.0525);
   }
   // Asphalt street (top y = -0.163 -> +0.022 base + subtle 1.2cm road crown draining to curb gutters)
-  if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 14.0) * 0.5) {
+  if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
     const roadNorm = (wz - 8.7) / 3.6;
     const crown = Math.max(0, 1.0 - roadNorm * roadNorm) * 0.012;
     elev = Math.max(elev, 0.022 + crown);
@@ -2556,7 +2602,7 @@ let _lastDmHudSig = '';
 
 const _dmCamDesiredPos = new THREE.Vector3();
 const _dmCamDesiredTarget = new THREE.Vector3();
-const _dmLampPosts = lampPostPositions.map((lx) => ({ x: lx, z: 4.88 }));
+const _dmLampPosts = lampPostSpots.map(([lx, lz]) => ({ x: lx, z: lz }));
 const _dmTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
 
 function getDeathmatchSpawnAnchor(options = {}) {
@@ -2567,7 +2613,7 @@ function getDeathmatchSpawnAnchor(options = {}) {
     const cfg = HOUSE_CONFIGS[focusedHouseIndex] ?? HOUSE_CONFIGS[0];
     return { anchorX: cfg.offsetX, anchorZ: cfg.offsetZ + 5.6 };
   }
-  return { anchorX: 15.9, anchorZ: 5.8 };
+  return { anchorX: ARENA_CENTER.x, anchorZ: ARENA_CENTER.z };
 }
 
 function setDeathmatchFollowCam(enabled) {
@@ -2577,7 +2623,10 @@ function setDeathmatchFollowCam(enabled) {
 
 function formatFighterWeaponBadge(f) {
   if (f.state === 'ko') return f.actionLabel || 'ELIMINATED';
-  if (!f.weapon || f.weapon.ammo <= 0) return f.actionLabel || 'UNARMED';
+  if (!f.weapon || f.weapon.ammo <= 0) {
+    if (f.actionLabel && f.actionLabel.includes('🥊')) return f.actionLabel;
+    return `${FISTS_SPEC.icon} ${FISTS_SPEC.shortName}`;
+  }
   const spec = WEAPON_SPECS[f.weapon.type];
   if (!spec) return 'ARMED';
   const ammoText = spec.ammoUnit === '%'
@@ -2633,6 +2682,7 @@ function syncDeathmatchHud(force = false) {
     const isLeader = maxKills > 0 && f.kills === maxKills;
     ui.card.classList.toggle('leader', isLeader);
     ui.card.classList.toggle('dead', f.state === 'ko');
+    ui.card.classList.toggle('burning', f.state !== 'ko' && (f.burnTimer > 0 || f.inFire));
     if (ui.name) ui.name.textContent = `${isLeader ? '👑 ' : ''}${f.name.toUpperCase()}`;
     if (ui.kills) ui.kills.textContent = `${f.kills}/${killLimit}`;
     if (ui.hpBar) ui.hpBar.style.width = `${Math.max(0, Math.min(100, (f.hp / f.maxHp) * 100))}%`;
@@ -2672,14 +2722,14 @@ function setGameMode(nextMode, options = {}) {
     dmVisuals.attachMatch(activeDeathmatch);
     setDeathmatchFollowCam(options.followCam !== false);
     if (options.frameNow !== false) {
-      camera.position.set(anchor.anchorX - 1.5, 8.2, anchor.anchorZ + 15.2);
-      controls.target.set(anchor.anchorX, 1.4, anchor.anchorZ - 1.2);
+      camera.position.set(ARENA_CENTER.x - 2.0, 26.0, ARENA_CENTER.z + 48.0);
+      controls.target.set(ARENA_CENTER.x, 1.4, ARENA_CENTER.z);
       camera.updateProjectionMatrix();
       controls.update();
     }
     syncDeathmatchHud(true);
     if (changed) {
-      showDisasterHint(`☠️ Deathmatch: First to ${activeDeathmatch.killLimit} kills! 7 weapons spawned on the ground!`, 2800);
+      showDisasterHint(`☠️ Deathmatch 4× Map: First to ${activeDeathmatch.killLimit} kills! Scattered weapons, fists & fire hazards active!`, 3200);
     }
   } else {
     activeDeathmatch = null;
@@ -2756,7 +2806,7 @@ function buildDeathmatchEnvSnapshot() {
     if (item.shattered) continue;
     const pos = item.group.position;
     if (item.burning) {
-      fires.push({ x: pos.x, y: pos.y, z: pos.z, intensity: Math.max(0.5, item.fuel ?? 1.0), ref: item });
+      fires.push({ x: pos.x, y: pos.y, z: pos.z, radius: 1.6, intensity: Math.max(0.65, item.fuel ?? 1.0), ref: item });
     }
     if (item.isStructural || /rug|runner|stairs/i.test(item.name || '')) continue;
     props.push({
@@ -3000,8 +3050,25 @@ function handleDeathmatchEvents(events) {
       if (ev.heavy) {
         dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.9), ev.z, 0xfb923c, 2.2);
       }
-      audio.playImpactCrunch();
+      if (ev.weaponType === 'fists') {
+        audio.playFistPunch(Boolean(ev.heavy));
+      } else {
+        audio.playImpactCrunch();
+      }
       addCameraShake(ev.heavy ? 0.28 : 0.1);
+    } else if (ev.type === 'fire_damage') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      for (let k = 0; k < 4; k++) {
+        spawnParticle(
+          k === 0 ? 'spark' : 'fire',
+          pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.3) * 0.5, (Math.random() - 0.5) * 0.4)),
+          new THREE.Vector3((Math.random() - 0.5) * 1.4, 1.4 + Math.random() * 1.6, (Math.random() - 0.5) * 1.4),
+          0,
+          k === 0 ? 0.11 : 0.52,
+          1.15,
+          -1
+        );
+      }
     } else if (ev.type === 'lamp_slam') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       for (let k = 0; k < 16; k++) {
@@ -3277,6 +3344,27 @@ function stepDeathmatchMode(dt, elapsed) {
     }
   }
 
+  // Emit live flames, embers & smoke from active Deathmatch ground fire hazards
+  const fireHazards = activeDeathmatch.fireHazards || [];
+  for (let i = 0; i < fireHazards.length; i++) {
+    const fh = fireHazards[i];
+    const inten = Math.max(0.25, fh.intensity ?? 1.0);
+    if (Math.random() < Math.min(0.75, dt * 20 * inten)) {
+      const ang = Math.random() * Math.PI * 2;
+      const rr = Math.random() * (fh.radius ?? 1.75) * 0.65;
+      const kind = Math.random() < 0.72 ? 'fire' : (Math.random() < 0.6 ? 'smoke' : 'spark');
+      spawnParticle(
+        kind,
+        new THREE.Vector3(fh.x + Math.cos(ang) * rr, fh.y + 0.15 + Math.random() * 0.35, fh.z + Math.sin(ang) * rr),
+        new THREE.Vector3((Math.random() - 0.5) * 0.75, 1.5 + Math.random() * 2.1, (Math.random() - 0.5) * 0.75),
+        0,
+        kind === 'spark' ? 0.11 : (0.62 + inten * 0.35),
+        1.15,
+        -1
+      );
+    }
+  }
+
   // Emit smoke/fire trails behind flying RPG rockets & sparks from live grenades!
   for (let i = 0; i < activeDeathmatch.projectiles.length; i++) {
     const p = activeDeathmatch.projectiles[i];
@@ -3299,7 +3387,7 @@ function stepDeathmatchMode(dt, elapsed) {
   dmVisuals.sync(activeDeathmatch, elapsed, dt);
   syncDeathmatchHud(false);
 
-  // Smooth cinematic follow camera framing living Deathmatch combatants
+  // Smooth cinematic follow camera framing living Deathmatch combatants across the 4x enlarged map
   if (dmFollowCam && !(tool === 'orbit' && isPointerDown)) {
     const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
     const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
@@ -3319,10 +3407,10 @@ function stepDeathmatchMode(dt, elapsed) {
     const midY = sumY / pool.length + 1.05;
     const midZ = sumZ / pool.length;
     const spread = Math.hypot(maxX - minX, maxZ - minZ);
-    const camDist = Math.max(11.0, Math.min(24.0, 9.6 + spread * 0.72));
-    const camHeight = Math.max(5.4, Math.min(11.5, 4.8 + spread * 0.24 + Math.max(0, midY - 1.0) * 0.55));
+    const camDist = Math.max(11.5, Math.min(72.0, 10.5 + spread * 0.78));
+    const camHeight = Math.max(5.8, Math.min(36.0, 5.2 + spread * 0.34 + Math.max(0, midY - 1.0) * 0.55));
     _dmCamDesiredTarget.set(midX, midY, midZ - 0.6);
-    _dmCamDesiredPos.set(midX - 1.6, camHeight, midZ + camDist);
+    _dmCamDesiredPos.set(midX - 1.8, camHeight, midZ + camDist);
     const alpha = 1 - Math.exp(-3.2 * dt);
     controls.target.lerp(_dmCamDesiredTarget, alpha);
     camera.position.lerp(_dmCamDesiredPos, alpha);
@@ -3337,10 +3425,15 @@ function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
   let midZ = activeDeathmatch.anchorZ;
   if (pool.length > 0) {
     midX = pool.reduce((s, f) => s + f.x, 0) / pool.length;
-    midZ = Math.max(4.0, pool.reduce((s, f) => s + f.z, 0) / pool.length);
+    midZ = pool.reduce((s, f) => s + f.z, 0) / pool.length;
   }
-  const wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 5.2;
-  const wz = Number.isFinite(z) ? z : Math.max(3.6, midZ + (Math.random() - 0.5) * 3.4);
+  let wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 16.0;
+  let wz = Number.isFinite(z) ? z : midZ + (Math.random() - 0.5) * 12.0;
+  wx = Math.max(ARENA_BOUNDS.minX + 2.0, Math.min(ARENA_BOUNDS.maxX - 2.0, wx));
+  wz = Math.max(ARENA_BOUNDS.minZ + 2.0, Math.min(ARENA_BOUNDS.maxZ - 2.0, wz));
+  if (!Number.isFinite(x) && !Number.isFinite(z) && getHouseAt(wx, wz)) {
+    wz = wz >= 0 ? 5.8 : -6.2;
+  }
   const wy = getSupportingFloorY(wx, 1.0, wz);
   const w = spawnDeathmatchWeapon(activeDeathmatch, weaponType, wx, wy + 1.1, wz);
   if (w) {
@@ -3374,8 +3467,8 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
     if (isInitialClick) {
       draggedTornado = spawnTornadoAt(hitPt.x, hitPt.z);
     } else if (draggedTornado && draggedTornado.active) {
-      draggedTornado.targetX = Math.max(-28, Math.min(60, hitPt.x));
-      draggedTornado.targetZ = Math.max(-24, Math.min(24, hitPt.z));
+      draggedTornado.targetX = Math.max(ARENA_BOUNDS.minX, Math.min(ARENA_BOUNDS.maxX, hitPt.x));
+      draggedTornado.targetZ = Math.max(ARENA_BOUNDS.minZ, Math.min(ARENA_BOUNDS.maxZ, hitPt.z));
     }
     return;
   }
@@ -3396,10 +3489,23 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
     const hits = raycaster.intersectObjects(scene.children, true)
       .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast);
     if (hits.length > 0) {
-      const item = hits[0].object.userData.flammableItem;
+      const hit = hits[0];
+      const item = hit.object.userData.flammableItem;
       if (item && !item.shattered && item.wetness < 0.55) {
         item.burning = true;
         item.temp = Math.max(item.temp, 360);
+      } else if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+        // In Deathmatch mode, Ignite spawns real damaging ground fire pools & directly ignites nearby fighters!
+        const pt = hit.point;
+        const gy = getSupportingFloorY(pt.x, pt.y + 0.4, pt.z);
+        spawnDeathmatchFire(activeDeathmatch, pt.x, gy, pt.z, { radius: 2.0, intensity: 1.2, ttl: 12.0 });
+        for (let fi = 0; fi < activeDeathmatch.fighters.length; fi++) {
+          const f = activeDeathmatch.fighters[fi];
+          if (!f || f.state === 'ko') continue;
+          if (Math.hypot(f.x - pt.x, f.z - pt.z) < 2.1 && Math.abs(f.y - gy) < 1.8) {
+            f.burnTimer = Math.max(f.burnTimer, 4.8);
+          }
+        }
       }
     }
   } else if (tool === 'breach') {
@@ -4415,7 +4521,7 @@ function stepFlashFloodDisaster(dt, elapsed) {
       const targetDepth = Math.min(0.28, 0.12 + flood.intensity * 0.16);
       for (let s = 0; s < seedSamples; s++) {
         const sx = reachedMinX + Math.random() * (reachedMaxX - reachedMinX);
-        const sz = -9.5 + Math.random() * 23.0;
+        const sz = (OUTDOOR_WATER_OFFSET_Z - OUTDOOR_WATER_DEPTH * 0.45) + Math.random() * (OUTDOOR_WATER_DEPTH * 0.9);
         if (getHouseAt(sx, sz)) continue;
         const curDepth = outdoorWater.getDepthAt(sx, sz);
         if (curDepth < targetDepth) {
@@ -6836,6 +6942,14 @@ window.__firesim = {
         } : null,
         commentary: activeDeathmatch.lastCommentary,
         projectileCount: activeDeathmatch.projectiles.length,
+        fireHazards: (activeDeathmatch.fireHazards || []).map((fh) => ({
+          id: fh.id,
+          x: Number(fh.x.toFixed(2)),
+          y: Number(fh.y.toFixed(2)),
+          z: Number(fh.z.toFixed(2)),
+          radius: Number(fh.radius.toFixed(2)),
+          intensity: Number(fh.intensity.toFixed(2))
+        })),
         weapons: (activeDeathmatch.weapons || []).map((w) => ({
           id: w.id,
           type: w.type,
@@ -6861,6 +6975,9 @@ window.__firesim = {
           y: Number(f.y.toFixed(2)),
           z: Number(f.z.toFixed(2)),
           burning: f.burnTimer > 0,
+          inFire: Boolean(f.inFire),
+          fireDamageTaken: Number((f.fireDamageTaken || 0).toFixed(1)),
+          fistHitsLanded: f.fistHitsLanded || 0,
           wet: f.wetTimer > 0,
           weapon: f.weapon ? { id: f.weapon.id, type: f.weapon.type, ammo: Number(f.weapon.ammo.toFixed(1)) } : null,
           firingWeapon: Boolean(f.firingWeapon),
@@ -7088,6 +7205,14 @@ window.__firesim = {
     const w = dropDeathmatchWeaponOnGround(type, x, z);
     composer.render();
     return w ? { id: w.id, type: w.type, x: w.x, y: w.y, z: w.z, ammo: w.ammo } : null;
+  },
+  spawnDeathmatchFire(x = ARENA_CENTER.x, z = ARENA_CENTER.z, radius = 2.0) {
+    if (!activeDeathmatch) return null;
+    const gy = getSupportingFloorY(x, 1.0, z);
+    const fh = spawnDeathmatchFire(activeDeathmatch, x, gy, z, { radius, intensity: 1.2, ttl: 12.0 });
+    dmVisuals.sync(activeDeathmatch, simTime, 0);
+    composer.render();
+    return fh ? { id: fh.id, x: fh.x, y: fh.y, z: fh.z, radius: fh.radius } : null;
   },
   setDeathmatchFollowCam(enabled = true) {
     setDeathmatchFollowCam(enabled);

@@ -50,13 +50,21 @@ import {
 import {
   GAME_MODES,
   DEATHMATCH_KILL_LIMIT,
+  ARENA_AREA_SCALE,
+  ARENA_BOUNDS,
+  ARENA_CENTER,
+  FISTS_SPEC,
+  FIRE_DAMAGE_CONFIG,
+  WEAPON_SPAWN_POINTS,
   WEAPON_TYPES,
   ALL_WEAPON_TYPES,
   WEAPON_SPECS,
+  isInsideHouseFootprint,
   normalizeGameMode,
   normalizeWeaponType,
   createDeathmatchState,
   spawnDeathmatchWeapon,
+  spawnDeathmatchFire,
   evaluateEnvironmentalThrowTarget,
   chooseBestThrowableProp,
   chooseBestGroundWeapon,
@@ -2186,6 +2194,211 @@ test('Deathmatch weapons cover streams, hitscan bullets (pistol/assault rifle/sn
   burningDm.fighters[0].burnTimer = 4.0;
   const pick = chooseBestGroundWeapon(burningDm.fighters[0], burningDm.fighters[1], burningDm);
   assert.ok(pick && pick.weapon.type === WEAPON_TYPES.WATERGUN, 'Burning fighter should prioritize picking up a ground Watergun');
+});
+
+test('Deathmatch map is enlarged 4x in area so fighters travel significant distance before encountering each other', () => {
+  const width = ARENA_BOUNDS.maxX - ARENA_BOUNDS.minX;
+  const depth = ARENA_BOUNDS.maxZ - ARENA_BOUNDS.minZ;
+  const area = width * depth;
+  const originalArea = 51.0 * 23.0; // 1,173 m^2
+
+  assert.equal(ARENA_AREA_SCALE, 4, 'Arena area scale should be 4x');
+  assert.equal(width, 102, `Expected 2x width (102m), got ${width}`);
+  assert.equal(depth, 46, `Expected 2x depth (46m), got ${depth}`);
+  assert.equal(area, originalArea * 4, `Expected 4x arena area (${originalArea * 4} m^2), got ${area}`);
+
+  const dm = createDeathmatchState();
+  assert.equal(dm.fighters.length, 4);
+
+  // Verify all 4 fighters spawn wide apart across all 4 quadrants
+  let minPairDist = Infinity;
+  let maxPairDist = 0;
+  for (let i = 0; i < dm.fighters.length; i++) {
+    for (let j = i + 1; j < dm.fighters.length; j++) {
+      const d = Math.hypot(dm.fighters[i].x - dm.fighters[j].x, dm.fighters[i].z - dm.fighters[j].z);
+      if (d < minPairDist) minPairDist = d;
+      if (d > maxPairDist) maxPairDist = d;
+    }
+  }
+  assert.ok(minPairDist >= 30.0, `Fighters should spawn far apart (>=30m) so travel is required, got min ${minPairDist.toFixed(1)}m`);
+  assert.ok(maxPairDist >= 80.0, `Opposite corner fighters should span the enlarged map (>=80m), got ${maxPairDist.toFixed(1)}m`);
+
+  // Step 1.5 seconds of travel: fighters should cover real ground before clashing (no instant melee/kill at t=0)
+  const prevPositions = dm.fighters.map((f) => ({ x: f.x, z: f.z }));
+  const travelDistances = dm.fighters.map(() => 0);
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+  for (let i = 0; i < 50; i++) {
+    stepDeathmatch(dm, 0.03, flatEnv);
+    for (let fi = 0; fi < dm.fighters.length; fi++) {
+      const f = dm.fighters[fi];
+      travelDistances[fi] += Math.hypot(f.x - prevPositions[fi].x, f.z - prevPositions[fi].z);
+      prevPositions[fi].x = f.x;
+      prevPositions[fi].z = f.z;
+    }
+  }
+  for (let i = 0; i < travelDistances.length; i++) {
+    assert.ok(travelDistances[i] >= 6.0, `Fighter ${i} should travel meaningful distance across the 4x map, moved ${travelDistances[i].toFixed(2)}m`);
+  }
+  assert.equal(dm.totalKills, 0, 'Fighters should need to travel before eliminating each other on the 4x map');
+});
+
+test('Deathmatch scatters ground weapon spawn points across all quadrants of the 4x map outside house footprints', () => {
+  const dm = createDeathmatchState();
+  assert.ok(WEAPON_SPAWN_POINTS.length >= 18, 'Should define plenty of scattered weapon spawn points');
+  assert.ok(dm.weapons.length >= 14, `Expected broad weapon distribution across 4x map, got ${dm.weapons.length}`);
+
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const quadrants = new Set();
+  for (const w of dm.weapons) {
+    assert.equal(isInsideHouseFootprint(w.x, w.z, 0.2), false, `Weapon ${w.type} at (${w.x}, ${w.z}) should not spawn trapped inside a house footprint`);
+    if (w.x < minX) minX = w.x;
+    if (w.x > maxX) maxX = w.x;
+    if (w.z < minZ) minZ = w.z;
+    if (w.z > maxZ) maxZ = w.z;
+    const qx = w.x < ARENA_CENTER.x ? 'W' : 'E';
+    const qz = w.z < ARENA_CENTER.z ? 'N' : 'S';
+    quadrants.add(`${qz}${qx}`);
+  }
+
+  assert.equal(quadrants.size, 4, `Weapons must be scattered across all 4 quadrants (NW/NE/SW/SE), got ${[...quadrants].join(',')}`);
+  assert.ok(maxX - minX >= 70.0, `Weapons X spread should cover the enlarged map (>=70m), got ${(maxX - minX).toFixed(1)}m`);
+  assert.ok(maxZ - minZ >= 30.0, `Weapons Z spread should cover the enlarged map (>=30m), got ${(maxZ - minZ).toFixed(1)}m`);
+
+  // Every weapon type must still be guaranteed to spawn
+  for (const wt of ALL_WEAPON_TYPES) {
+    assert.ok(dm.weapons.some((w) => w.type === wt), `Expected scattered weapon type ${wt} on the map`);
+  }
+
+  // Subsequent match scatters weapons to rotated positions
+  const dm2 = restartDeathmatch(dm);
+  const movedCount = dm2.weapons.filter((w, idx) => {
+    const prev = dm.weapons[idx];
+    return prev && Math.hypot(w.x - prev.x, w.z - prev.z) > 2.0;
+  }).length;
+  assert.ok(movedCount >= dm.weapons.length * 0.5, 'Rematch should reshuffle scattered weapon spawn assignments');
+});
+
+test('Deathmatch fighters can actively fight and deal damage using their fists (multi-hit combos and close-quarters brawling)', () => {
+  assert.equal(FISTS_SPEC.type, 'fists');
+  assert.ok(FISTS_SPEC.moves.length >= 4, 'Fists should support a multi-hit combo moveset');
+
+  const dm = createDeathmatchState({ anchorX: 16.0, anchorZ: 16.0, separation: 2.2, fighterCount: 2, weapons: [], fireHazards: false });
+  const [f0, f1] = dm.fighters;
+  // Disable grappling momentarily via stamina/throwCooldown so we specifically verify fist combo chaining
+  f0.throwCooldown = 10.0;
+  f1.throwCooldown = 10.0;
+
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  const fistEvents = [];
+  for (let i = 0; i < 200; i++) {
+    const evs = stepDeathmatch(dm, 0.03, flatEnv);
+    for (const ev of evs) {
+      if (ev.type === 'strike_hit' && ev.weaponType === 'fists') {
+        fistEvents.push(ev);
+      }
+    }
+    if (dm.stats.totalKills > 0) break;
+  }
+
+  assert.ok(fistEvents.length >= 4, `Expected fighters to land multiple fist strikes, got ${fistEvents.length}`);
+  assert.ok(dm.stats.totalFistHits >= 4, `Expected totalFistHits >= 4, got ${dm.stats.totalFistHits}`);
+  const uniqueMoves = new Set(fistEvents.map((e) => e.moveName));
+  assert.ok(uniqueMoves.size >= 2, `Expected multi-hit fist combo variety, got ${[...uniqueMoves].join(', ')}`);
+  assert.ok(f0.hp < 100 || f1.hp < 100 || dm.stats.totalKills > 0, 'Fist attacks must reduce opponent health');
+
+  // Verify a fighter holding a long-range weapon (RPG) can still punch with fists at point-blank range
+  const closeDm = createDeathmatchState({ anchorX: 16.0, anchorZ: 16.0, separation: 1.5, fighterCount: 2, weapons: [], fireHazards: false });
+  const rpg = spawnDeathmatchWeapon(closeDm, WEAPON_TYPES.RPG, 15.0, -0.18, 16.0);
+  rpg.heldBy = 0;
+  closeDm.fighters[0].weapon = rpg;
+  closeDm.fighters[0].throwCooldown = 10.0;
+  closeDm.fighters[1].throwCooldown = 10.0;
+  let armedFistHit = false;
+  for (let i = 0; i < 50; i++) {
+    const evs = stepDeathmatch(closeDm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'strike_hit' && e.weaponType === 'fists' && e.attackerId === 0)) {
+      armedFistHit = true;
+      break;
+    }
+  }
+  assert.equal(armedFistHit, true, 'Fighter holding an RPG should use fists when an enemy closes to point-blank range');
+});
+
+test('Deathmatch fire hazards and ambient inferno heat deal fire damage that reduces player health and can eliminate players', () => {
+  assert.ok(FIRE_DAMAGE_CONFIG.directFireDps >= 10, 'Direct fire contact should deal substantial DPS');
+  assert.ok(FIRE_DAMAGE_CONFIG.burnDotDps >= 6, 'Afterburn should deal noticeable DPS');
+
+  const dm = createDeathmatchState({ anchorX: 16.0, anchorZ: 16.0, separation: 55.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const f0 = dm.fighters[0];
+  const f1 = dm.fighters[1];
+  const startHp = f0.hp;
+
+  // Spawn a burning ground fire pool directly under f0
+  const fh = spawnDeathmatchFire(dm, f0.x, f0.y, f0.z, { radius: 2.2, intensity: 1.1, permanent: true });
+  assert.ok(fh && dm.fireHazards.length === 1, 'spawnDeathmatchFire should register active ground fire hazard');
+
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  let sawFireIgnite = false;
+  let sawFireDamage = false;
+  let sawFireKill = false;
+
+  // Keep f0 anchored inside the fire hazard until fire reduces health from 100 to 0
+  for (let i = 0; i < 240; i++) {
+    f0.x = fh.x;
+    f0.z = fh.z;
+    const evs = stepDeathmatch(dm, 0.03, flatEnv);
+    for (const ev of evs) {
+      if (ev.type === 'fire_ignite' && ev.fighterId === f0.id) sawFireIgnite = true;
+      if (ev.type === 'fire_damage' && ev.fighterId === f0.id) sawFireDamage = true;
+      if (ev.type === 'kill' && ev.victimId === f0.id && ev.weaponType === 'fire') sawFireKill = true;
+    }
+    if (f0.state === 'ko') break;
+  }
+
+  assert.equal(sawFireIgnite, true, 'Ground fire hazard should ignite fighter');
+  assert.equal(sawFireDamage, true, 'Ground fire hazard should emit fire_damage events');
+  assert.ok(f0.fireDamageTaken >= startHp - 1, `Fire damage should drain full health (${f0.fireDamageTaken.toFixed(1)} dmg)`);
+  assert.equal(f0.hp, 0, 'Sustained fire exposure should reduce player HP to 0');
+  assert.equal(sawFireKill, true, 'Fire should be able to eliminate a fighter');
+  assert.ok(dm.stats.totalFireDamage >= 95, `Expected totalFireDamage >= 95, got ${dm.stats.totalFireDamage}`);
+  assert.ok(dm.stats.totalFireKills >= 1, 'Should track fire eliminations in stats');
+
+  // Verify high ambient compartment temperature (>150C) also reduces fighter health even without stepping on a fire center
+  const f1StartHp = f1.hp;
+  for (let i = 0; i < 40; i++) {
+    stepDeathmatch(dm, 0.03, { ...flatEnv, getTempAt: () => 420 });
+  }
+  assert.ok(f1.hp < f1StartHp - 15, `Superheated compartment (420C) should significantly reduce player HP (${f1StartHp} -> ${f1.hp.toFixed(1)})`);
+
+  // Verify default Deathmatch spawns live environmental fire hazards across the 4x map
+  const defaultDm = createDeathmatchState();
+  assert.ok(defaultDm.fireHazards.length >= 4, `Default 4x Deathmatch should include scattered fire hazards, got ${defaultDm.fireHazards.length}`);
 });
 
 

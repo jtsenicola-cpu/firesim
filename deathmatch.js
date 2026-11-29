@@ -7,6 +7,7 @@
 
 import { computeTornadoBodyForce } from './tornado.js';
 import { computeFloodBodyForce } from './disasters.js';
+import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 
 export const GAME_MODES = Object.freeze({
   SANDBOX: 'sandbox',
@@ -26,12 +27,101 @@ export const FIGHTER_HEIGHT = 1.82;
 export const FIGHTER_RADIUS = 0.42;
 export const FIGHTER_MASS = 82.0;
 export const GRAVITY = 19.5;
+export const ARENA_AREA_SCALE = 4;
+// 4x enlarged map area (2x width: 102m, 2x depth: 46m -> 4,692 m^2 vs original 1,173 m^2)
 export const ARENA_BOUNDS = Object.freeze({
-  minX: -9.5,
-  maxX: 41.5,
-  minZ: -9.5,
-  maxZ: 13.5
+  minX: -35.0,
+  maxX: 67.0,
+  minZ: -21.0,
+  maxZ: 25.0
 });
+export const ARENA_CENTER = Object.freeze({
+  x: (ARENA_BOUNDS.minX + ARENA_BOUNDS.maxX) * 0.5,
+  z: (ARENA_BOUNDS.minZ + ARENA_BOUNDS.maxZ) * 0.5
+});
+
+export const FISTS_SPEC = Object.freeze({
+  type: 'fists',
+  kind: 'melee',
+  name: 'Fists',
+  shortName: 'FISTS',
+  icon: '🥊',
+  range: 1.85,
+  moves: Object.freeze([
+    Object.freeze({ name: 'Left Jab', label: '🥊 LEFT JAB', hand: 'left', windup: 0.10, cooldown: 0.28, damage: 9.0, knockback: 4.8, loft: 1.8, heavy: false, launch: false }),
+    Object.freeze({ name: 'Right Cross', label: '🥊 RIGHT CROSS', hand: 'right', windup: 0.12, cooldown: 0.30, damage: 11.5, knockback: 6.2, loft: 2.2, heavy: false, launch: false }),
+    Object.freeze({ name: 'Left Hook', label: '🥊 POWER HOOK', hand: 'left', windup: 0.14, cooldown: 0.36, damage: 14.5, knockback: 8.4, loft: 2.8, heavy: true, launch: false }),
+    Object.freeze({ name: 'Uppercut', label: '🥊 UPPERCUT!', hand: 'right', windup: 0.16, cooldown: 0.50, damage: 18.0, knockback: 11.5, loft: 6.5, heavy: true, launch: true })
+  ])
+});
+
+export const FIRE_DAMAGE_CONFIG = Object.freeze({
+  directFireDps: 15.0,
+  wetScaldDps: 4.5,
+  burnDotDps: 8.5,
+  ambientHeatStartC: 150,
+  ambientHeatDpsPer100C: 6.0,
+  ignitionTempC: 210,
+  defaultBurnDuration: 4.6,
+  defaultFireRadius: 1.75
+});
+
+const HOUSE_FOOTPRINTS = HOUSE_CONFIGS.map((cfg) => computeHouseBounds(cfg.offsetX, cfg.offsetZ));
+
+export function isInsideHouseFootprint(x, z, pad = 0.75) {
+  for (let i = 0; i < HOUSE_FOOTPRINTS.length; i++) {
+    const b = HOUSE_FOOTPRINTS[i];
+    if (x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Scattered open-ground weapon spawn locations across all quadrants of the 4x enlarged map
+export const WEAPON_SPAWN_POINTS = Object.freeze([
+  // Northwest sector & West boulevard
+  Object.freeze({ x: -29.0, z: -15.0 }),
+  Object.freeze({ x: -22.0, z: -6.0 }),
+  Object.freeze({ x: -30.5, z: 3.5 }),
+  Object.freeze({ x: -16.0, z: -14.5 }),
+  // Southwest park & West street
+  Object.freeze({ x: -28.0, z: 16.5 }),
+  Object.freeze({ x: -17.5, z: 9.5 }),
+  Object.freeze({ x: -11.0, z: 20.5 }),
+  // North backyards behind the houses
+  Object.freeze({ x: -4.0, z: -15.5 }),
+  Object.freeze({ x: 8.5, z: -11.5 }),
+  Object.freeze({ x: 21.5, z: -16.5 }),
+  Object.freeze({ x: 35.0, z: -12.0 }),
+  // Central street, alleys & front plaza
+  Object.freeze({ x: 5.3, z: 6.2 }),
+  Object.freeze({ x: 15.9, z: 10.4 }),
+  Object.freeze({ x: 26.5, z: 6.2 }),
+  // South park & boulevard
+  Object.freeze({ x: 2.5, z: 19.5 }),
+  Object.freeze({ x: 16.5, z: 21.0 }),
+  Object.freeze({ x: 31.5, z: 18.5 }),
+  // Northeast sector & East boulevard
+  Object.freeze({ x: 46.5, z: -15.0 }),
+  Object.freeze({ x: 59.5, z: -13.5 }),
+  Object.freeze({ x: 51.0, z: -3.5 }),
+  Object.freeze({ x: 61.5, z: 5.5 }),
+  // Southeast park & East street
+  Object.freeze({ x: 45.0, z: 10.0 }),
+  Object.freeze({ x: 59.0, z: 17.5 }),
+  Object.freeze({ x: 47.5, z: 20.5 })
+]);
+
+// Scattered tactical burning fire hazards across the 4x arena (well away from spawn corners and house walls)
+export const DEFAULT_FIRE_HAZARD_POINTS = Object.freeze([
+  Object.freeze({ x: -14.5, z: 4.5, radius: 1.85, intensity: 1.0 }),
+  Object.freeze({ x: 46.5, z: 4.5, radius: 1.85, intensity: 1.0 }),
+  Object.freeze({ x: 15.9, z: 15.5, radius: 1.95, intensity: 1.05 }),
+  Object.freeze({ x: 15.9, z: -12.5, radius: 1.85, intensity: 1.0 }),
+  Object.freeze({ x: -13.5, z: 15.5, radius: 1.75, intensity: 0.95 }),
+  Object.freeze({ x: 45.5, z: -11.0, radius: 1.75, intensity: 0.95 })
+]);
 
 export const WEAPON_TYPES = Object.freeze({
   FLAMETHROWER: 'flamethrower',
@@ -343,29 +433,112 @@ export function spawnDeathmatchWeapon(match, type, x, y = -0.18, z = 5.6) {
   return w;
 }
 
-function createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextIdRef) {
-  const zFront = clamp(Math.max(3.6, anchorZ - 1.45), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
-  const zMid = clamp(Math.max(4.1, anchorZ + 0.35), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
-  const zStreet = clamp(anchorZ + 2.1, ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
-  const zFarStreet = clamp(anchorZ + 3.6, ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+export function createFireHazard(id, x, y, z, options = {}) {
+  const radius = clamp(options.radius ?? FIRE_DAMAGE_CONFIG.defaultFireRadius, 0.75, 4.5);
+  const intensity = clamp(options.intensity ?? 1.0, 0.25, 2.0);
+  const permanent = Boolean(options.permanent);
+  const maxTtl = permanent ? Infinity : Math.max(1.5, options.ttl ?? 8.5);
+  return {
+    id,
+    x: clamp(x, ARENA_BOUNDS.minX + 1.0, ARENA_BOUNDS.maxX - 1.0),
+    y: Number.isFinite(y) ? y : -0.18,
+    z: clamp(z, ARENA_BOUNDS.minZ + 1.0, ARENA_BOUNDS.maxZ - 1.0),
+    radius,
+    intensity,
+    ttl: maxTtl,
+    maxTtl,
+    permanent,
+    ownerId: options.ownerId ?? null
+  };
+}
 
-  // Guaranteed spawn of all 7 weapons right on the ground across the battle zone + extra tactical pickups
-  const specs = [
-    [WEAPON_TYPES.FLAMETHROWER, anchorX - 2.6, groundY, zStreet],
-    [WEAPON_TYPES.WATERGUN, anchorX + 2.6, groundY, zFront],
-    [WEAPON_TYPES.RPG, anchorX, groundY, zFarStreet],
-    [WEAPON_TYPES.PISTOL, anchorX - 5.4, groundY, zFront],
-    [WEAPON_TYPES.ASSAULT_RIFLE, anchorX + 5.4, groundY, zStreet],
-    [WEAPON_TYPES.GRENADE, anchorX - 1.2, groundY, zMid],
-    [WEAPON_TYPES.SNIPER_RIFLE, anchorX + 8.6, groundY, zMid],
-    // Extra flanking pickups so all 4 fighters stay heavily armed across the neighborhood
-    [WEAPON_TYPES.ASSAULT_RIFLE, anchorX - 8.6, groundY, zMid],
-    [WEAPON_TYPES.GRENADE, anchorX + 1.6, groundY, zFarStreet],
-    [WEAPON_TYPES.PISTOL, anchorX + 6.4, groundY, zFront],
-    [WEAPON_TYPES.FLAMETHROWER, anchorX + 11.2, groundY, zStreet],
-    [WEAPON_TYPES.WATERGUN, anchorX - 11.2, groundY, zStreet]
+export function spawnDeathmatchFire(match, x, y = -0.18, z = 5.6, options = {}) {
+  if (!match || !Array.isArray(match.fireHazards)) return null;
+  const cx = clamp(x, ARENA_BOUNDS.minX + 1.0, ARENA_BOUNDS.maxX - 1.0);
+  const cz = clamp(z, ARENA_BOUNDS.minZ + 1.0, ARENA_BOUNDS.maxZ - 1.0);
+  const cy = Number.isFinite(y) ? y : -0.18;
+
+  // Merge into an overlapping existing fire hazard so ground fires intensify smoothly instead of stacking infinitely
+  for (let i = 0; i < match.fireHazards.length; i++) {
+    const existing = match.fireHazards[i];
+    if (dist2D(existing.x, existing.z, cx, cz) < Math.max(1.15, existing.radius * 0.65) && Math.abs(existing.y - cy) < 1.5) {
+      existing.intensity = Math.min(1.8, Math.max(existing.intensity, options.intensity ?? 1.0) + 0.12);
+      if (!existing.permanent) {
+        const nextTtl = Math.max(existing.ttl, options.ttl ?? 7.5);
+        existing.ttl = nextTtl;
+        existing.maxTtl = Math.max(existing.maxTtl, nextTtl);
+      }
+      if (options.ownerId != null) existing.ownerId = options.ownerId;
+      return existing;
+    }
+  }
+
+  // Cap active transient fire pools for consistent performance
+  if (match.fireHazards.length >= 26) {
+    const evictIdx = match.fireHazards.findIndex((fh) => !fh.permanent);
+    if (evictIdx >= 0) match.fireHazards.splice(evictIdx, 1);
+  }
+
+  const fire = createFireHazard(match.nextFireId++, cx, cy, cz, options);
+  match.fireHazards.push(fire);
+  return fire;
+}
+
+function createDefaultGroundWeapons(groundY, nextIdRef, matchNumber = 1) {
+  // Guaranteed spawn of all 7 weapon types (18 total pickups) scattered widely across all sectors of the 4x map
+  const weaponTypes = [
+    WEAPON_TYPES.FLAMETHROWER,
+    WEAPON_TYPES.RPG,
+    WEAPON_TYPES.WATERGUN,
+    WEAPON_TYPES.PISTOL,
+    WEAPON_TYPES.ASSAULT_RIFLE,
+    WEAPON_TYPES.GRENADE,
+    WEAPON_TYPES.SNIPER_RIFLE,
+    // Second full cycle across distant flanks & backyards
+    WEAPON_TYPES.ASSAULT_RIFLE,
+    WEAPON_TYPES.PISTOL,
+    WEAPON_TYPES.GRENADE,
+    WEAPON_TYPES.FLAMETHROWER,
+    WEAPON_TYPES.WATERGUN,
+    WEAPON_TYPES.SNIPER_RIFLE,
+    WEAPON_TYPES.RPG,
+    // Extra tactical pickups across outer corners & park
+    WEAPON_TYPES.PISTOL,
+    WEAPON_TYPES.ASSAULT_RIFLE,
+    WEAPON_TYPES.GRENADE,
+    WEAPON_TYPES.FLAMETHROWER
   ];
-  return specs.map(([type, wx, wy, wz]) => createGroundWeapon(nextIdRef.id++, type, wx, wy, wz));
+
+  // Deterministic per-match scatter permutation across all WEAPON_SPAWN_POINTS
+  const totalPts = WEAPON_SPAWN_POINTS.length;
+  const stride = 7; // coprime to 24 so we walk all quadrants evenly
+  const offset = ((Math.max(1, matchNumber) - 1) * 5) % totalPts;
+
+  const weapons = [];
+  for (let i = 0; i < weaponTypes.length; i++) {
+    const pt = WEAPON_SPAWN_POINTS[(offset + i * stride) % totalPts];
+    // Deterministic slight jitter (kept outside house walls) so spawns look organic
+    const jx = pseudoSigned((matchNumber * 19 + i * 7.3)) * 1.4;
+    const jz = pseudoSigned((matchNumber * 31 + i * 11.7)) * 1.2;
+    let wx = clamp(pt.x + jx, ARENA_BOUNDS.minX + 2.0, ARENA_BOUNDS.maxX - 2.0);
+    let wz = clamp(pt.z + jz, ARENA_BOUNDS.minZ + 2.0, ARENA_BOUNDS.maxZ - 2.0);
+    if (isInsideHouseFootprint(wx, wz, 1.0)) {
+      wx = pt.x;
+      wz = pt.z;
+    }
+    weapons.push(createGroundWeapon(nextIdRef.id++, weaponTypes[i], wx, groundY, wz));
+  }
+  return weapons;
+}
+
+function createDefaultFireHazards(groundY, nextFireIdRef) {
+  return DEFAULT_FIRE_HAZARD_POINTS.map((pt) =>
+    createFireHazard(nextFireIdRef.id++, pt.x, groundY, pt.z, {
+      radius: pt.radius,
+      intensity: pt.intensity,
+      permanent: true
+    })
+  );
 }
 
 export function createFighter(config, spawn = {}) {
@@ -418,12 +591,22 @@ export function createFighter(config, spawn = {}) {
     hitFlash: 0,
     burnTimer: 0,
     wetTimer: 0,
+    inFire: false,
+    _fireDmgEventCooldown: 0,
+    _fireBurnSourceId: null,
     respawnTimer: 0,
     spawnProtection: 0,
     grounded: true,
     animPhase: config.id * 1.7,
     strafeSign: config.id % 2 === 0 ? 1 : -1,
     strafeTimer: 1.1 + config.id * 0.2,
+
+    fistComboStep: 0,
+    fistComboTimer: 0,
+    fistHand: 'right',
+    fistMoveName: 'Right Cross',
+    fistHitsLanded: 0,
+    fireDamageTaken: 0,
 
     targetFighterId: null,
     grabbedBy: null,
@@ -446,6 +629,7 @@ export function createFighter(config, spawn = {}) {
     weaponAimZ: z,
     hydroPressureTime: 0,
     _burstHitCounted: false,
+    _flamerFirePoolCooldown: 0,
     lastAttackerId: null,
     lastDamageAge: 99,
     launchedById: null,
@@ -458,47 +642,100 @@ export function createFighter(config, spawn = {}) {
     propsThrown: 0,
     wallsSmashed: 0,
     weaponHitsLanded: 0,
-    actionLabel: 'ENGAGING'
+    actionLabel: '🥊 FISTS READY'
   };
 }
 
 export function createDeathmatchState(options = {}) {
-  const anchorX = Number.isFinite(options.anchorX) ? options.anchorX : 15.9;
-  const anchorZ = Number.isFinite(options.anchorZ) ? options.anchorZ : 5.6;
+  const anchorX = Number.isFinite(options.anchorX) ? options.anchorX : ARENA_CENTER.x;
+  const anchorZ = Number.isFinite(options.anchorZ) ? options.anchorZ : ARENA_CENTER.z;
   const groundY = Number.isFinite(options.groundY) ? options.groundY : -0.18;
-  const separation = Number.isFinite(options.separation) ? options.separation : 6.4;
+  const hasExplicitSeparation = Number.isFinite(options.separation);
   const fighterCount = clamp(Math.floor(options.fighterCount ?? 4), 2, DEFAULT_FIGHTER_CONFIGS.length);
   const killLimit = Math.max(1, Math.floor(options.killLimit ?? DEATHMATCH_KILL_LIMIT));
+  const matchNumber = options.matchNumber ?? 1;
 
-  const spawnOffsets = fighterCount === 2
-    ? [
-        [-separation * 0.5, 0, Math.PI * 0.5],
-        [separation * 0.5, 0, -Math.PI * 0.5]
-      ]
-    : [
-        [-separation * 0.72, -1.0, Math.PI * 0.42],
-        [separation * 0.72, -1.0, -Math.PI * 0.42],
-        [-separation * 0.52, 2.6, Math.PI * 0.62],
-        [separation * 0.52, 2.6, -Math.PI * 0.62]
-      ];
-
+  // Spread fighters far apart across the 4x enlarged map so there is real distance travelled before encountering each other
   const fighters = [];
-  for (let i = 0; i < fighterCount; i++) {
-    const [ox, oz, yaw] = spawnOffsets[i];
-    fighters.push(
-      createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
-        x: clamp(anchorX + ox, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2),
-        y: groundY,
-        z: clamp(anchorZ + oz, ARENA_BOUNDS.minZ + 2, ARENA_BOUNDS.maxZ - 2),
-        yaw
-      })
-    );
+  if (hasExplicitSeparation) {
+    const separation = options.separation;
+    const spawnOffsets = fighterCount === 2
+      ? [
+          [-separation * 0.5, 0, Math.PI * 0.5],
+          [separation * 0.5, 0, -Math.PI * 0.5]
+        ]
+      : [
+          [-separation * 0.72, -separation * 0.45, Math.PI * 0.35],
+          [separation * 0.72, -separation * 0.45, -Math.PI * 0.35],
+          [-separation * 0.72, separation * 0.45, Math.PI * 0.65],
+          [separation * 0.72, separation * 0.45, -Math.PI * 0.65]
+        ];
+    for (let i = 0; i < fighterCount; i++) {
+      const [ox, oz, yaw] = spawnOffsets[i];
+      fighters.push(
+        createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
+          x: clamp(anchorX + ox, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2),
+          y: groundY,
+          z: clamp(anchorZ + oz, ARENA_BOUNDS.minZ + 2, ARENA_BOUNDS.maxZ - 2),
+          yaw
+        })
+      );
+    }
+  } else if (fighterCount === 2) {
+    const separation = 16.0;
+    const twoSpawns = [
+      [anchorX - separation * 0.5, anchorZ, Math.PI * 0.5],
+      [anchorX + separation * 0.5, anchorZ, -Math.PI * 0.5]
+    ];
+    for (let i = 0; i < 2; i++) {
+      const [sx, sz, yaw] = twoSpawns[i];
+      fighters.push(
+        createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
+          x: clamp(sx, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2),
+          y: groundY,
+          z: clamp(sz, ARENA_BOUNDS.minZ + 2, ARENA_BOUNDS.maxZ - 2),
+          yaw
+        })
+      );
+    }
+  } else {
+    // 4-quadrant wide perimeter spawns across the 102m x 46m arena (~34m to 90m separation!)
+    const wideSpawns = [
+      { x: ARENA_BOUNDS.minX + 8.5, z: ARENA_BOUNDS.minZ + 6.5 }, // NW corner (-26.5, -14.5)
+      { x: ARENA_BOUNDS.maxX - 8.5, z: ARENA_BOUNDS.minZ + 6.5 }, // NE corner (58.5, -14.5)
+      { x: ARENA_BOUNDS.minX + 8.5, z: ARENA_BOUNDS.maxZ - 6.0 }, // SW corner (-26.5, 19.0)
+      { x: ARENA_BOUNDS.maxX - 8.5, z: ARENA_BOUNDS.maxZ - 6.0 }  // SE corner (58.5, 19.0)
+    ];
+    for (let i = 0; i < fighterCount; i++) {
+      const sp = wideSpawns[i];
+      const yaw = Math.atan2(ARENA_CENTER.x - sp.x, ARENA_CENTER.z - sp.z);
+      fighters.push(
+        createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
+          x: sp.x,
+          y: groundY,
+          z: sp.z,
+          yaw
+        })
+      );
+    }
   }
 
   const nextWeaponRef = { id: 1 };
   const weapons = Array.isArray(options.weapons)
     ? options.weapons.map((w) => createGroundWeapon(nextWeaponRef.id++, w.type, w.x ?? anchorX, w.y ?? groundY, w.z ?? anchorZ))
-    : createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextWeaponRef);
+    : createDefaultGroundWeapons(groundY, nextWeaponRef, matchNumber);
+
+  const nextFireIdRef = { id: 1 };
+  let fireHazards;
+  if (Array.isArray(options.fireHazards)) {
+    fireHazards = options.fireHazards.map((fh) =>
+      createFireHazard(nextFireIdRef.id++, fh.x ?? anchorX, fh.y ?? groundY, fh.z ?? anchorZ, fh)
+    );
+  } else if (options.fireHazards === false || (Array.isArray(options.weapons) && options.weapons.length === 0)) {
+    fireHazards = [];
+  } else {
+    fireHazards = createDefaultFireHazards(groundY, nextFireIdRef);
+  }
 
   const weaponHits = {};
   for (const wt of ALL_WEAPON_TYPES) weaponHits[wt] = 0;
@@ -506,7 +743,7 @@ export function createDeathmatchState(options = {}) {
   return {
     active: true,
     mode: GAME_MODES.DEATHMATCH,
-    matchNumber: options.matchNumber ?? 1,
+    matchNumber,
     killLimit,
     kills: fighters.map(() => 0),
     totalKills: 0,
@@ -519,14 +756,19 @@ export function createDeathmatchState(options = {}) {
     weapons,
     nextWeaponId: nextWeaponRef.id,
     weaponRespawns: [],
+    fireHazards,
+    nextFireId: nextFireIdRef.id,
     projectiles: [],
     nextProjectileId: 1,
-    lastCommentary: `☠️ DEATHMATCH — First to ${killLimit} kills! Grab ground weapons & unleash mayhem!`,
+    lastCommentary: `☠️ DEATHMATCH — 4× Arena · First to ${killLimit} kills! Hunt scattered weapons, brawl with fists, watch out for fire!`,
     commentaryAge: 0,
     stats: {
       totalKills: 0,
       totalRespawns: 0,
       totalThrows: 0,
+      totalFistHits: 0,
+      totalFireDamage: 0,
+      totalFireKills: 0,
       totalWallSmashes: 0,
       totalWindowSmashes: 0,
       totalPropThrows: 0,
@@ -849,34 +1091,34 @@ export function chooseBestThrowableProp(fighter, opponent, env = {}) {
 export function chooseBestGroundWeapon(fighter, opponent, match, env = {}) {
   if (!match || !Array.isArray(match.weapons) || fighter.weapon) return null;
   let best = null;
-  const activeFires = env.hazards?.fires?.length || 0;
-  const oppDist = opponent ? dist2D(fighter.x, fighter.z, opponent.x, opponent.z) : 8.0;
+  const activeFires = (env.hazards?.fires?.length || 0) + (match.fireHazards?.length || 0);
+  const oppDist = opponent ? dist2D(fighter.x, fighter.z, opponent.x, opponent.z) : 12.0;
 
   for (let i = 0; i < match.weapons.length; i++) {
     const w = match.weapons[i];
     if (!w || w.heldBy != null || w.ammo <= 0 || w.pickupCooldown > 0) continue;
     const d = dist2D(fighter.x, fighter.z, w.x, w.z);
     const dy = Math.abs((w.y ?? 0) - fighter.y);
-    if (d > 14.5 || dy > 2.4) continue;
+    if (d > 48.0 || dy > 2.4) continue;
 
     const spec = WEAPON_SPECS[w.type];
-    let score = 74 + (spec?.priorityBonus ?? 15) - d * 4.8 + (w.ammo / (w.maxAmmo || 1)) * 10;
+    let score = 80 + (spec?.priorityBonus ?? 15) - d * 1.45 + (w.ammo / (w.maxAmmo || 1)) * 10;
 
     if (fighter.weaponBias === w.type) score += 9;
 
     if (w.type === WEAPON_TYPES.WATERGUN) {
-      if (fighter.burnTimer > 0.5) score += 54;
+      if (fighter.burnTimer > 0.5) score += 58;
       if (opponent?.weapon?.type === WEAPON_TYPES.FLAMETHROWER) score += 18;
       if (activeFires > 0) score += 10;
     } else if (w.type === WEAPON_TYPES.FLAMETHROWER) {
       if (opponent && opponent.wetTimer <= 0.2 && opponent.burnTimer <= 0.5) score += 14;
       if (opponent && opponent.wetTimer > 2.0) score -= 10;
     } else if (w.type === WEAPON_TYPES.SNIPER_RIFLE) {
-      if (oppDist > 10.0) score += 14;
+      if (oppDist > 12.0) score += 16;
     } else if (w.type === WEAPON_TYPES.RPG) {
-      if (oppDist > 6.0) score += 12;
+      if (oppDist > 8.0) score += 12;
     } else if (w.type === WEAPON_TYPES.GRENADE) {
-      if (oppDist > 4.5 && oppDist < 14.0) score += 8;
+      if (oppDist > 4.5 && oppDist < 16.0) score += 8;
     }
 
     if (!best || score > best.score) {
@@ -1033,12 +1275,20 @@ function stepGroundWeapons(match, dt, env, events) {
     for (let ti = 0; ti < tornadoes.length; ti++) {
       const t = tornadoes[ti];
       if (!t || !t.active) continue;
-      const res = computeTornadoBodyForce(t, { x: w.x, y: w.y + 0.35, z: w.z }, { x: w.vx, y: w.vy, z: w.vz }, 8.0, 0.35);
-      if (res && res.inVortex) {
-        w.vx += (res.fx / 8.0) * dt * 0.6;
-        w.vy += (res.fy / 8.0) * dt * 0.5;
-        w.vz += (res.fz / 8.0) * dt * 0.6;
-        w.grounded = false;
+      const res = computeTornadoBodyForce({
+        tornado: t,
+        pos: { x: w.x, y: w.y + 0.35, z: w.z },
+        vel: { x: w.vx, y: w.vy, z: w.vz },
+        mass: 8.0,
+        density: 1.4,
+        halfExtents: { x: 0.35, y: 0.25, z: 0.35 },
+        dt
+      });
+      if (res && res.dv) {
+        w.vx += res.dv.x * 0.65;
+        w.vy += res.dv.y * 0.55;
+        w.vz += res.dv.z * 0.65;
+        if (res.dv.y > 0.05) w.grounded = false;
       }
     }
 
@@ -1087,30 +1337,36 @@ function stepGroundWeapons(match, dt, env, events) {
     }
   }
 
-  // Respawn depleted weapons onto open ground across the arena
+  // Respawn depleted weapons at scattered open spawn points around the 4x map
   if (Array.isArray(match.weaponRespawns) && match.weaponRespawns.length > 0 && !match.matchOver) {
-    let sumX = 0;
-    let sumZ = 0;
-    let alive = 0;
-    for (let fi = 0; fi < match.fighters.length; fi++) {
-      if (match.fighters[fi].state !== 'ko') {
-        sumX += match.fighters[fi].x;
-        sumZ += match.fighters[fi].z;
-        alive++;
-      }
-    }
-    const midX = alive > 0 ? sumX / alive : match.anchorX;
-    const midZ = Math.max(4.0, alive > 0 ? sumZ / alive : match.anchorZ);
-
     for (let i = match.weaponRespawns.length - 1; i >= 0; i--) {
       const r = match.weaponRespawns[i];
       r.timer -= dt;
       if (r.timer <= 0) {
         const typeIdx = ALL_WEAPON_TYPES.indexOf(r.type);
-        const angle = (typeIdx * 1.15 + match.nextWeaponId * 0.77) % (Math.PI * 2);
-        const rad = 2.6 + (typeIdx % 3) * 1.7;
-        const sx = clamp(midX + Math.cos(angle) * rad, ARENA_BOUNDS.minX + 1.8, ARENA_BOUNDS.maxX - 1.8);
-        const sz = clamp(Math.max(3.6, midZ + Math.sin(angle) * 2.6), ARENA_BOUNDS.minZ + 1.8, ARENA_BOUNDS.maxZ - 1.8);
+        const startIdx = (typeIdx * 5 + match.nextWeaponId * 7 + match.matchNumber * 3) % WEAPON_SPAWN_POINTS.length;
+        let chosenPt = WEAPON_SPAWN_POINTS[startIdx];
+        let bestSpreadScore = -Infinity;
+
+        for (let k = 0; k < WEAPON_SPAWN_POINTS.length; k++) {
+          const pt = WEAPON_SPAWN_POINTS[(startIdx + k) % WEAPON_SPAWN_POINTS.length];
+          let minWeaponDist = 999;
+          for (let wi = 0; wi < match.weapons.length; wi++) {
+            const existing = match.weapons[wi];
+            if (!existing || existing.heldBy != null) continue;
+            const d = dist2D(pt.x, pt.z, existing.x, existing.z);
+            if (d < minWeaponDist) minWeaponDist = d;
+          }
+          // Prefer unoccupied spawn points scattered far from existing pickups
+          const score = Math.min(minWeaponDist, 24.0) + ((k + match.nextWeaponId) % 5) * 0.25;
+          if (score > bestSpreadScore) {
+            bestSpreadScore = score;
+            chosenPt = pt;
+          }
+        }
+
+        const sx = clamp(chosenPt.x, ARENA_BOUNDS.minX + 1.8, ARENA_BOUNDS.maxX - 1.8);
+        const sz = clamp(chosenPt.z, ARENA_BOUNDS.minZ + 1.8, ARENA_BOUNDS.maxZ - 1.8);
         const sy = typeof env.getGroundY === 'function' ? env.getGroundY(sx, 1.0, sz) : -0.18;
         const spawned = spawnDeathmatchWeapon(match, r.type, sx, sy + 0.9, sz);
         if (spawned) {
@@ -1127,6 +1383,56 @@ function stepGroundWeapons(match, dt, env, events) {
         }
         match.weaponRespawns.splice(i, 1);
       }
+    }
+  }
+}
+
+function stepFireHazards(match, dt, env, events) {
+  if (!Array.isArray(match.fireHazards) || match.fireHazards.length === 0) return;
+  const flood = env.hazards?.flashFlood;
+  for (let i = match.fireHazards.length - 1; i >= 0; i--) {
+    const fh = match.fireHazards[i];
+    if (!fh.permanent) {
+      fh.ttl -= dt;
+      if (fh.ttl <= 0) {
+        match.fireHazards.splice(i, 1);
+        continue;
+      }
+      if (fh.ttl < 1.5) {
+        fh.intensity = Math.max(0.2, (fh.ttl / 1.5) * 0.9);
+      }
+    }
+
+    // Water puddles or flash flood extinguish active ground fire pools
+    let extinguished = false;
+    if (typeof env.getWaterAt === 'function') {
+      const w = env.getWaterAt(fh.x, fh.y, fh.z);
+      if (w && w.depth > 0.04) {
+        if (fh.permanent) {
+          fh.intensity = Math.max(0.25, fh.intensity - dt * 0.65);
+        } else {
+          fh.ttl -= dt * 6.5;
+          if (fh.ttl <= 0) extinguished = true;
+        }
+      }
+    }
+    if (!extinguished && flood && flood.active && flood.intensity > 0.15) {
+      const res = computeFloodBodyForce({
+        flood,
+        pos: { x: fh.x, y: fh.y + 0.2, z: fh.z },
+        vel: { x: 0, y: 0, z: 0 },
+        mass: 50,
+        density: 1.0,
+        halfExtents: { x: 0.5, y: 0.2, z: 0.5 },
+        dt
+      });
+      if (res && !fh.permanent) {
+        extinguished = true;
+      }
+    }
+    if (extinguished) {
+      events.push({ type: 'water_extinguish', fighterId: null, x: fh.x, y: fh.y + 0.4, z: fh.z });
+      match.fireHazards.splice(i, 1);
     }
   }
 }
@@ -1154,23 +1460,28 @@ function findNearestWaterPoint(fighter, env) {
 
 function pickSafeRespawnPoint(match, fighter, env) {
   const candidates = [
-    [match.anchorX - 8.5, 6.2],
-    [match.anchorX + 8.5, 6.2],
-    [match.anchorX - 4.2, 8.8],
-    [match.anchorX + 4.2, 8.8],
-    [match.anchorX - 11.5, 4.8],
-    [match.anchorX + 11.5, 4.8],
-    [match.anchorX, 9.5],
-    [5.3, 6.4],
-    [15.9, 6.8],
-    [26.5, 6.4]
+    [ARENA_BOUNDS.minX + 7.5, ARENA_BOUNDS.minZ + 6.0],
+    [ARENA_BOUNDS.maxX - 7.5, ARENA_BOUNDS.minZ + 6.0],
+    [ARENA_BOUNDS.minX + 7.5, ARENA_BOUNDS.maxZ - 5.5],
+    [ARENA_BOUNDS.maxX - 7.5, ARENA_BOUNDS.maxZ - 5.5],
+    [-25.0, 5.5],
+    [57.0, 5.5],
+    [0.0, -14.5],
+    [32.0, -14.5],
+    [-4.0, 19.0],
+    [36.0, 19.0],
+    [15.9, -16.0],
+    [15.9, 20.5]
   ];
-  let bestPt = { x: clamp(match.anchorX, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2), z: 6.5 };
+  let bestPt = { x: clamp(match.anchorX, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2), z: 18.0 };
   let bestScore = -Infinity;
+  const allFires = [...(env.hazards?.fires || []), ...(match.fireHazards || [])];
 
   for (let i = 0; i < candidates.length; i++) {
     const cx = clamp(candidates[i][0], ARENA_BOUNDS.minX + 2.2, ARENA_BOUNDS.maxX - 2.2);
     const cz = clamp(candidates[i][1], ARENA_BOUNDS.minZ + 2.2, ARENA_BOUNDS.maxZ - 2.2);
+    if (isInsideHouseFootprint(cx, cz, 0.9)) continue;
+
     let minEnemyDist = 999;
     for (let fi = 0; fi < match.fighters.length; fi++) {
       const other = match.fighters[fi];
@@ -1178,8 +1489,16 @@ function pickSafeRespawnPoint(match, fighter, env) {
       const d = dist2D(cx, cz, other.x, other.z);
       if (d < minEnemyDist) minEnemyDist = d;
     }
-    // Prefer open spots at moderate distance (not right on top of someone, not miles away)
-    const score = Math.min(minEnemyDist, 14.0) - Math.abs(cx - match.anchorX) * 0.12 + ((fighter.id + i + match.stats.totalRespawns) % 3) * 0.3;
+
+    let firePenalty = 0;
+    for (let fhi = 0; fhi < allFires.length; fhi++) {
+      const fh = allFires[fhi];
+      const fd = dist2D(cx, cz, fh.x, fh.z);
+      if (fd < (fh.radius ?? 1.8) + 2.5) firePenalty += 45;
+    }
+
+    // Prefer open respawn spots with real travel distance from active enemies & safe from fire
+    const score = Math.min(minEnemyDist, 36.0) - firePenalty + ((fighter.id + i + match.stats.totalRespawns) % 4) * 0.45;
     if (score > bestScore) {
       bestScore = score;
       bestPt = { x: cx, z: cz };
@@ -1208,6 +1527,8 @@ function respawnFighter(match, fighter, env, events) {
   fighter.rage = 0;
   fighter.burnTimer = 0;
   fighter.wetTimer = 0;
+  fighter.inFire = false;
+  fighter._fireBurnSourceId = null;
   fighter.stunTimer = 0;
   fighter.hitFlash = 0;
   fighter.respawnTimer = 0;
@@ -1217,6 +1538,8 @@ function respawnFighter(match, fighter, env, events) {
   fighter.stateTimer = 0;
   fighter.actionCooldown = 0.25;
   fighter.weaponPickupCooldown = 0.1;
+  fighter.fistComboStep = 0;
+  fighter.fistComboTimer = 0;
   fighter.grabbedBy = null;
   fighter.grapplingTarget = null;
   fighter.heldProp = null;
@@ -1228,7 +1551,7 @@ function respawnFighter(match, fighter, env, events) {
   fighter.lastAttackerId = null;
   fighter.launchedById = null;
   fighter.streak = 0;
-  fighter.actionLabel = 'RESPAWNED';
+  fighter.actionLabel = '🥊 RESPAWNED';
 
   match.stats.totalRespawns++;
   events.push({
@@ -1258,6 +1581,12 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
   victim.hp = Math.max(0, victim.hp - dmg);
   victim.hitFlash = 1.0;
   victim.rage = Math.min(100, victim.rage + dmg * 1.1);
+  if (weaponType === 'fire') {
+    victim.fireDamageTaken = (victim.fireDamageTaken || 0) + dmg;
+    if (match.stats) {
+      match.stats.totalFireDamage = (match.stats.totalFireDamage || 0) + dmg;
+    }
+  }
   if (attacker && attacker.id !== victim.id) {
     victim.lastAttackerId = attacker.id;
     victim.lastDamageAge = 0;
@@ -1276,8 +1605,12 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     victim.heldProp = null;
     victim.targetWeapon = null;
     victim.targetProp = null;
+    victim.inFire = false;
     victim.deaths++;
     victim.streak = 0;
+    if (weaponType === 'fire' && match.stats) {
+      match.stats.totalFireKills = (match.stats.totalFireKills || 0) + 1;
+    }
     dropFighterWeapon(match, victim, events, 0.9);
 
     // Release anyone grappling or grabbed by this victim
@@ -1306,20 +1639,24 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     }
 
     let msg;
+    const icon = weaponType === 'fists'
+      ? FISTS_SPEC.icon
+      : (weaponType === 'fire'
+        ? '🔥'
+        : (weaponType && WEAPON_SPECS[weaponType] ? WEAPON_SPECS[weaponType].icon : '☠️'));
     if (killer) {
       killer.kills++;
       killer.streak++;
       match.kills[killer.id] = killer.kills;
       match.totalKills++;
       match.stats.totalKills++;
-      const icon = weaponType && WEAPON_SPECS[weaponType] ? WEAPON_SPECS[weaponType].icon : '☠️';
       const streakTag = killer.streak >= 3 ? ` 🔥${killer.streak}x STREAK` : '';
       msg = reason
         ? `${icon} ${killer.name} eliminated ${victim.name} (${reason}) [${killer.kills}/${match.killLimit}]${streakTag}`
         : `${icon} ${killer.name} eliminated ${victim.name} [${killer.kills}/${match.killLimit}]${streakTag}`;
     } else {
       msg = reason
-        ? `💀 ${victim.name} was eliminated (${reason})!`
+        ? `${weaponType === 'fire' ? '🔥' : '💀'} ${victim.name} was eliminated (${reason})!`
         : `💀 ${victim.name} was eliminated!`;
     }
 
@@ -1417,6 +1754,17 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
     radius,
     wallDamage: wallDmg
   });
+
+  // RPG explosions leave a lingering burning fuel pool on the ground
+  if (weaponType === WEAPON_TYPES.RPG) {
+    const gy = typeof env.getGroundY === 'function' ? env.getGroundY(x, y + 0.5, z) : -0.18;
+    spawnDeathmatchFire(match, x, gy, z, {
+      radius: 2.25,
+      intensity: 1.15,
+      ttl: 8.5,
+      ownerId: owner ? owner.id : null
+    });
+  }
 
   // Damage & launch all living fighters in blast radius
   let hitCount = 0;
@@ -2321,24 +2669,56 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
     }
   }
 
-  // 2. Active Fires & Extreme Room Temperature
+  // 2. Active Fires (both building fires & ground fire hazards) & Extreme Room Temperature
   let inFire = false;
-  const fires = env.hazards?.fires || [];
-  for (let i = 0; i < fires.length; i++) {
-    const fire = fires[i];
-    const d = dist2D(f.x, f.z, fire.x, fire.z);
-    if (d < 1.35 && Math.abs(f.y - (fire.y ?? 0)) < 1.6) {
-      inFire = true;
-      break;
+  let maxFireIntensity = 0;
+  let fireOwnerId = null;
+  const checkFireList = (list) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const fire = list[i];
+      if (!fire) continue;
+      const fireRadius = fire.radius ?? FIRE_DAMAGE_CONFIG.defaultFireRadius;
+      const d = dist2D(f.x, f.z, fire.x, fire.z);
+      if (d < fireRadius && Math.abs(f.y - (fire.y ?? 0)) < 1.85) {
+        const proximity = clamp(1 - (d / fireRadius) * 0.45, 0.55, 1.0);
+        const effIntensity = (fire.intensity ?? 1.0) * proximity;
+        inFire = true;
+        if (effIntensity > maxFireIntensity) {
+          maxFireIntensity = effIntensity;
+          if (fire.ownerId != null) fireOwnerId = fire.ownerId;
+        }
+      }
     }
-  }
+  };
+  checkFireList(env.hazards?.fires);
+  checkFireList(match.fireHazards);
+
+  f.inFire = inFire;
+  f._fireDmgEventCooldown = Math.max(0, (f._fireDmgEventCooldown || 0) - dt);
+
+  const fireAttacker = fireOwnerId != null && fireOwnerId !== f.id
+    ? (match.fighters[fireOwnerId] || attacker)
+    : (f._fireBurnSourceId != null && f._fireBurnSourceId !== f.id
+      ? (match.fighters[f._fireBurnSourceId] || attacker)
+      : attacker);
+
   const ambientTemp = typeof env.getTempAt === 'function' ? env.getTempAt(f.x, f.y, f.z) : 22;
-  if (inFire || ambientTemp > 210) {
+  let fireDmgThisStep = 0;
+
+  if (inFire) {
     if (f.wetTimer > 0) {
-      f.wetTimer = Math.max(0, f.wetTimer - dt * 2.5);
+      f.wetTimer = Math.max(0, f.wetTimer - dt * 3.5);
+      // Even while wet, standing directly in flames deals scalding steam damage
+      fireDmgThisStep += FIRE_DAMAGE_CONFIG.wetScaldDps * maxFireIntensity * dt;
     } else {
       const wasBurning = f.burnTimer > 0;
-      f.burnTimer = Math.max(f.burnTimer, inFire ? 4.2 : 2.5);
+      f.burnTimer = Math.max(f.burnTimer, FIRE_DAMAGE_CONFIG.defaultBurnDuration);
+      if (fireOwnerId != null && fireOwnerId !== f.id) {
+        f._fireBurnSourceId = fireOwnerId;
+      }
+      // Direct contact flame damage on top of afterburn DoT
+      fireDmgThisStep += FIRE_DAMAGE_CONFIG.directFireDps * maxFireIntensity * dt;
       if (!wasBurning) {
         match.stats.totalEnvHits++;
         events.push({ type: 'fire_ignite', fighterId: f.id, x: f.x, y: f.y + 0.9, z: f.z });
@@ -2347,10 +2727,51 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
     }
   }
 
+  if (ambientTemp > FIRE_DAMAGE_CONFIG.ambientHeatStartC) {
+    const excessTemp = ambientTemp - FIRE_DAMAGE_CONFIG.ambientHeatStartC;
+    fireDmgThisStep += (excessTemp / 100) * FIRE_DAMAGE_CONFIG.ambientHeatDpsPer100C * dt;
+    if (ambientTemp > FIRE_DAMAGE_CONFIG.ignitionTempC) {
+      if (f.wetTimer > 0) {
+        f.wetTimer = Math.max(0, f.wetTimer - dt * 2.5);
+      } else {
+        const wasBurning = f.burnTimer > 0;
+        f.burnTimer = Math.max(f.burnTimer, 3.2);
+        if (!wasBurning) {
+          match.stats.totalEnvHits++;
+          events.push({ type: 'fire_ignite', fighterId: f.id, x: f.x, y: f.y + 0.9, z: f.z });
+          setCommentary(match, events, `🔥 ${f.name} caught fire from extreme heat!`, f.id, 'fire');
+        }
+      }
+    }
+  }
+
   if (f.burnTimer > 0) {
     f.burnTimer = Math.max(0, f.burnTimer - dt);
-    applyDamage(match, f, attacker, 4.2 * dt, events, 'Burn');
+    fireDmgThisStep += FIRE_DAMAGE_CONFIG.burnDotDps * dt;
+    if (f.burnTimer <= 0) {
+      f._fireBurnSourceId = null;
+    }
   }
+
+  if (fireDmgThisStep > 0) {
+    const fireReason = inFire ? 'Engulfed in Flames' : (ambientTemp > FIRE_DAMAGE_CONFIG.ambientHeatStartC ? 'Superheated Inferno' : 'Fire');
+    applyDamage(match, f, fireAttacker, fireDmgThisStep, events, fireReason, 'fire');
+    if (f._fireDmgEventCooldown <= 0 && f.state !== 'ko') {
+      f._fireDmgEventCooldown = 0.35;
+      events.push({
+        type: 'fire_damage',
+        fighterId: f.id,
+        damage: fireDmgThisStep,
+        inFire,
+        burning: f.burnTimer > 0,
+        hp: f.hp,
+        x: f.x,
+        y: f.y + 0.9,
+        z: f.z
+      });
+    }
+  }
+
   if (f.wetTimer > 0) {
     f.wetTimer = Math.max(0, f.wetTimer - dt);
   }
@@ -2360,12 +2781,20 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
   for (let i = 0; i < tornadoes.length; i++) {
     const t = tornadoes[i];
     if (!t || !t.active) continue;
-    const res = computeTornadoBodyForce(t, { x: f.x, y: f.y + 0.9, z: f.z }, { x: f.vx, y: f.vy, z: f.vz }, FIGHTER_MASS, 0.95);
-    if (res && res.inVortex) {
-      const scale = 1 / FIGHTER_MASS;
-      f.vx += res.fx * scale * dt * 1.45;
-      f.vy += res.fy * scale * dt * 1.55;
-      f.vz += res.fz * scale * dt * 1.45;
+    const res = computeTornadoBodyForce({
+      tornado: t,
+      pos: { x: f.x, y: f.y + 0.9, z: f.z },
+      vel: { x: f.vx, y: f.vy, z: f.vz },
+      mass: FIGHTER_MASS,
+      density: 1.05,
+      halfExtents: { x: FIGHTER_RADIUS, y: FIGHTER_HEIGHT * 0.5, z: FIGHTER_RADIUS },
+      dt
+    });
+    if (res && res.dv) {
+      f.vx += res.dv.x * 1.15;
+      f.vy += res.dv.y * 1.35;
+      f.vz += res.dv.z * 1.15;
+      if (res.dv.y > 0.2) f.grounded = false;
       if (f.vy > 3.5 && f.state !== 'airborne' && f.state !== 'ko') {
         f.state = 'airborne';
         f.grounded = false;
@@ -2382,11 +2811,18 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
   // 4. Flash flood bore wave
   const flood = env.hazards?.flashFlood;
   if (flood && flood.active && flood.intensity > 0.05) {
-    const res = computeFloodBodyForce(flood, { x: f.x, y: f.y + 0.5, z: f.z }, { x: f.vx, y: f.vy, z: f.vz }, FIGHTER_MASS, 0.5);
-    if (res && res.inFlood) {
-      const scale = 1 / FIGHTER_MASS;
-      f.vx += res.fx * scale * dt * 0.95;
-      f.vz += res.fz * scale * dt * 0.95;
+    const res = computeFloodBodyForce({
+      flood,
+      pos: { x: f.x, y: f.y + 0.5, z: f.z },
+      vel: { x: f.vx, y: f.vy, z: f.vz },
+      mass: FIGHTER_MASS,
+      density: 1.05,
+      halfExtents: { x: FIGHTER_RADIUS, y: 0.5, z: FIGHTER_RADIUS },
+      dt
+    });
+    if (res && res.dv) {
+      f.vx += res.dv.x * 0.95;
+      f.vz += res.dv.z * 0.95;
       f.wetTimer = Math.max(f.wetTimer, 4.0);
       if (f.burnTimer > 0) {
         f.burnTimer = 0;
@@ -2452,6 +2888,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
 
   stepProjectiles(match, dt, env, events);
   stepGroundWeapons(match, dt, env, events);
+  stepFireHazards(match, dt, env, events);
 
   // Step each fighter
   for (let i = 0; i < match.fighters.length; i++) {
@@ -2462,6 +2899,11 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.lastDamageAge += dt;
     f.hitFlash = Math.max(0, f.hitFlash - dt * 3.5);
     f.spawnProtection = Math.max(0, f.spawnProtection - dt);
+    if (f.fistComboTimer > 0) {
+      f.fistComboTimer = Math.max(0, f.fistComboTimer - dt);
+      if (f.fistComboTimer <= 0) f.fistComboStep = 0;
+    }
+    f._flamerFirePoolCooldown = Math.max(0, (f._flamerFirePoolCooldown || 0) - dt);
 
     // Handle eliminated fighters waiting to respawn!
     if (f.state === 'ko') {
@@ -2633,7 +3075,8 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       }
     } else if (f.state === 'pickup_weapon') {
       const w = f.targetWeapon;
-      if (!w || w.heldBy != null || w.ammo <= 0 || f.weapon || f.stateTimer > 3.2) {
+      const closeEnoughToBrawl = horizDist < 2.0 && !(f.burnTimer > 0.5 && w?.type === WEAPON_TYPES.WATERGUN);
+      if (!w || w.heldBy != null || w.ammo <= 0 || f.weapon || f.stateTimer > 8.5 || closeEnoughToBrawl) {
         f.targetWeapon = null;
         f.state = 'approach';
         f.stateTimer = 0;
@@ -2678,10 +3121,10 @@ export function stepDeathmatch(match, rawDt, env = {}) {
             setCommentary(match, events, `${spec?.icon || '🔫'} ${f.name} picked up the ${w.name}!`, f.id, 'weapon');
           }
         } else {
-          const runSpd = 6.8;
+          const runSpd = 7.4;
           f.vx += ((wdx / wd) * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
           f.vz += ((wdz / wd) * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
-          f.animPhase += dt * 13;
+          f.animPhase += dt * 13.5;
         }
       }
     } else if (f.state === 'firing_weapon') {
@@ -2824,6 +3267,33 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           const endX = nx + sdx * streamDist;
           const endY = ny + sdy * streamDist;
           const endZ = nz + sdz * streamDist;
+
+          // Flamethrower leaves lingering burning fuel pools; Watergun extinguishes ground fires
+          if (w.type === WEAPON_TYPES.FLAMETHROWER && f._flamerFirePoolCooldown <= 0) {
+            f._flamerFirePoolCooldown = 0.45;
+            const gy = typeof env.getGroundY === 'function' ? env.getGroundY(endX, endY + 0.4, endZ) : -0.18;
+            spawnDeathmatchFire(match, endX, gy, endZ, {
+              radius: 1.55,
+              intensity: 1.0,
+              ttl: 6.5,
+              ownerId: f.id
+            });
+          } else if (w.type === WEAPON_TYPES.WATERGUN && Array.isArray(match.fireHazards)) {
+            for (let fhi = match.fireHazards.length - 1; fhi >= 0; fhi--) {
+              const fh = match.fireHazards[fhi];
+              if (dist2D(endX, endZ, fh.x, fh.z) <= (fh.radius ?? 1.75) + 1.2) {
+                if (fh.permanent) {
+                  fh.intensity = Math.max(0.25, fh.intensity - dt * 1.4);
+                } else {
+                  fh.ttl -= dt * 8.0;
+                  if (fh.ttl <= 0) {
+                    events.push({ type: 'water_extinguish', fighterId: f.id, x: fh.x, y: fh.y + 0.5, z: fh.z });
+                    match.fireHazards.splice(fhi, 1);
+                  }
+                }
+              }
+            }
+          }
 
           f.firingWeapon = true;
           f.weaponAimX = endX;
@@ -3089,35 +3559,64 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.stateTimer = 0;
       }
     } else if (f.state === 'attack_strike') {
-      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 12);
+      const moveIdx = clamp(f.fistComboStep || 0, 0, FISTS_SPEC.moves.length - 1);
+      const move = FISTS_SPEC.moves[moveIdx];
+      f.fistHand = move.hand;
+      f.fistMoveName = move.name;
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 13);
       f.vx *= Math.exp(-8 * dt);
       f.vz *= Math.exp(-8 * dt);
-      f.actionLabel = 'UPPERCUT';
-      if (f.stateTimer >= 0.16 && f.strikeCooldown <= 0) {
-        f.strikeCooldown = 0.62;
-        if (horizDist < 1.85 && Math.abs(f.y - opp.y) < 1.6 && opp.state !== 'grabbed' && opp.state !== 'ko') {
+      f.actionLabel = move.label;
+
+      if (f.stateTimer >= move.windup && f.strikeCooldown <= 0) {
+        f.strikeCooldown = move.cooldown;
+        if (horizDist <= FISTS_SPEC.range + 0.15 && Math.abs(f.y - opp.y) < 1.6 && opp.state !== 'grabbed' && opp.state !== 'ko') {
           const plan = evaluateEnvironmentalThrowTarget(f, opp, env);
-          const bx = dirToOppX * 0.6 + plan.dirX * 0.4;
-          const bz = dirToOppZ * 0.6 + plan.dirZ * 0.4;
+          const bx = dirToOppX * 0.65 + plan.dirX * 0.35;
+          const bz = dirToOppZ * 0.65 + plan.dirZ * 0.35;
           const bl = Math.hypot(bx, bz) || 1;
-          const heavy = f.rage >= 45;
-          const dmg = heavy ? 13.5 : 8.5;
-          applyDamage(match, opp, f, dmg, events, heavy ? 'Power Uppercut' : 'Strike');
-          if (heavy) {
-            f.rage = Math.max(0, f.rage - 35);
-            launchFighter(opp, f, (bx / bl) * 11.8, 6.6, (bz / bl) * 11.8, 1.15, match, events);
-            setCommentary(match, events, `⚡ ${f.name} launched ${opp.name} sky-high!`, f.id, 'strike');
-          } else {
-            opp.vx += (bx / bl) * 6.5;
-            opp.vz += (bz / bl) * 6.5;
-            opp.vy = Math.max(opp.vy, 2.4);
-            opp.grounded = false;
-            opp.stunTimer = 0.22;
+          const enraged = f.rage >= 50;
+          const heavy = move.heavy || enraged;
+          const dmg = move.damage + (enraged ? 3.5 : 0);
+          f.fistHitsLanded++;
+          match.stats.totalFistHits++;
+          applyDamage(match, opp, f, dmg, events, `Fists - ${move.name}`, 'fists');
+
+          // Flaming fists ignite dry opponents on contact!
+          if (f.burnTimer > 0.3 && opp.wetTimer <= 0.2 && opp.state !== 'ko') {
+            const wasBurning = opp.burnTimer > 0;
+            opp.burnTimer = Math.max(opp.burnTimer, 3.2);
+            opp._fireBurnSourceId = f.id;
+            if (!wasBurning) {
+              events.push({ type: 'fire_ignite', fighterId: opp.id, x: opp.x, y: opp.y + 0.9, z: opp.z });
+            }
           }
+
+          if (opp.state !== 'ko') {
+            if (move.launch || (enraged && moveIdx >= 2)) {
+              f.rage = Math.max(0, f.rage - 30);
+              launchFighter(opp, f, (bx / bl) * move.knockback, move.loft, (bz / bl) * move.knockback, 1.12, match, events);
+              setCommentary(match, events, `🥊 ${f.name} floored ${opp.name} with a ${move.name}!`, f.id, 'strike');
+            } else {
+              opp.vx += (bx / bl) * move.knockback;
+              opp.vz += (bz / bl) * move.knockback;
+              opp.vy = Math.max(opp.vy, move.loft);
+              opp.grounded = false;
+              opp.stunTimer = Math.max(opp.stunTimer, heavy ? 0.26 : 0.16);
+              if (moveIdx === 2) {
+                setCommentary(match, events, `🥊 ${f.name} rocked ${opp.name} with a ${move.name}!`, f.id, 'strike');
+              }
+            }
+          }
+
           events.push({
             type: 'strike_hit',
             attackerId: f.id,
             targetId: opp.id,
+            weaponType: 'fists',
+            moveName: move.name,
+            hand: move.hand,
+            comboStep: moveIdx,
             heavy,
             damage: dmg,
             x: (f.x + opp.x) * 0.5,
@@ -3126,6 +3625,11 @@ export function stepDeathmatch(match, rawDt, env = {}) {
             dirX: bx / bl,
             dirZ: bz / bl
           });
+
+          f.fistComboStep = (moveIdx + 1) % FISTS_SPEC.moves.length;
+          f.fistComboTimer = 1.65;
+        } else {
+          f.fistComboStep = 0;
         }
         f.state = 'recover';
         f.stateTimer = 0;
@@ -3165,7 +3669,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         dropFighterWeapon(match, f, events, 0.7);
       }
 
-      // Priority 0.5: Race to pick up one of the 7 ground weapons!
+      // Priority 0.5: Race to pick up one of the scattered ground weapons (unless brawling right next to an enemy)
       if (
         !decidedAction &&
         !f.weapon &&
@@ -3176,8 +3680,11 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         const weaponChoice = chooseBestGroundWeapon(f, opp, match, env);
         if (
           weaponChoice &&
-          weaponChoice.score > 22 &&
-          (horizDist > 1.75 || (f.burnTimer > 0.5 && weaponChoice.weapon.type === WEAPON_TYPES.WATERGUN))
+          weaponChoice.score > 20 &&
+          (
+            (horizDist > 2.4 && weaponChoice.dist < horizDist + 14.0) ||
+            (f.burnTimer > 0.5 && weaponChoice.weapon.type === WEAPON_TYPES.WATERGUN)
+          )
         ) {
           const spec = WEAPON_SPECS[weaponChoice.weapon.type];
           f.targetWeapon = weaponChoice.weapon;
@@ -3191,29 +3698,37 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       // Priority 1: Burning & water nearby
       if (!decidedAction && f.burnTimer > 1.5 && horizDist > 2.2) {
         const waterSpot = findNearestWaterPoint(f, env);
-        if (waterSpot && waterSpot.dist < 5.5) {
+        if (waterSpot && waterSpot.dist < 6.5) {
           const wx = waterSpot.x - f.x;
           const wz = waterSpot.z - f.z;
           const wd = Math.hypot(wx, wz) || 1;
-          f.vx += ((wx / wd) * 6.4 - f.vx) * clamp(dt * 8, 0, 1);
-          f.vz += ((wz / wd) * 6.4 - f.vz) * clamp(dt * 8, 0, 1);
+          f.vx += ((wx / wd) * 6.8 - f.vx) * clamp(dt * 8, 0, 1);
+          f.vz += ((wz / wd) * 6.8 - f.vz) * clamp(dt * 8, 0, 1);
           f.yaw = lerpAngle(f.yaw, Math.atan2(wx, wz), dt * 10);
           f.animPhase += dt * 13;
           f.actionLabel = 'SEEKING WATER';
         }
       }
 
-      // Priority 2: Close-range grapple & environmental throw!
+      // Priority 2: Close-range Fists combo brawling & environmental grapple/throws!
+      // Fighters use fists when unarmed OR when an enemy rushes inside a long-range weapon's minimum safe range.
       if (
         !decidedAction &&
         f.actionCooldown <= 0 &&
-        horizDist < 1.65 &&
-        Math.abs(f.y - opp.y) < 1.4 &&
+        horizDist < FISTS_SPEC.range &&
+        Math.abs(f.y - opp.y) < 1.5 &&
         opp.state !== 'airborne' &&
         opp.state !== 'grabbed' &&
         opp.state !== 'grappling'
       ) {
-        if (f.throwCooldown <= 0 && f.stamina >= 20) {
+        const continueFistCombo = (f.fistComboStep === 1 || f.fistComboStep === 3) && f.fistComboTimer > 0;
+        const preferGrapple = !continueFistCombo &&
+          horizDist < 1.75 &&
+          f.throwCooldown <= 0 &&
+          f.stamina >= 20 &&
+          ((f.id + f.fistHitsLanded) % 2 === 0);
+
+        if (preferGrapple) {
           f.stamina -= 20;
           f.state = 'grappling';
           f.stateTimer = 0;
@@ -3228,9 +3743,15 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           opp.firingWeapon = false;
           opp.aimingLaser = false;
           events.push({ type: 'grapple_start', attackerId: f.id, targetId: opp.id, x: f.x, y: f.y + 1.1, z: f.z });
+          decidedAction = true;
         } else if (f.strikeCooldown <= 0) {
           f.state = 'attack_strike';
           f.stateTimer = 0;
+          const nextMove = FISTS_SPEC.moves[clamp(f.fistComboStep || 0, 0, FISTS_SPEC.moves.length - 1)];
+          f.fistHand = nextMove.hand;
+          f.fistMoveName = nextMove.name;
+          f.actionLabel = nextMove.label;
+          decidedAction = true;
         }
       } else if (
         // Priority 3: Environmental prop pickup when unarmed
@@ -3275,34 +3796,59 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.grounded = false;
       }
 
-      // Locomotion toward/around target based on weapon ideal range
+      // Locomotion toward/around target based on weapon ideal range (with fast travel across 4x arena & fire evasion)
       if (f.state === 'approach' || f.state === 'circle' || f.state === 'idle') {
         const perpX = -dirToOppZ * f.strafeSign;
         const perpZ = dirToOppX * f.strafeSign;
         const armed = Boolean(f.weapon && f.weapon.ammo > 0);
         const spec = armed ? WEAPON_SPECS[f.weapon.type] : null;
-        const ideal = spec ? spec.idealRange : 2.0;
+        const ideal = spec ? spec.idealRange : 1.75;
         let closeFactor = 0.85;
         if (armed) {
           if (horizDist < Math.max(spec.minRange ?? 1.5, ideal * 0.55)) closeFactor = -0.68;
-          else if (horizDist > ideal + 2.0) closeFactor = 0.92;
+          else if (horizDist > ideal + 2.0) closeFactor = 0.95;
           else closeFactor = 0.2;
         } else {
-          closeFactor = horizDist < 2.2 ? 0.35 : 0.92;
+          closeFactor = horizDist < 2.0 ? 0.45 : 0.95;
         }
-        const strafeFactor = armed ? 0.65 : (horizDist < 3.4 ? 0.52 : 0.18);
-        const desiredSpeed = horizDist > 5.0 ? 6.0 : 4.8;
-        const moveX = dirToOppX * closeFactor + perpX * strafeFactor;
-        const moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
+        const strafeFactor = armed ? 0.65 : (horizDist < 3.4 ? 0.48 : 0.14);
+        const desiredSpeed = horizDist > 12.0 ? 7.6 : (horizDist > 5.0 ? 6.2 : 5.0);
+        let moveX = dirToOppX * closeFactor + perpX * strafeFactor;
+        let moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
+
+        // If standing inside an active fire, steer urgently out of the flames!
+        if (f.inFire) {
+          let escapeX = 0;
+          let escapeZ = 0;
+          const allFires = [...(env.hazards?.fires || []), ...(match.fireHazards || [])];
+          for (let fi = 0; fi < allFires.length; fi++) {
+            const fh = allFires[fi];
+            if (!fh) continue;
+            const fdx = f.x - fh.x;
+            const fdz = f.z - fh.z;
+            const fd = Math.hypot(fdx, fdz);
+            const r = (fh.radius ?? FIRE_DAMAGE_CONFIG.defaultFireRadius) + 0.8;
+            if (fd < r) {
+              const inv = fd > 1e-4 ? 1 / fd : 1;
+              escapeX += (fd > 1e-4 ? fdx * inv : 1) * 2.2;
+              escapeZ += (fd > 1e-4 ? fdz * inv : 0) * 2.2;
+            }
+          }
+          moveX += escapeX;
+          moveZ += escapeZ;
+        }
+
         const ml = Math.hypot(moveX, moveZ) || 1;
         f.vx += ((moveX / ml) * desiredSpeed - f.vx) * clamp(dt * 8.5, 0, 1);
         f.vz += ((moveZ / ml) * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
         f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 2.1);
         if (f.actionLabel !== 'SEEKING WATER') {
-          if (armed && spec) {
+          if (f.inFire) {
+            f.actionLabel = '🔥 BURNING!';
+          } else if (armed && spec) {
             f.actionLabel = `${spec.icon} ${spec.shortName}`;
           } else {
-            f.actionLabel = horizDist > 3.5 ? 'CLOSING IN' : 'STALKING';
+            f.actionLabel = horizDist > 10.0 ? '🥊 ADVANCING' : (horizDist > 3.2 ? '🥊 CLOSING IN' : '🥊 FISTS UP');
           }
         }
       }
@@ -3407,8 +3953,8 @@ export function stepDeathmatch(match, rawDt, env = {}) {
 
 export function restartDeathmatch(match, options = {}) {
   return createDeathmatchState({
-    anchorX: options.anchorX ?? match?.anchorX ?? 15.9,
-    anchorZ: options.anchorZ ?? match?.anchorZ ?? 5.6,
+    anchorX: options.anchorX ?? match?.anchorX ?? ARENA_CENTER.x,
+    anchorZ: options.anchorZ ?? match?.anchorZ ?? ARENA_CENTER.z,
     groundY: options.groundY ?? -0.18,
     fighterCount: options.fighterCount ?? match?.fighters?.length ?? 4,
     killLimit: options.killLimit ?? match?.killLimit ?? DEATHMATCH_KILL_LIMIT,

@@ -851,13 +851,47 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.leftLeg.knee.rotation.set(0.65, 0, 0);
     rig.rightLeg.knee.rotation.set(0.35, 0, 0);
   } else if (st === 'attack_strike') {
-    const swing = Math.min(1, fighter.stateTimer / 0.16);
-    rig.torsoPivot.rotation.set(-0.1, -0.75 + swing * 1.45, 0);
-    rig.rightArm.shoulder.rotation.set(-0.3 - swing * 2.1, 0, 0.25);
-    rig.rightArm.elbow.rotation.set(-0.85, 0, 0);
-    rig.leftArm.shoulder.rotation.set(-0.6, 0, -0.45);
-    rig.leftLeg.hip.rotation.set(-0.3, 0, -0.15);
-    rig.rightLeg.hip.rotation.set(0.35, 0, 0.15);
+    const step = fighter.fistComboStep ?? 0;
+    const windup = step === 0 ? 0.10 : (step === 1 ? 0.12 : (step === 2 ? 0.14 : 0.16));
+    const swing = Math.min(1, fighter.stateTimer / windup);
+    if (step === 0) {
+      // Crisp Left Jab: snappy left fist drive straight forward, right guard up
+      rig.torsoPivot.rotation.set(0.12, 0.35 - swing * 0.72, 0);
+      rig.leftArm.shoulder.rotation.set(-1.35 - swing * 0.35, -0.1, -0.14);
+      rig.leftArm.elbow.rotation.set(-1.35 + swing * 1.25, 0, 0);
+      rig.rightArm.shoulder.rotation.set(-1.15, 0.2, 0.26);
+      rig.rightArm.elbow.rotation.set(-1.65, 0, 0);
+      rig.leftLeg.hip.rotation.set(-0.32, 0, -0.14);
+      rig.rightLeg.hip.rotation.set(0.28, 0, 0.14);
+    } else if (step === 1) {
+      // Full Right Cross: explosive hip twist & right fist extension
+      rig.torsoPivot.rotation.set(0.16, -0.45 + swing * 0.98, 0);
+      rig.rightArm.shoulder.rotation.set(-1.42 - swing * 0.25, 0.12, 0.14);
+      rig.rightArm.elbow.rotation.set(-1.45 + swing * 1.35, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-1.12, -0.22, -0.28);
+      rig.leftArm.elbow.rotation.set(-1.65, 0, 0);
+      rig.leftLeg.hip.rotation.set(-0.28, 0, -0.18);
+      rig.rightLeg.hip.rotation.set(0.36, 0, 0.18);
+    } else if (step === 2) {
+      // Sweeping Left Power Hook: wide bent-elbow torque
+      rig.torsoPivot.rotation.set(0.08, 0.65 - swing * 1.35, -0.08);
+      rig.leftArm.shoulder.rotation.set(-1.38, -0.85 + swing * 1.45, -0.55);
+      rig.leftArm.elbow.rotation.set(-1.25, 0, 0);
+      rig.rightArm.shoulder.rotation.set(-1.05, 0.2, 0.32);
+      rig.rightArm.elbow.rotation.set(-1.6, 0, 0);
+      rig.leftLeg.hip.rotation.set(-0.35, 0, -0.22);
+      rig.rightLeg.hip.rotation.set(0.32, 0, 0.22);
+    } else {
+      // Launching Right Uppercut finisher!
+      rig.bodyPivot.position.y = 0.86 + swing * 0.14;
+      rig.torsoPivot.rotation.set(-0.14, -0.75 + swing * 1.48, 0.08);
+      rig.rightArm.shoulder.rotation.set(-0.25 - swing * 2.25, 0.1, 0.25);
+      rig.rightArm.elbow.rotation.set(-0.95, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-0.75, -0.2, -0.45);
+      rig.leftArm.elbow.rotation.set(-1.45, 0, 0);
+      rig.leftLeg.hip.rotation.set(-0.32, 0, -0.18);
+      rig.rightLeg.hip.rotation.set(0.38, 0, 0.18);
+    }
   } else {
     const spd = Math.hypot(fighter.vx, fighter.vz);
     const moveAmt = Math.min(1, spd / 4.5);
@@ -886,10 +920,20 @@ export function updateFighterRig(rig, fighter, elapsed) {
         rig.weaponAnchor.rotation.set(0.06 * moveAmt, 0.05, 0);
       }
     } else {
-      rig.leftArm.shoulder.rotation.set(-0.75 - stride * 0.75, 0, -0.22);
-      rig.rightArm.shoulder.rotation.set(-0.75 + stride * 0.75, 0, 0.22);
-      rig.leftArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
-      rig.rightArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+      // Boxing fists guard when stalking close; athletic sprint pump when travelling across the 4x map
+      const boxingGuard = moveAmt < 0.85;
+      if (boxingGuard) {
+        const bob = Math.sin(elapsed * 8 + fighter.id) * 0.08;
+        rig.leftArm.shoulder.rotation.set(-1.05 + bob - stride * 0.25, -0.18, -0.26);
+        rig.rightArm.shoulder.rotation.set(-1.12 - bob + stride * 0.25, 0.18, 0.26);
+        rig.leftArm.elbow.rotation.set(-1.55, 0, 0);
+        rig.rightArm.elbow.rotation.set(-1.62, 0, 0);
+      } else {
+        rig.leftArm.shoulder.rotation.set(-0.75 - stride * 0.75, 0, -0.22);
+        rig.rightArm.shoulder.rotation.set(-0.75 + stride * 0.75, 0, 0.22);
+        rig.leftArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+        rig.rightArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+      }
     }
   }
 
@@ -949,6 +993,72 @@ export function updateFighterRig(rig, fighter, elapsed) {
   }
 }
 
+function createFireHazardVisual(radius = 1.75) {
+  const root = new THREE.Group();
+  root.userData.noRaycast = true;
+
+  // Charred ember base disc
+  const scorchGeom = new THREE.CircleGeometry(1.0, 22);
+  scorchGeom.rotateX(-Math.PI / 2);
+  const scorchMat = new THREE.MeshBasicMaterial({
+    color: 0x1c120c,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false
+  });
+  const scorch = new THREE.Mesh(scorchGeom, scorchMat);
+  scorch.position.y = 0.03;
+  root.add(scorch);
+
+  // Glowing coal/ember core ring
+  const emberGeom = new THREE.RingGeometry(0.18, 0.85, 22);
+  emberGeom.rotateX(-Math.PI / 2);
+  const emberMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const emberRing = new THREE.Mesh(emberGeom, emberMat);
+  emberRing.position.y = 0.045;
+  root.add(emberRing);
+
+  // 3 flickering volumetric additive flame cones
+  const flames = [];
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const offsets = [
+    [0, 0, 1.0, 1.35],
+    [-0.36, 0.25, 0.68, 0.95],
+    [0.34, -0.22, 0.72, 1.05]
+  ];
+  for (let i = 0; i < offsets.length; i++) {
+    const [ox, oz, rScale, hScale] = offsets[i];
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.45 * rScale, 1.25 * hScale, 9, 1, true), i === 0 ? innerMat : outerMat);
+    cone.position.set(ox, 0.55 * hScale, oz);
+    root.add(cone);
+    flames.push({ mesh: cone, baseY: 0.55 * hScale, phase: i * 2.1 });
+  }
+
+  root.scale.set(radius, 1, radius);
+  root.traverse((c) => { c.userData.noRaycast = true; });
+  return { root, emberRing, emberMat, scorchMat, outerMat, innerMat, flames };
+}
+
 export class DeathmatchVisualManager {
   constructor(scene) {
     this.scene = scene;
@@ -959,6 +1069,7 @@ export class DeathmatchVisualManager {
     this.rigs = [];
     this.streamVisuals = [];
     this.weaponPickups = new Map();
+    this.fireHazardVisuals = new Map();
     this.projectileMeshes = new Map();
     this.shockwaves = [];
     this.tracers = [];
@@ -1103,6 +1214,39 @@ export class DeathmatchVisualManager {
       }
     }
 
+    // Sync active ground fire hazards (tactical fire zones, flamethrower pools, RPG blast fires)
+    const activeFireIds = new Set();
+    const fireHazards = match.fireHazards || [];
+    for (let i = 0; i < fireHazards.length; i++) {
+      const fh = fireHazards[i];
+      activeFireIds.add(fh.id);
+      let vis = this.fireHazardVisuals.get(fh.id);
+      if (!vis) {
+        vis = createFireHazardVisual(fh.radius ?? 1.75);
+        this.group.add(vis.root);
+        this.fireHazardVisuals.set(fh.id, vis);
+      }
+      const rad = fh.radius ?? 1.75;
+      const inten = Math.max(0.25, Math.min(1.6, fh.intensity ?? 1.0));
+      vis.root.position.set(fh.x, fh.y, fh.z);
+      vis.root.scale.set(rad, 0.75 + inten * 0.45, rad);
+      vis.emberMat.opacity = (0.55 + Math.sin(elapsed * 14 + fh.id) * 0.18) * Math.min(1, inten);
+      vis.outerMat.opacity = (0.48 + Math.sin(elapsed * 22 + fh.id * 1.7) * 0.14) * Math.min(1, inten);
+      vis.innerMat.opacity = (0.64 + Math.cos(elapsed * 28 + fh.id * 2.3) * 0.16) * Math.min(1, inten);
+      for (let k = 0; k < vis.flames.length; k++) {
+        const fl = vis.flames[k];
+        const flicker = 0.82 + Math.sin(elapsed * 19 + fl.phase + fh.id) * 0.28;
+        fl.mesh.scale.set(0.88 + Math.cos(elapsed * 13 + fl.phase) * 0.15, flicker, 0.88 + Math.sin(elapsed * 15 + fl.phase) * 0.15);
+        fl.mesh.rotation.y = elapsed * (k % 2 === 0 ? 1.8 : -2.2) + fl.phase;
+      }
+    }
+    for (const [id, vis] of this.fireHazardVisuals.entries()) {
+      if (!activeFireIds.has(id)) {
+        this.group.remove(vis.root);
+        this.fireHazardVisuals.delete(id);
+      }
+    }
+
     // Sync rockets, grenades, and thrown props
     const activeIds = new Set();
     for (let i = 0; i < match.projectiles.length; i++) {
@@ -1185,6 +1329,10 @@ export class DeathmatchVisualManager {
       this.group.remove(vis.root);
     }
     this.weaponPickups.clear();
+    for (const vis of this.fireHazardVisuals.values()) {
+      this.group.remove(vis.root);
+    }
+    this.fireHazardVisuals.clear();
     for (const mesh of this.projectileMeshes.values()) {
       this.group.remove(mesh);
     }
