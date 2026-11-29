@@ -38,6 +38,7 @@ import {
   createCraterDecalMaterial
 } from './shaders.js';
 import { stepThermalCompartments, coolCompartmentGas } from './thermal.js';
+import { CharField } from './char-field.js';
 import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
 import { PhysicsWorld } from './physics.js';
@@ -757,12 +758,36 @@ for (const house of houses) {
   house.waterFloors = [0, 1, 2].map(
     (f) => new FloorWaterSystem(scene, f, f * FLOOR_HEIGHT, 8.0, 5.6, house.offsetX, house.offsetZ)
   );
+  house.charFields = [0, 1, 2].map(() => {
+    const field = new CharField(8.4, 6.0, 32, 24);
+    const tex = new THREE.DataTexture(field.rgbaData, field.nx, field.nz, THREE.RGBAFormat);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return { field, tex };
+  });
   house.breachedFloor0Edges = [];
-  // Bind each floor's dynamic localized wetness DataTexture directly to its hardwood floor slab shader
+  // Bind each floor's localized wetness & dynamic spatial char/heat/soot DataTextures to building shaders
   for (const surf of house.floorSurfaces) {
     if (surf.isFloorSlab && house.waterFloors[surf.floor]) {
       surf.uniforms.uWetnessMap.value = house.waterFloors[surf.floor].wetnessTexture;
       surf.uniforms.uUseWetnessMap.value = 1.0;
+    }
+    if (surf.isRoof) {
+      const topChar = house.charFields[NUM_FLOORS - 1];
+      if (topChar) {
+        surf.uniforms.uBelowCharMap.value = topChar.tex;
+        surf.uniforms.uUseBelowCharMap.value = 1.0;
+      }
+    } else if (house.charFields[surf.floor]) {
+      surf.uniforms.uCharMap.value = house.charFields[surf.floor].tex;
+      surf.uniforms.uUseCharMap.value = 1.0;
+      if (surf.isFloorSlab && surf.floor > 0 && house.charFields[surf.floor - 1]) {
+        surf.uniforms.uBelowCharMap.value = house.charFields[surf.floor - 1].tex;
+        surf.uniforms.uUseBelowCharMap.value = 1.0;
+      }
     }
   }
 }
@@ -1193,6 +1218,25 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
   }
 
   const floorSupported = hasStableSlabSupport(orig.x, block.floor, orig.z, house.index);
+  let blockBurn = block.uniforms?.uBurnAmount?.value ?? 0;
+  const cfSelf = house.charFields?.[block.floor];
+  if (cfSelf && cfSelf.field.isActive()) {
+    const s = cfSelf.field.sampleAt(orig.x - house.offsetX, orig.z - house.offsetZ);
+    blockBurn = Math.max(blockBurn, s.char, s.ceilingChar * 0.85);
+  }
+  if (block.isSlab && block.floor > 0 && house.charFields?.[block.floor - 1]?.field.isActive()) {
+    const sb = house.charFields[block.floor - 1].field.sampleAt(orig.x - house.offsetX, orig.z - house.offsetZ);
+    blockBurn = Math.max(blockBurn, sb.ceilingChar * 0.9);
+  }
+  blockBurn = Math.max(0, Math.min(1, blockBurn));
+  const blockSoot = house.floorSoot[block.floor] ?? 0;
+  const darkenCharHex = (hex, amt) => {
+    if (amt <= 0.04) return hex;
+    const c = new THREE.Color(hex);
+    c.lerp(new THREE.Color(0x141211), Math.min(0.88, amt * 0.92));
+    return c.getHex();
+  };
+
   if (!block.isSlab && reason !== 'collapse' && floorSupported) {
     // Jagged stepped masonry stump along the panel base (3 uneven fractured teeth instead of a flat box)
     const stumpGroup = new THREE.Group();
@@ -1200,8 +1244,11 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
     const isBackWall = w > d;
     const span = isBackWall ? w : d;
     const thick = isBackWall ? d : w;
-    const stumpMat = new THREE.MeshStandardMaterial({ color: block.color ?? 0x9ca3af, roughness: 0.94 });
-    const innerMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.96 });
+    const stumpMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(block.color ?? 0x9ca3af, blockBurn * 0.65), roughness: 0.94 });
+    const innerMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(0x6b7280, blockBurn * 0.55), roughness: 0.96 });
+    if (blockBurn > 0.08 || blockSoot > 0.15) {
+      applySurfacePhysicsShader(stumpMat, { burn: blockBurn * 0.85, soot: blockSoot * 0.65, surfaceType: 0, isFurniture: true });
+    }
     const teeth = 3;
     for (let t = 0; t < teeth; t++) {
       const segLen = (span / teeth) * (0.96 + Math.random() * 0.08);
@@ -1269,10 +1316,19 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       house.smokeLayers[block.floor].mesh.visible = false;
     }
     // Break collapsed floor slabs and roof into 4 uneven falling sections inset away from lower walls so nothing snags
+    const slabBaseHex = block.isRoof ? block.color : 0x7c502b;
     const slabSectionMat = new THREE.MeshStandardMaterial({
-      color: block.isRoof ? block.color : 0x7c502b,
+      color: darkenCharHex(slabBaseHex, blockBurn * 0.55),
       roughness: 0.9
     });
+    if (blockBurn > 0.06 || blockSoot > 0.12) {
+      applySurfacePhysicsShader(slabSectionMat, {
+        burn: blockBurn,
+        soot: blockSoot,
+        surfaceType: block.isRoof ? 2 : 1,
+        isFurniture: true
+      });
+    }
     const qw = w * 0.39;
     const qd = d * 0.39;
     for (const sx of [-1, 1]) {
@@ -1350,7 +1406,7 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
 
     // Spawn snapped wooden floor joists when timber floor slabs fracture
     if (!block.isRoof) {
-      spawnTimberSplinters(orig, 8, Math.min(w, d) * 0.75, 0x6b4423, impactDir, 0.75);
+      spawnTimberSplinters(orig, 8, Math.min(w, d) * 0.75, darkenCharHex(0x6b4423, blockBurn), impactDir, 0.75);
       audio.playWoodSnap();
     }
 
@@ -1417,7 +1473,8 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
           materialType: 'masonry'
         });
         const palette = [block.color, 0x94a3b8, 0x78716c, 0xb8bec8];
-        const colorHex = palette[(r * cols + c) % palette.length];
+        const rowCharBoost = blockBurn * (0.55 + 0.55 * (r / Math.max(1, rows - 1)));
+        const colorHex = darkenCharHex(palette[(r * cols + c) % palette.length], Math.min(1, rowCharBoost + blockSoot * 0.35 * (r / Math.max(1, rows - 1))));
         pushRubbleChunk({
           pos,
           quat,
@@ -1737,6 +1794,10 @@ function triggerSolventExplosion(item, originPos) {
       shatterWindow(win, outDir, 'blast');
     }
   }
+  // Stamp radial BLEVE blast charring & smoldering ember heat onto floor, walls & ceiling
+  if (house.charFields && house.charFields[f]) {
+    house.charFields[f].field.stampBlastScorch(origin.x - house.offsetX, origin.z - house.offsetZ, 3.0, 0.90);
+  }
   for (const b of house.structuralBlocks) {
     if (b.destroyed || b.floor !== f) continue;
     const bp = b.origPos ?? b.mesh.position;
@@ -1746,6 +1807,10 @@ function triggerSolventExplosion(item, originPos) {
       const blastDmg = (1.0 - dist / 2.8) * maxBlast;
       if (damageBlock(b, blastDmg)) {
         spawnBlockFracture(b, origin, bp.clone().sub(origin).normalize(), 'blast');
+      } else if (b.uniforms) {
+        const scorchProx = 1.0 - dist / 2.8;
+        b.uniforms.uBurnAmount.value = Math.min(0.95, (b.uniforms.uBurnAmount.value ?? 0) + scorchProx * 0.52);
+        b.uniforms.uEmberGlow.value = Math.min(0.95, (b.uniforms.uEmberGlow.value ?? 0) + scorchProx * 0.65);
       }
     }
   }
@@ -3901,12 +3966,22 @@ function executeMeteorImpact(meteor) {
       }
     }
 
-    // Thermal fireball spike, ignition & chain-reaction explosions
+    // Thermal fireball spike, blast char stamping, ignition & chain-reaction explosions
     if (houseDist < meteor.blastRadius) {
       const heatProx = 1.0 - houseDist / meteor.blastRadius;
+      const localImpactX = origin.x - house.offsetX;
+      const localImpactZ = origin.z - house.offsetZ;
       for (let f = 0; f < NUM_FLOORS; f++) {
         house.floorTemps[f] = Math.min(950, house.floorTemps[f] + (240 + 420 * heatProx));
         house.floorSoot[f] = Math.min(1.0, house.floorSoot[f] + 0.45 * heatProx);
+        if (house.charFields && house.charFields[f]) {
+          house.charFields[f].field.stampBlastScorch(
+            localImpactX,
+            localImpactZ,
+            Math.max(2.6, meteor.blastRadius * 0.72),
+            Math.min(1.0, 0.45 + 0.55 * heatProx)
+          );
+        }
       }
     }
 
@@ -4975,22 +5050,66 @@ function stepSimulation(dt, elapsed) {
       }
     }
 
-    // 2b. Compute localized fire heat exposure on adjacent structural blocks in this house (reusing _blockHeatMap)
+    // 2b. Compute localized fire heat exposure on adjacent structural blocks & stamp dynamic spatial CharFields
     _blockHeatMap.clear();
     if (actualFireCounts[0] + actualFireCounts[1] + actualFireCounts[2] > 0) {
       for (const item of house.flammables) {
         if (!item.burning || item.fuel <= 0) continue;
         const ip = item.group.position;
+        const f = item.floor;
+        const charEntry = house.charFields?.[f];
+        if (charEntry) {
+          const itemSpan = item.boundsSize ? Math.max(item.boundsSize.x, item.boundsSize.z) : 1.0;
+          const fireRadius = Math.max(0.95, Math.min(2.15, 0.85 + itemSpan * 0.65));
+          const intensity = Math.max(0.35, Math.min(1.35, (item.heatYield ?? 1.0) * (1.0 - (item.wetness ?? 0) * 0.55)));
+          charEntry.field.stampFireSource(ip.x - house.offsetX, ip.z - house.offsetZ, item.temp, intensity, fireRadius, dt);
+        }
         for (const b of house.structuralBlocks) {
-          if (b.destroyed || b.floor !== item.floor || !b.origPos) continue;
+          if (b.destroyed || !b.origPos) continue;
+          const isSameFloor = b.floor === f;
+          const isCeilingAbove = b.isSlab && (
+            (b.isRoof && f === NUM_FLOORS - 1) ||
+            (!b.isRoof && b.floor === f + 1)
+          );
+          if (!isSameFloor && !isCeilingAbove) continue;
           const dx = ip.x - b.origPos.x;
           const dz = ip.z - b.origPos.z;
           const d2 = dx * dx + dz * dz;
-          if (d2 < 6.76) {
-            const localT = item.temp * (1.0 - Math.sqrt(d2) / 2.6) * 0.92;
+          const maxR = isCeilingAbove ? 4.4 : 2.85;
+          if (d2 < maxR * maxR) {
+            const falloff = 1.0 - Math.sqrt(d2) / maxR;
+            const localT = item.temp * falloff * (isCeilingAbove ? 0.96 : 0.92);
             const prev = _blockHeatMap.get(b.id) ?? 0;
             if (localT > prev) _blockHeatMap.set(b.id, localT);
           }
+        }
+      }
+    }
+
+    // Stamp exterior soot/scorch V-plumes above broken venting windows when compartment is hot or smoky
+    for (const win of house.windows) {
+      if (!win.broken || win.fallen) continue;
+      const wf = win.floor;
+      if (house.floorTemps[wf] > 180 || house.floorSoot[wf] > 0.10) {
+        const cfEntry = house.charFields?.[wf];
+        if (cfEntry) {
+          cfEntry.field.stampWindowVent(
+            win.group.position.x - house.offsetX,
+            win.group.position.z - house.offsetZ,
+            house.floorTemps[wf],
+            house.floorSoot[wf],
+            dt
+          );
+        }
+      }
+    }
+
+    // Step per-floor spatial CharField (compartment ceiling-jet, soot baking, cooling & water quenching)
+    if (house.charFields) {
+      for (let f = 0; f < NUM_FLOORS; f++) {
+        const cfEntry = house.charFields[f];
+        if (cfEntry.field.stepCompartmentThermal(house.floorTemps[f], house.floorSoot[f], house.waterFloors[f]?.grid, dt)) {
+          cfEntry.tex.needsUpdate = true;
         }
       }
     }
@@ -5035,12 +5154,27 @@ function stepSimulation(dt, elapsed) {
       if (block.uniforms) {
         block.uniforms.uDamage.value = dmg;
         block.uniforms.uStress.value = stress;
-        const localTemp = Math.max(house.floorTemps[block.floor] ?? 22, _blockHeatMap.get(block.id) ?? 0);
-        if (localTemp > 300) {
-          block.uniforms.uBurnAmount.value = Math.min(0.65, Math.max(block.uniforms.uBurnAmount.value, (localTemp - 300) / 700));
-          block.uniforms.uEmberGlow.value = Math.min(0.85, (localTemp - 340) / 480);
+        const ownFloorTemp = house.floorTemps[block.floor] ?? 22;
+        // For slabs, spatial uCharMap (top) and uBelowCharMap (ceiling underside) drive localized fire charring;
+        // uBurnAmount handles whole-slab flashover / roof burn-through & blast scorching cleanly without bleeding floor-below fire onto upper floor tops.
+        const proxTemp = block.isSlab ? 0 : (_blockHeatMap.get(block.id) ?? 0);
+        const compCharTemp = block.isSlab
+          ? (block.isRoof ? Math.max(0, (house.floorTemps[NUM_FLOORS - 1] ?? 22) - 240) : Math.max(0, ownFloorTemp - 160))
+          : Math.max(0, ownFloorTemp - 130);
+        if (proxTemp > 210 || compCharTemp > 210) {
+          const driveTemp = Math.max(proxTemp, compCharTemp + 160);
+          const heatRate = Math.min(1.0, Math.max(0, (driveTemp - 210) / 480));
+          const targetBurn = Math.min(0.95, Math.max(0, (driveTemp - 210) / 560));
+          const nextBurn = Math.min(0.95, block.uniforms.uBurnAmount.value + dt * 0.042 * heatRate);
+          block.uniforms.uBurnAmount.value = Math.max(block.uniforms.uBurnAmount.value, Math.min(targetBurn, nextBurn));
+          const targetEmber = driveTemp > 310 ? Math.min(0.92, (driveTemp - 310) / 440) : 0;
+          if (targetEmber > block.uniforms.uEmberGlow.value) {
+            block.uniforms.uEmberGlow.value = Math.min(targetEmber, block.uniforms.uEmberGlow.value + dt * 0.65);
+          } else {
+            block.uniforms.uEmberGlow.value = Math.max(targetEmber, block.uniforms.uEmberGlow.value - dt * 0.28);
+          }
         } else {
-          block.uniforms.uEmberGlow.value = Math.max(0, block.uniforms.uEmberGlow.value - dt * 0.4);
+          block.uniforms.uEmberGlow.value = Math.max(0, block.uniforms.uEmberGlow.value - dt * 0.35);
         }
       }
 
@@ -5501,7 +5635,7 @@ function stepSimulation(dt, elapsed) {
     for (const surf of house.floorSurfaces) {
       const f = surf.floor;
       surf.uniforms.uSootLevel.value = house.floorSoot[f];
-      if (surf.isFloorSlab) {
+      if (surf.isFloorSlab || surf.isRoof) {
         surf.uniforms.uWetness.value = 0.0;
       } else {
         surf.uniforms.uWallFloodHeight.value = floorAvgDepth[f];
@@ -5830,6 +5964,7 @@ window.__firesim = {
       cutawayEnabled,
       floorTemps: h0.floorTemps.map((t) => Number(t.toFixed(2))),
       floorSoot: h0.floorSoot.map((s) => Number(s.toFixed(3))),
+      floorChar: h0.charFields.map((c) => Number(c.field.getAverageChar().toFixed(3))),
       floorO2: h0.floorO2.map((o) => Number(o.toFixed(3))),
       waterVolumes: h0.waterFloors.map((w) => Number(w.getTotalVolume().toFixed(4))),
       outdoorWaterVolume: Number(outdoorWater.getTotalVolume().toFixed(4)),

@@ -3,6 +3,9 @@ import * as THREE from 'three';
 const DUMMY_WETNESS_TEX = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat);
 DUMMY_WETNESS_TEX.needsUpdate = true;
 
+const DUMMY_CHAR_TEX = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+DUMMY_CHAR_TEX.needsUpdate = true;
+
 // Shared time uniform updated in O(1) once per frame across all ~300+ surface materials
 export const SHARED_SURFACE_TIME = { value: 0.0 };
 
@@ -26,11 +29,17 @@ export function applySurfacePhysicsShader(material, options = {}) {
     uCeilingHeight: { value: options.ceilingHeight ?? 2.8 },
     uHouseOrigin: { value: new THREE.Vector2(options.offsetX ?? 0.0, options.offsetZ ?? 0.0) },
     uWetnessSize: { value: new THREE.Vector2(options.wetnessWidth ?? 8.2, options.wetnessDepth ?? 5.8) },
+    uCharMap: { value: options.charMap ?? DUMMY_CHAR_TEX },
+    uUseCharMap: { value: options.charMap ? 1.0 : 0.0 },
+    uBelowCharMap: { value: options.belowCharMap ?? DUMMY_CHAR_TEX },
+    uUseBelowCharMap: { value: options.belowCharMap ? 1.0 : 0.0 },
+    uCharSize: { value: new THREE.Vector2(options.charWidth ?? 8.4, options.charDepth ?? 6.0) },
+    uSurfaceType: { value: options.surfaceType ?? (isFurniture ? 1.0 : 0.0) },
     uTime: SHARED_SURFACE_TIME
   };
 
   material.userData.physicsUniforms = uniforms;
-  material.customProgramCacheKey = () => (isFurniture ? 'surface-physics-furn-v2' : 'surface-physics-arch-v2');
+  material.customProgramCacheKey = () => (isFurniture ? 'surface-physics-furn-v3' : 'surface-physics-arch-v3');
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -40,13 +49,17 @@ export function applySurfacePhysicsShader(material, options = {}) {
         '#include <common>',
         `#include <common>
          varying vec3 vWorldPos;
-         varying vec3 vSamplePos;`
+         varying vec3 vSamplePos;
+         varying vec3 vWorldNormal;
+         varying vec3 vSampleNormal;`
       )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
          vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-         vSamplePos = ${isFurniture ? 'position' : 'vWorldPos'};`
+         vSamplePos = ${isFurniture ? 'position' : 'vWorldPos'};
+         vWorldNormal = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
+         vSampleNormal = normalize(${isFurniture ? 'objectNormal' : 'vWorldNormal'});`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -66,14 +79,27 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform float uCeilingHeight;
          uniform vec2 uHouseOrigin;
          uniform vec2 uWetnessSize;
+         uniform sampler2D uCharMap;
+         uniform float uUseCharMap;
+         uniform sampler2D uBelowCharMap;
+         uniform float uUseBelowCharMap;
+         uniform vec2 uCharSize;
+         uniform float uSurfaceType;
          uniform float uTime;
          varying vec3 vWorldPos;
          varying vec3 vSamplePos;
+         varying vec3 vWorldNormal;
+         varying vec3 vSampleNormal;
 
          float hash31(vec3 p) {
            p = fract(p * 0.1031);
            p += dot(p, p.yzx + 33.33);
            return fract((p.x + p.y) * p.z);
+         }
+         vec2 hash22(vec2 p) {
+           vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+           p3 += dot(p3, p3.yzx + 33.33);
+           return fract((p3.xx + p3.yz) * p3.zy);
          }
          float noise3D(vec3 p) {
            vec3 i = floor(p);
@@ -85,6 +111,54 @@ export function applySurfacePhysicsShader(material, options = {}) {
              mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
                  mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z
            );
+         }
+         float fbm3D(vec3 p) {
+           float v = 0.0;
+           float a = 0.52;
+           v += a * noise3D(p);
+           p = p * 2.07 + vec3(13.7, 7.3, 19.1);
+           a *= 0.5;
+           v += a * noise3D(p);
+           p = p * 2.09 + vec3(5.9, 17.4, 3.1);
+           a *= 0.5;
+           v += a * noise3D(p);
+           return v;
+         }
+         // Fast dominant-plane 2D Voronoi returning vec3(edgeDist, cellId, centerDist) for alligator char scales & blisters
+         vec3 voronoiChar(vec2 p) {
+           vec2 n = floor(p);
+           vec2 f = fract(p);
+           float md1 = 8.0;
+           float md2 = 8.0;
+           vec2 bestCell = vec2(0.0);
+           for (int j = -1; j <= 1; j++) {
+             for (int i = -1; i <= 1; i++) {
+               vec2 g = vec2(float(i), float(j));
+               vec2 o = hash22(n + g);
+               vec2 r = g + o - f;
+               float d = dot(r, r);
+               if (d < md1) {
+                 md2 = md1;
+                 md1 = d;
+                 bestCell = n + g;
+               } else if (d < md2) {
+                 md2 = d;
+               }
+             }
+           }
+           float f1 = sqrt(md1);
+           float f2 = sqrt(md2);
+           float edgeDist = f2 - f1;
+           float cellId = hash22(bestCell).x;
+           return vec3(edgeDist, cellId, f1);
+         }
+         // Physically based blackbody color ramp for smoldering cherry-red -> orange -> white-hot amber fissures
+         vec3 emberBlackbody(float t) {
+           vec3 cherry = vec3(0.45, 0.025, 0.004);
+           vec3 orange = vec3(1.45, 0.28, 0.018);
+           vec3 gold   = vec3(2.85, 1.32, 0.30);
+           vec3 c = mix(cherry, orange, smoothstep(0.0, 0.55, t));
+           return mix(c, gold, smoothstep(0.55, 1.0, t));
          }
          // Multi-scale jagged structural fracture ridge field (0 = intact, 1 = deep fissure)
          float structuralCrackField(vec3 wp, float dmg, float stress) {
@@ -124,8 +198,16 @@ export function applySurfacePhysicsShader(material, options = {}) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         // Sample spatial dynamic char/heat/soot/ceiling-jet maps (O(1), zero procedural cost on untouched houses)
+         vec3 wNorm = normalize(vWorldNormal);
+         vec2 charLocalXZ = vWorldPos.xz - uHouseOrigin;
+         vec2 charUv = clamp((charLocalXZ + uCharSize * 0.5) / uCharSize, vec2(0.001), vec2(0.999));
+         vec4 charMapVal = uUseCharMap > 0.5 ? texture2D(uCharMap, charUv) : vec4(0.0);
+         vec4 belowCharVal = (uUseBelowCharMap > 0.5 && wNorm.y < -0.25) ? texture2D(uBelowCharMap, charUv) : vec4(0.0);
+         float mapAny = charMapVal.r + charMapVal.g + charMapVal.b + charMapVal.a + belowCharVal.g + belowCharVal.b + belowCharVal.a;
+
          // Compute shared surface physics fields ONCE per pixel (reused in normal/roughness/emissive)
-         float surfActive = uSootLevel + uWetness + uUseWetnessMap + uWallFloodHeight + uBurnAmount + uEmberGlow + uDamage + uStress;
+         float surfActive = uSootLevel + uWetness + uUseWetnessMap + uWallFloodHeight + uBurnAmount + uEmberGlow + uDamage + uStress + mapAny;
          float surfN = surfActive > 0.004 ? noise3D(vSamplePos * 6.5) : 0.5;
          float surfWet = (uWetness > 0.004 || uUseWetnessMap > 0.5 || uWallFloodHeight > 0.002)
            ? computeSurfaceWetness(vWorldPos, surfN)
@@ -134,42 +216,180 @@ export function applySurfacePhysicsShader(material, options = {}) {
            ? structuralCrackField(vSamplePos, uDamage, uStress)
            : 0.0;
 
-         // Ceiling soot gradient
-         if (uSootLevel > 0.004) {
-           float relH = clamp((vWorldPos.y - uFloorBaseY) / uCeilingHeight, 0.0, 1.0);
-           float sootMask = smoothstep(0.35, 1.0, relH) * uSootLevel * (0.65 + 0.35 * surfN);
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.038, 0.038, 0.044), clamp(sootMask, 0.0, 0.92));
+         // Persistent & dynamic charring state reused in roughness, normal relief, and emissive fissures
+         float surfChar = 0.0;
+         float surfCharHeight = 0.0;
+         float surfCharFissure = 0.0;
+         float surfCharCell = 0.5;
+         float surfCharHeat = uEmberGlow;
+         float surfAshMask = 0.0;
+
+         float relH = clamp((vWorldPos.y - uFloorBaseY) / uCeilingHeight, 0.0, 1.0);
+         float isVertical = 1.0 - smoothstep(0.35, 0.65, abs(wNorm.y));
+         float isCeilingUnderside = smoothstep(0.25, 0.60, -wNorm.y);
+         float isFloorTop = smoothstep(0.25, 0.60, wNorm.y);
+
+         // Detect exterior wall face vs interior wall face for realistic window-venting soot brows & heat bleed-through
+         float isExteriorFace = 0.0;
+         ${isFurniture ? '' : `
+         if (isVertical > 0.25) {
+           float radLen = length(charLocalXZ);
+           if (radLen > 0.5) {
+             isExteriorFace = smoothstep(0.15, 0.55, dot(normalize(wNorm.xz + vec2(1e-5)), charLocalXZ / radLen));
+           }
+         }
+         `}
+
+         // 1. Feathery turbulent soot deposition (airborne floorSoot + persistent baked-on wall/ceiling soot plumes)
+         float persistentSoot = max(charMapVal.b, belowCharVal.b * isCeilingUnderside);
+         if (uSootLevel > 0.004 || persistentSoot > 0.004) {
+           vec3 sootCoord = vec3(vSamplePos.x * 2.4, vSamplePos.y * (isVertical > 0.5 ? 0.85 : 2.4), vSamplePos.z * 2.4);
+           float sootPlumeN = fbm3D(sootCoord);
+           float streakN = noise3D(vec3(vSamplePos.x * 8.2, vSamplePos.y * 2.1, vSamplePos.z * 8.2));
+           float verticalRamp = smoothstep(0.18, 0.96, relH + (sootPlumeN - 0.5) * 0.42);
+           float airSoot = uSootLevel * mix(0.22, 1.0, verticalRamp) * (0.55 + 0.45 * sootPlumeN);
+           float bakedSoot = persistentSoot * mix(0.45, 1.05, isCeilingUnderside > 0.5 ? 1.0 : verticalRamp) * (0.60 + 0.40 * streakN);
+           // Exterior walls get concentrated rising soot-lick "brows" above window openings, muted lower down
+           float extSootMult = mix(1.0, mix(0.22, 0.88, smoothstep(0.42, 0.88, relH + (sootPlumeN - 0.5) * 0.25)), isExteriorFace);
+           float sootMask = clamp(max(airSoot, bakedSoot) * extSootMult, 0.0, 0.92);
+           // Realistic warm-umber thin soot edge transitioning into dark velvety carbon soot
+           vec3 thinSootCol = vec3(0.11, 0.088, 0.072);
+           vec3 deepSootCol = vec3(0.032, 0.030, 0.034);
+           vec3 sootCol = mix(thinSootCol, deepSootCol, smoothstep(0.12, 0.65, sootMask));
+           diffuseColor.rgb = mix(diffuseColor.rgb, sootCol, sootMask);
          }
 
-         // Localized porous wetness darkening (damp wood/plaster darkens; metals less porous)
+         // 2. Dynamic multi-zone procedural charring (pyrolysis halo -> alligator scales -> calcined ash -> blistering)
+         float spatialChar = 0.0;
+         float spatialHeat = 0.0;
+         if (mapAny > 0.004) {
+           float floorFootprint = charMapVal.r;
+           float wallPlume = max(
+             floorFootprint * smoothstep(0.0, 0.25, 1.0 - relH * 0.45),
+             charMapVal.a * smoothstep(0.20, 0.95, relH)
+           );
+           float archChar = isCeilingUnderside > 0.5
+             ? belowCharVal.a
+             : (isFloorTop > 0.5 ? floorFootprint : wallPlume);
+           // Exterior face chars strongly from high heat/venting above windows & blasts, subtly through intact lower masonry
+           float extCharMult = mix(1.0, mix(0.28, 0.82, smoothstep(0.48, 0.92, relH)), isExteriorFace);
+           spatialChar = archChar * extCharMult;
+           float rawHeat = isCeilingUnderside > 0.5 ? belowCharVal.g : charMapVal.g;
+           spatialHeat = rawHeat * mix(1.0, 0.45 + 0.45 * smoothstep(0.45, 0.9, relH), isExteriorFace);
+         }
+
+         float rawBurn = max(uBurnAmount * mix(1.0, mix(0.55, 0.92, smoothstep(0.35, 0.85, relH)), isExteriorFace), spatialChar);
+         surfCharHeat = clamp(max(uEmberGlow * mix(1.0, 0.65, isExteriorFace), spatialHeat), 0.0, 1.0);
+
+         if (rawBurn > 0.008) {
+           // Organic flame-licked domain-warped FBM breakup (stretched vertically on walls like buoyant flame tongues)
+           vec3 burnCoord = vec3(
+             vSamplePos.x * 2.25,
+             vSamplePos.y * (isVertical > 0.5 ? 0.95 : 2.25),
+             vSamplePos.z * 2.25
+           );
+           float macroWarp = fbm3D(burnCoord);
+           float microGrit = noise3D(vSamplePos * 19.5);
+           float flameEdge = rawBurn * 1.24 + (macroWarp - 0.46) * 0.52 + (surfN - 0.5) * 0.18;
+           float charProgress = clamp(flameEdge, 0.0, 1.0);
+           surfChar = smoothstep(0.16, 0.84, charProgress);
+
+           // Dominant-axis 2D Voronoi for authentic alligatoring (elongated along wood grain for timber, polygonal for plaster)
+           vec3 an = abs(vSampleNormal);
+           vec2 planarUv = an.y > 0.6
+             ? vSamplePos.xz
+             : (an.x > 0.6 ? vSamplePos.zy : vSamplePos.xy);
+           float isWoodSurf = (uSurfaceType > 0.5 && uSurfaceType < 1.5) ? 1.0 : 0.0;
+           float isConcreteSurf = (uSurfaceType > 1.5 && uSurfaceType < 2.5) ? 1.0 : 0.0;
+           float isSoftSurf = (uSurfaceType > 2.5) ? 1.0 : 0.0;
+
+           // Scale & aspect ratio tailored per material class
+           vec2 cellScale = isWoodSurf > 0.5
+             ? vec2(11.5, 22.0)
+             : (isSoftSurf > 0.5 ? vec2(15.0, 15.0) : (isConcreteSurf > 0.5 ? vec2(7.5, 7.5) : vec2(9.2, 11.4)));
+           vec2 cellWarp = vec2(macroWarp - 0.5, surfN - 0.5) * 1.15;
+           vec3 vor = voronoiChar(planarUv * cellScale + cellWarp);
+           float edgeDist = vor.x;
+           float cellId = vor.y;
+           float centerDist = vor.z;
+           surfCharCell = cellId;
+
+           // Deep fissures widen progressively as char deepens
+           float fissureW = mix(0.055, 0.165, surfChar) * (0.85 + 0.35 * isWoodSurf);
+           float fissureMask = (1.0 - smoothstep(0.01, fissureW, edgeDist)) * smoothstep(0.14, 0.58, charProgress);
+           surfCharFissure = fissureMask;
+
+           // Raised domed alligator plates + scorch-zone blistering/peeling heightfield for tactile normal relief
+           float plateDome = smoothstep(0.0, fissureW * 1.35, edgeDist) * (0.72 + 0.28 * cellId) * (1.0 - centerDist * 0.32);
+           float blisterBand = smoothstep(0.08, 0.32, charProgress) * (1.0 - smoothstep(0.45, 0.82, charProgress));
+           float blisterBump = (1.0 - smoothstep(0.0, 0.42, centerDist)) * blisterBand * (1.0 - isWoodSurf * 0.55);
+           surfCharHeight = (plateDome * surfChar * 0.85 + blisterBump * 0.48 + microGrit * 0.18 * surfChar) - fissureMask * 0.65;
+
+           // Zone A: Thermal pyrolysis / toasted amber-umber scorch halo ahead of black carbon front
+           float scorchBand = smoothstep(0.04, 0.36, charProgress) * (1.0 - smoothstep(0.44, 0.78, charProgress));
+           vec3 warmToast = mix(diffuseColor.rgb * vec3(0.52, 0.30, 0.15), vec3(0.17, 0.082, 0.036), 0.55);
+           diffuseColor.rgb = mix(diffuseColor.rgb, warmToast, scorchBand * 0.82);
+
+           // Zone B: Plaster/paint peeling & calcined spalled substrate exposure on walls & concrete
+           float spallPatch = 0.0;
+           if (isWoodSurf < 0.5 && isSoftSurf < 0.5) {
+             spallPatch = smoothstep(0.56, 0.78, cellId) * smoothstep(0.28, 0.72, charProgress) * smoothstep(0.08, 0.24, edgeDist);
+             vec3 rawSubstrate = mix(vec3(0.24, 0.215, 0.195), vec3(0.14, 0.13, 0.125), surfChar) * (0.78 + 0.42 * microGrit);
+             diffuseColor.rgb = mix(diffuseColor.rgb, rawSubstrate, spallPatch * 0.62);
+           }
+
+           // Zone C: Multi-toned carbonized charcoal scales + pitch-black recessed fissures (micro-AO)
+           vec3 scaleDark = vec3(0.022, 0.020, 0.020);
+           vec3 scaleGraphite = isWoodSurf > 0.5
+             ? vec3(0.072, 0.064, 0.058)
+             : vec3(0.062, 0.058, 0.056);
+           vec3 carbonCol = mix(scaleDark, scaleGraphite, clamp(cellId * 0.68 + microGrit * 0.38, 0.0, 1.0));
+           // Darken deep crevices strongly for crisp alligator scale readability
+           carbonCol = mix(carbonCol, vec3(0.008, 0.007, 0.007), fissureMask * 0.90);
+           float carbonBlend = smoothstep(0.22, 0.74, charProgress) * (1.0 - spallPatch * 0.42);
+           diffuseColor.rgb = mix(diffuseColor.rgb, carbonCol, carbonBlend);
+
+           // Zone D: Calcined pale-gray ash flecks & flaky burnt crust at heavy burn (washed away when wet!)
+           float ashDrive = smoothstep(0.52, 0.96, charProgress) * (0.55 + 0.45 * isFloorTop + 0.25 * isSoftSurf);
+           float ashPattern = smoothstep(0.54, 0.86, cellId * 0.6 + microGrit * 0.55) * (1.0 - fissureMask * 0.75);
+           surfAshMask = clamp(ashDrive * ashPattern * (1.0 - surfWet * 0.82), 0.0, 0.78);
+           vec3 ashCol = mix(vec3(0.26, 0.245, 0.235), vec3(0.40, 0.375, 0.355), microGrit);
+           diffuseColor.rgb = mix(diffuseColor.rgb, ashCol, surfAshMask * 0.62);
+         }
+
+         // Localized porous wetness darkening (damp wood/plaster & wet charcoal darken richly; metals less porous)
          if (surfWet > 0.004) {
            float porosity = mix(0.58, 0.18, metalness);
+           porosity = mix(porosity, 0.46, surfChar);
            diffuseColor.rgb *= (1.0 - porosity * surfWet);
-         }
-
-         // Charring
-         if (uBurnAmount > 0.004) {
-           float charMask = smoothstep(0.1, 0.9, uBurnAmount * (0.6 + 0.5 * surfN));
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.018, 0.018), charMask);
          }
 
          // Progressive structural fracture cracks & plaster/masonry spalling
          if (surfCrack > 0.01) {
            float spallHalo = smoothstep(0.05, 0.45, surfCrack) * clamp(uDamage * 1.15 + uStress * 0.35, 0.0, 1.0);
-           vec3 spallCol = vec3(0.36, 0.35, 0.34) * (0.8 + 0.35 * surfN);
+           vec3 spallCol = mix(vec3(0.36, 0.35, 0.34), vec3(0.14, 0.13, 0.125), surfChar * 0.72) * (0.8 + 0.35 * surfN);
            diffuseColor.rgb = mix(diffuseColor.rgb, spallCol, spallHalo * 0.55);
            float deepFissure = smoothstep(0.45, 0.92, surfCrack);
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.033, 0.038), deepFissure * 0.92);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.023, 0.026), deepFissure * 0.92);
          }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         if (surfWet > 0.004) {
-           roughnessFactor = mix(roughnessFactor, 0.075, surfWet);
+         if (surfChar > 0.01 || surfCrack > 0.01) {
+           // Raised carbonized graphite/charcoal scale crowns have subtle satiny luster (0.64-0.78) catching firelight,
+           // while deep char crevices and powdery ash stay ultra-matte (0.94-0.98)
+           float scaleRough = mix(0.64, 0.80, surfCharCell);
+           float charRough = mix(scaleRough, 0.97, clamp(max(surfCharFissure, surfAshMask * 1.15), 0.0, 1.0));
+           roughnessFactor = mix(roughnessFactor, charRough, clamp(surfChar, 0.0, 1.0));
+           if (surfCrack > 0.01) {
+             roughnessFactor = mix(roughnessFactor, 0.96, clamp(surfCrack, 0.0, 1.0));
+           }
          }
-         if (uBurnAmount > 0.004 || surfCrack > 0.01) {
-           roughnessFactor = mix(roughnessFactor, 0.95, clamp(max(uBurnAmount, surfCrack), 0.0, 1.0));
+         if (surfWet > 0.004) {
+           // Wet charred charcoal gleams darkly under moonlight and firelight
+           float wetTargetRough = mix(0.075, 0.14, surfChar * 0.7);
+           roughnessFactor = mix(roughnessFactor, wetTargetRough, surfWet);
          }`
       )
       .replace(
@@ -178,6 +398,12 @@ export function applySurfacePhysicsShader(material, options = {}) {
          // Flatten micro-bump under pooled water film for glossy puddle reflections
          if (surfWet > 0.05) {
            normal = normalize(mix(normal, nonPerturbedNormal, surfWet * 0.65));
+         }
+         // Tactile screen-space micro-relief for alligator char scales, paint blisters, and recessed char fissures
+         vec2 charGrad = clamp(vec2(dFdx(surfCharHeight), dFdy(surfCharHeight)), vec2(-0.35), vec2(0.35));
+         if (surfChar > 0.02) {
+           float reliefGain = mix(2.35, 1.25, surfWet * 0.75) * smoothstep(0.02, 0.32, surfChar);
+           normal = normalize(normal + vec3(charGrad, 0.0) * reliefGain);
          }
          // Screen-space beveled normal perturbation along deep structural cracks
          if (uDamage > 0.04 || uStress > 0.055) {
@@ -191,12 +417,24 @@ export function applySurfacePhysicsShader(material, options = {}) {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-         if (uEmberGlow > 0.004 || (surfCrack > 0.01 && uBurnAmount > 0.04)) {
-           float emberCrack = uEmberGlow > 0.004 ? smoothstep(0.45, 0.78, noise3D(vSamplePos * 18.0)) : 0.0;
-           float pulse = 0.75 + 0.25 * sin(uTime * 7.5 + surfN * 6.283);
-           vec3 emberCol = vec3(1.0, 0.28, 0.03) * uEmberGlow * emberCrack * pulse * 2.8 * (1.0 - surfWet * 0.85);
-           float hotFissure = surfCrack * clamp(uEmberGlow * 0.85 + uBurnAmount * 0.45, 0.0, 1.0);
-           emberCol += vec3(1.0, 0.34, 0.05) * hotFissure * pulse * 1.6 * (1.0 - surfWet * 0.9);
+         if (surfCharHeat > 0.008 || (surfCrack > 0.01 && surfChar > 0.08)) {
+           // Buoyant rising draft wave + slow organic breathing pulse across smoldering fissures
+           float draftWave = noise3D(vSamplePos * 3.6 + vec3(0.0, -uTime * 0.72, uTime * 0.24));
+           float fineFlicker = 0.72 + 0.28 * sin(uTime * 6.8 + surfCharCell * 19.0 + draftWave * 6.283);
+           float quench = 1.0 - surfWet * 0.94;
+
+           // Embers anchor deep inside alligatoring char fissures & active creeping pyrolysis edges
+           float microEmberN = noise3D(vSamplePos * 16.5 + vec3(0.0, -uTime * 0.18, 0.0));
+           float fissureEmber = max(surfCharFissure * 1.15, smoothstep(0.56, 0.84, microEmberN) * surfChar * 0.62);
+           float activeRim = smoothstep(0.14, 0.42, surfChar) * (1.0 - smoothstep(0.52, 0.88, surfChar)) * smoothstep(0.46, 0.78, draftWave);
+           float emberIntensity = clamp((fissureEmber + activeRim * 0.55) * surfCharHeat * (0.58 + 0.65 * draftWave), 0.0, 1.0);
+
+           vec3 emberCol = emberBlackbody(emberIntensity) * emberIntensity * fineFlicker * 2.55 * quench;
+
+           // Deep structural cracks glow incandescent when heated by compartment fire
+           float hotCrack = surfCrack * clamp(surfCharHeat * 0.92 + surfChar * 0.35, 0.0, 1.0) * (0.65 + 0.35 * draftWave);
+           emberCol += emberBlackbody(clamp(hotCrack * 1.15, 0.0, 1.0)) * hotCrack * fineFlicker * 1.9 * quench;
+
            totalEmissiveRadiance += emberCol;
          }`
       );

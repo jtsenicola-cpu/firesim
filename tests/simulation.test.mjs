@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
 import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
+import { CharField } from '../char-field.js';
 import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
 import {
   WATER_DENSITY,
@@ -1733,6 +1734,71 @@ test('indoor-to-outdoor breach outflow and outdoor-to-indoor flooding conserve p
   assert.ok(houseF0.getPhysicalVolume() > 0.01, 'House Floor 0 should accumulate inflowing outdoor water');
   assert.ok(Math.abs(afterFloodVol - beforeFloodVol) < 1e-4, `Physical volume must be conserved during outdoor->indoor flooding: ${beforeFloodVol} -> ${afterFloodVol}`);
 });
+
+test('CharField accumulates localized irreversible char, wider ceiling-jet plumes, window vents, and water-quenched ember heat', () => {
+  const cf = new CharField(8.4, 6.0, 32, 24);
+  assert.equal(cf.isActive(), false, 'Fresh CharField should start idle');
+  assert.equal(cf.stepCompartmentThermal(22, 0, null, 0.03), false, 'Cool untouched CharField should not mark texture dirty');
+
+  // Burn a localized fire at (-1.8, 0.6) for 5 seconds
+  for (let i = 0; i < 100; i++) {
+    cf.stampFireSource(-1.8, 0.6, 620, 1.0, 1.35, 0.05);
+    cf.stepCompartmentThermal(180, 0.05, null, 0.05);
+  }
+  assert.equal(cf.isActive(), true);
+  const atFire = cf.sampleAt(-1.8, 0.6);
+  const midRing = cf.sampleAt(-0.1, 0.6); // 1.7m away -> inside ceiling-jet/soot, outside direct floor char
+  const farCorner = cf.sampleAt(3.4, -2.2);
+
+  assert.ok(atFire.char > 0.35, `Direct fire footprint must accumulate strong char, got ${atFire.char}`);
+  assert.ok(atFire.heat > 0.45, `Active fire footprint must excite glowing ember heat, got ${atFire.heat}`);
+  assert.ok(midRing.ceilingChar > midRing.char, `Ceiling-jet char (${midRing.ceilingChar}) must spread wider than floor char (${midRing.char})`);
+  assert.ok(farCorner.char < 0.01, `Distant corner should remain uncharred before flashover, got ${farCorner.char}`);
+
+  // Verify RGBA byte packing matches sampled values
+  assert.ok(cf.rgbaData.some((v) => v > 100), 'RGBA DataTexture buffer must contain packed non-zero char/heat bytes');
+
+  // Quench fire location with localized water wetness: ember heat drops rapidly while char stays irreversible
+  const wg = new WaterGrid(8.0, 5.6, 32, 24);
+  wg.addWaterAt(-1.8, 0.6, 1.4);
+  wg.step(0.03, null, 22);
+  const charBeforeQuench = atFire.char;
+  const heatBeforeQuench = atFire.heat;
+  for (let i = 0; i < 30; i++) {
+    cf.stepCompartmentThermal(40, 0.02, wg, 0.05);
+  }
+  const afterQuench = cf.sampleAt(-1.8, 0.6);
+  assert.ok(afterQuench.char >= charBeforeQuench - 1e-6, `Charring must be irreversible after water quenching (${charBeforeQuench} -> ${afterQuench.char})`);
+  assert.ok(afterQuench.heat < heatBeforeQuench * 0.15, `Water wetness must rapidly quench glowing ember heat (${heatBeforeQuench} -> ${afterQuench.heat})`);
+
+  // Window vent & blast scorch stamping
+  cf.stampWindowVent(3.8, 2.7, 520, 0.65, 0.5);
+  const atWin = cf.sampleAt(3.8, 2.7);
+  assert.ok(atWin.soot > 0.02 && atWin.ceilingChar > 0.01, 'Broken venting window should deposit soot and upper scorch');
+
+  cf.stampBlastScorch(1.5, -1.2, 2.2, 0.9);
+  const dirtyAfterBlast = cf.stepCompartmentThermal(120, 0.1, null, 0.03);
+  const atBlast = cf.sampleAt(1.5, -1.2);
+  assert.equal(dirtyAfterBlast, true, 'Blast scorch must mark CharField texture dirty for GPU upload');
+  assert.ok(atBlast.char > 0.65 && atBlast.heat > 0.7, `Blast scorch should leave heavy char (${atBlast.char}) and hot embers (${atBlast.heat})`);
+});
+
+test('upgraded procedural charring shader and building materials maintain Three.js r160 compatibility', () => {
+  const shadersSrc = fs.readFileSync(new URL('../shaders.js', import.meta.url), 'utf8');
+  assert.ok(shadersSrc.includes('vec3 voronoiChar('), 'shaders.js should define procedural Voronoi alligatoring char field');
+  assert.ok(shadersSrc.includes('vec3 emberBlackbody('), 'shaders.js should define blackbody ember temperature color ramp');
+  assert.ok(shadersSrc.includes('uniform sampler2D uCharMap;'), 'shaders.js should bind spatial uCharMap');
+  assert.ok(shadersSrc.includes('uniform sampler2D uBelowCharMap;'), 'shaders.js should bind uBelowCharMap for ceiling undersides');
+  assert.ok(shadersSrc.includes('dFdx(surfCharHeight)'), 'shaders.js should perturb normals with char relief derivatives');
+  assert.ok(!shadersSrc.includes('geometryNormal'), 'shaders.js must never reference undeclared geometryNormal in r160');
+
+  const buildingSrc = fs.readFileSync(new URL('../building.js', import.meta.url), 'utf8');
+  assert.ok(buildingSrc.includes('surfaceType: 0'), 'building.js should tag plaster walls as surfaceType 0');
+  assert.ok(buildingSrc.includes('surfaceType: 1'), 'building.js should tag wood slabs/trims/doors as surfaceType 1');
+  assert.ok(buildingSrc.includes('surfaceType: 2'), 'building.js should tag concrete/tar roof as surfaceType 2');
+  assert.ok(buildingSrc.includes('isRoof: true'), 'building.js should register roof in floorSurfaces for ceiling-jet charring');
+});
+
 
 
 

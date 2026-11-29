@@ -206,7 +206,6 @@ export function buildBuilding(scene, options = {}) {
   let blockId = options.startBlockId ?? 0;
 
   const { woodTex, walnutTex, birchTex, cardboardTex, metalTex, metalBump, plasterTex } = getSharedTextures();
-  const trimMat = new THREE.MeshStandardMaterial({ color: theme.trimColor, roughness: 0.45 });
   const doorWoodMat = new THREE.MeshStandardMaterial({
     color: 0x5c3a21,
     map: walnutTex.map,
@@ -214,9 +213,27 @@ export function buildBuilding(scene, options = {}) {
     bumpScale: 0.015,
     roughness: 0.56
   });
+  const doorUniforms = applySurfacePhysicsShader(doorWoodMat, {
+    floorBaseY: 0,
+    ceilingHeight: FLOOR_HEIGHT,
+    offsetX,
+    offsetZ,
+    surfaceType: 1
+  });
+  floorSurfaces.push({ houseIndex, floor: 0, uniforms: doorUniforms, isFloorSlab: false });
 
   for (let f = 0; f < NUM_FLOORS; f++) {
     const baseY = f * FLOOR_HEIGHT;
+
+    const trimMat = new THREE.MeshStandardMaterial({ color: theme.trimColor, roughness: 0.45 });
+    const trimUniforms = applySurfacePhysicsShader(trimMat, {
+      floorBaseY: baseY,
+      ceilingHeight: FLOOR_HEIGHT,
+      offsetX,
+      offsetZ,
+      surfaceType: 1
+    });
+    floorSurfaces.push({ houseIndex, floor: f, uniforms: trimUniforms, isFloorSlab: false });
 
     const createSlabMat = () => {
       const mat = new THREE.MeshStandardMaterial({
@@ -230,7 +247,8 @@ export function buildBuilding(scene, options = {}) {
         floorBaseY: baseY,
         ceilingHeight: FLOOR_HEIGHT,
         offsetX,
-        offsetZ
+        offsetZ,
+        surfaceType: 1
       });
       floorSurfaces.push({ houseIndex, floor: f, uniforms, isFloorSlab: true });
       return { mat, uniforms };
@@ -248,7 +266,8 @@ export function buildBuilding(scene, options = {}) {
         floorBaseY: baseY,
         ceilingHeight: FLOOR_HEIGHT,
         offsetX,
-        offsetZ
+        offsetZ,
+        surfaceType: 0
       });
       floorSurfaces.push({ houseIndex, floor: f, uniforms, isFloorSlab: false });
       return { mat, uniforms };
@@ -638,8 +657,10 @@ export function buildBuilding(scene, options = {}) {
     floorBaseY: NUM_FLOORS * FLOOR_HEIGHT,
     ceilingHeight: FLOOR_HEIGHT,
     offsetX,
-    offsetZ
+    offsetZ,
+    surfaceType: 2
   });
+  floorSurfaces.push({ houseIndex, floor: NUM_FLOORS - 1, uniforms: roofUniforms, isFloorSlab: false, isRoof: true });
   // Merge roof slab + perimeter parapet coping into 1 draw call
   const roofGeom = mergeBoxPieces([
     { x: 0, y: 0, z: 0, w: 8.35, h: 0.22, d: 5.95 },
@@ -654,9 +675,11 @@ export function buildBuilding(scene, options = {}) {
   roof.receiveShadow = true;
 
   if (theme.roofFeature === 'chimney') {
+    const chimneyMat = new THREE.MeshStandardMaterial({ color: 0x6b3a2e, roughness: 0.92 });
+    applySurfacePhysicsShader(chimneyMat, { sharedUniforms: roofUniforms, surfaceType: 2 });
     const chimney = new THREE.Mesh(
       new THREE.BoxGeometry(0.95, 1.35, 0.95),
-      new THREE.MeshStandardMaterial({ color: 0x6b3a2e, roughness: 0.92 })
+      chimneyMat
     );
     chimney.position.set(2.4, 0.76, -1.65);
     chimney.castShadow = true;
@@ -929,12 +952,17 @@ function makeFlammableNode(scene, group, opts, ctx = null) {
   }
 
   const mat = new THREE.MeshStandardMaterial(matOpts);
+  const mType = opts.materialType ?? 'wood';
+  const furnSurfaceType = (mType === 'fabric' || mType === 'leather' || mType === 'foam' || mType === 'foliage')
+    ? 3
+    : ((mType === 'metal' || mType === 'ceramic' || mType === 'electronics') ? 2 : 1);
   const uniforms = applySurfacePhysicsShader(mat, {
     floorBaseY: opts.floor * FLOOR_HEIGHT,
     ceilingHeight: FLOOR_HEIGHT,
     offsetX,
     offsetZ,
-    isFurniture: true
+    isFurniture: true,
+    surfaceType: furnSurfaceType
   });
 
   const item = {
