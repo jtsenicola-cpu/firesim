@@ -5,6 +5,7 @@
 
 export const COLLAPSE_HEAT_THRESHOLD = 460;
 export const SUPPORT_RATIO_THRESHOLD = 0.42;
+export const LOCAL_SUPPORT_SPAN = 3.8;
 
 /**
  * Applies localized damage to a structural block/panel.
@@ -86,10 +87,39 @@ export function stepStructuralIntegrity({
     b.sagAmount = Math.max(integritySag, warningSag);
   }
 
-  // Cascade structural collapse upward: floor f's walls support floor f+1 (and roof on top floor)
+  // Cascade structural collapse upward:
+  // 1) Localized load-path check (if blocks have spatial coordinates, an upper block loses support
+  //    when no intact load-bearing wall remains within LOCAL_SUPPORT_SPAN on floor f)
+  // 2) Floor-wide support ratio check (< SUPPORT_RATIO_THRESHOLD)
   const collapsedFloors = new Array(numFloors).fill(false);
   for (let f = 0; f < numFloors; f++) {
     const ratio = supportRatios[f];
+    const intactWallsOnF = [];
+    let hasSpatialWalls = false;
+    for (let i = 0; i < blocks.length; i++) {
+      const w = blocks[i];
+      if (w.floor === f && w.isLoadBearing && (w.origPos || w.mesh)) {
+        hasSpatialWalls = true;
+        if (!w.destroyed && !w.collapsing) {
+          intactWallsOnF.push(w.origPos ?? w.mesh.position);
+        }
+      }
+    }
+
+    const triggerCollapseOnBlock = (b, idx) => {
+      if (stagedCollapse) {
+        b.collapsing = true;
+        b.sagAmount = 1.0;
+        const floorOffset = Math.max(0, b.floor - f);
+        const stagger = (idx % 5) * 0.08 + (b.isSlab ? 0.14 : 0.0) + (b.isRoof ? 0.18 : 0.0);
+        b.collapseDelay = 0.06 + floorOffset * 0.18 + stagger;
+      } else {
+        b.integrity = 0;
+        b.destroyed = true;
+        if (onBlockDestroyed) onBlockDestroyed(b, 'collapse');
+      }
+    };
+
     if (ratio < SUPPORT_RATIO_THRESHOLD) {
       for (let cf = f + 1; cf < numFloors; cf++) collapsedFloors[cf] = true;
       let triggeredNewCollapse = false;
@@ -101,23 +131,39 @@ export function stepStructuralIntegrity({
         const isUpperStructure = b.floor >= f + 1;
         if (isUpperStructure || isRoofOnTop) {
           triggeredNewCollapse = true;
-          if (stagedCollapse) {
-            b.collapsing = true;
-            b.sagAmount = 1.0;
-            const floorOffset = Math.max(0, b.floor - f);
-            const stagger = (i % 5) * 0.08 + (b.isSlab ? 0.14 : 0.0) + (b.isRoof ? 0.18 : 0.0);
-            b.collapseDelay = 0.06 + floorOffset * 0.18 + stagger;
-          } else {
-            b.integrity = 0;
-            b.destroyed = true;
-            if (onBlockDestroyed) onBlockDestroyed(b, 'collapse');
-          }
+          triggerCollapseOnBlock(b, i);
         }
       }
       if (triggeredNewCollapse && onFloorCollapse) {
         onFloorCollapse(f + 1 < numFloors ? f + 1 : f);
       }
       break;
+    } else if (hasSpatialWalls && totalSupport[f] > 0) {
+      let triggeredLocal = false;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (b.destroyed || b.collapsing) continue;
+        const isRoofOnTop = b.isRoof && b.floor >= f;
+        const isUpperStructure = b.floor >= f + 1;
+        if (!isUpperStructure && !isRoofOnTop) continue;
+        const bPos = b.origPos ?? b.mesh?.position;
+        if (!bPos) continue;
+        let hasLocalSupport = false;
+        for (let k = 0; k < intactWallsOnF.length; k++) {
+          const wp = intactWallsOnF[k];
+          if (Math.hypot(bPos.x - wp.x, bPos.z - wp.z) <= LOCAL_SUPPORT_SPAN) {
+            hasLocalSupport = true;
+            break;
+          }
+        }
+        if (!hasLocalSupport) {
+          triggeredLocal = true;
+          triggerCollapseOnBlock(b, i);
+        }
+      }
+      if (triggeredLocal && onFloorCollapse) {
+        onFloorCollapse(f + 1 < numFloors ? f + 1 : f);
+      }
     }
   }
 

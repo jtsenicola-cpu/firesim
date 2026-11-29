@@ -371,6 +371,51 @@ test('localized floor wetness tracks puddles, dries under heat, and boiling gene
   assert.ok(grid.wetness[izWet * grid.nx + ixWet] < wetAtPuddle, 'Hot floor should dry residual wetness over time');
 });
 
+test('WaterGrid blocks flow through wall/furniture obstacles and spills off open edges', () => {
+  const upper = new WaterGrid();
+  const lower = new WaterGrid();
+  // Block a vertical wall across x = [0.0, 0.5], z = [-2.8, 2.8]
+  upper.setObstacleRect(0.0, 0.5, -2.8, 2.8, true);
+  upper.addWaterAt(-1.0, 0.0, 0.9);
+  for (let i = 0; i < 60; i++) upper.step(0.02, null, 22);
+
+  assert.equal(upper.getDepthAt(0.25, 0.0), 0, 'Blocked wall cell should remain dry');
+  assert.equal(upper.getDepthAt(1.2, 0.0), 0, 'Water should not pass through sealed obstacle wall');
+
+  // Open left edge and verify water drains off the open slab edge onto lowerGrid
+  upper.setOpenEdges({ left: true });
+  upper.addWaterAt(-3.6, 0.0, 0.8);
+  let sawEdgeSpill = false;
+  for (let i = 0; i < 40; i++) {
+    upper.step(0.03, lower, 22);
+    if (upper.spillPoints.some((sp) => sp.isEdge)) sawEdgeSpill = true;
+  }
+  assert.equal(sawEdgeSpill, true, 'Open edge should emit edge spilloff');
+  assert.ok(lower.getTotalVolume() > 0.05, 'Lower floor should catch water spilling off open edge');
+});
+
+test('localized spatial load-path collapse drops unsupported side while preserving supported side', () => {
+  const blocks = [
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -3.5, y: 1.4, z: 0 } },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 3.5, y: 1.4, z: 0 } },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 3.5, y: 1.4, z: 2.0 } },
+    { id: 3, floor: 1, isLoadBearing: false, isSlab: true, integrity: 1.0, destroyed: false, origPos: { x: -3.2, y: 2.7, z: 0 } },
+    { id: 4, floor: 1, isLoadBearing: false, isSlab: true, integrity: 1.0, destroyed: false, origPos: { x: 3.2, y: 2.7, z: 0 } }
+  ];
+
+  // Destroy only the left-side wall (2/3 = 0.67 >= 0.42 floor-wide, so global collapse shouldn't trigger)
+  damageBlock(blocks[0], 1.0);
+  stepStructuralIntegrity({
+    dt: 0.016,
+    blocks,
+    floorTemps: [22, 22, 22],
+    numFloors: 3
+  });
+
+  assert.equal(blocks[3].destroyed, true, 'Unsupported left upper slab should collapse locally');
+  assert.equal(blocks[4].destroyed, false, 'Supported right upper slab should remain intact');
+});
+
 
 
 

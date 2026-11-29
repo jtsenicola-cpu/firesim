@@ -356,8 +356,38 @@ const billboardGeom = new THREE.PlaneGeometry(1, 1);
 
 const particles = [];
 const debrisShards = [];
+const MAX_RUBBLE = 260;
 const rubbleChunks = [];
 const rubbleGeom = new THREE.BoxGeometry(0.28, 0.22, 0.24);
+const rubbleInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.05 });
+const rubbleInstMesh = new THREE.InstancedMesh(rubbleGeom, rubbleInstMat, MAX_RUBBLE);
+rubbleInstMesh.castShadow = true;
+rubbleInstMesh.receiveShadow = true;
+rubbleInstMesh.userData.noRaycast = true;
+rubbleInstMesh.frustumCulled = false;
+rubbleInstMesh.count = 0;
+scene.add(rubbleInstMesh);
+const _rubbleMat4 = new THREE.Matrix4();
+const _rubbleEuler = new THREE.Euler();
+
+function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin, bodyId }) {
+  if (rubbleChunks.length >= MAX_RUBBLE) {
+    const oldest = rubbleChunks.shift();
+    physics.removeDynamicBody(oldest.bodyId);
+  }
+  rubbleChunks.push({
+    pos,
+    quat,
+    scale,
+    color: new THREE.Color(colorHex),
+    bodyId,
+    halfH,
+    radius,
+    vel,
+    spin,
+    settled: false
+  });
+}
 const shardGeom = new THREE.PlaneGeometry(0.16, 0.16);
 const shardMat = new THREE.MeshPhysicalMaterial({
   color: 0xe0f2fe,
@@ -397,7 +427,7 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
   // 1. Wake up any settled rubble/remnants at or above this block's floor so nothing ever floats
   const wakeY = block.floor * FLOOR_HEIGHT - 0.1;
   for (const r of rubbleChunks) {
-    if (r.mesh.position.y >= wakeY) r.settled = false;
+    if (r.pos.y >= wakeY) r.settled = false;
   }
   for (const rem of remnantMeshes) {
     if (rem.mesh.position.y >= wakeY) {
@@ -500,22 +530,10 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
     }
   }
 
-  // 2. Spawn persistent volumetric rubble chunks across the full block dimensions (larger planks for floor slabs)
+  // 2. Spawn persistent volumetric rubble chunks across the full block dimensions (batched in InstancedMesh)
   const count = block.isSlab ? 24 : 14;
   for (let i = 0; i < count; i++) {
-    if (rubbleChunks.length >= 260) {
-      const oldest = rubbleChunks.shift();
-      physics.removeDynamicBody(oldest.bodyId);
-      scene.remove(oldest.mesh);
-      oldest.mesh.material.dispose();
-    }
-    const mat = new THREE.MeshStandardMaterial({
-      color: block.isSlab ? (block.isRoof ? 0x334155 : 0x8b5a2b) : (i % 3 === 0 ? 0x64748b : block.color),
-      roughness: 0.88,
-      metalness: 0.05
-    });
-    const mesh = new THREE.Mesh(rubbleGeom, mat);
-    mesh.position.set(
+    const pos = new THREE.Vector3(
       center.x + (Math.random() - 0.5) * w * 0.9,
       center.y + (Math.random() - 0.5) * h * 0.9,
       center.z + (Math.random() - 0.5) * d * 0.9
@@ -523,35 +541,35 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
     const sx = block.isSlab ? (1.8 + Math.random() * 2.2) : (0.6 + Math.random() * 1.2);
     const sy = block.isSlab ? (0.45 + Math.random() * 0.35) : (0.4 + Math.random() * 0.9);
     const sz = block.isSlab ? (1.6 + Math.random() * 2.0) : (0.6 + Math.random() * 1.1);
-    mesh.scale.set(sx, sy, sz);
-    mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.noRaycast = true;
-    scene.add(mesh);
+    const scale = new THREE.Vector3(sx, sy, sz);
+    _rubbleEuler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
 
     const blast = impactPoint
-      ? mesh.position.clone().sub(impactPoint).normalize().multiplyScalar(2.2 + Math.random() * 2.5)
+      ? pos.clone().sub(impactPoint).normalize().multiplyScalar(2.2 + Math.random() * 2.5)
       : new THREE.Vector3((Math.random() - 0.5) * 2.6, Math.random() * 1.2, (Math.random() - 0.5) * 2.6);
     if (impactDir) blast.addScaledVector(impactDir, 1.5);
 
     const spin = new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7);
     const bodyId = physics.addDynamicBox({
-      pos: mesh.position,
-      quat: mesh.quaternion,
+      pos,
+      quat,
       halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
       vel: blast,
       angVel: spin,
       density: block.isSlab ? 1.5 : 1.2
     });
-    rubbleChunks.push({
-      mesh,
-      bodyId,
+    const colorHex = block.isSlab ? (block.isRoof ? 0x334155 : 0x8b5a2b) : (i % 3 === 0 ? 0x64748b : block.color);
+    pushRubbleChunk({
+      pos,
+      quat,
+      scale,
+      colorHex,
       halfH: 0.11 * sy,
       radius: 0.14 * Math.max(sx, sz),
       vel: blast,
       spin,
-      settled: false
+      bodyId
     });
   }
 }
@@ -560,15 +578,7 @@ const remnantMeshes = [];
 
 function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8) {
   for (let i = 0; i < count; i++) {
-    if (rubbleChunks.length >= 240) {
-      const oldest = rubbleChunks.shift();
-      physics.removeDynamicBody(oldest.bodyId);
-      scene.remove(oldest.mesh);
-      oldest.mesh.material.dispose();
-    }
-    const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.9, metalness: 0.05 });
-    const mesh = new THREE.Mesh(rubbleGeom, mat);
-    mesh.position.copy(origin).add(new THREE.Vector3(
+    const pos = origin.clone().add(new THREE.Vector3(
       (Math.random() - 0.5) * spread,
       (Math.random() - 0.5) * spread,
       (Math.random() - 0.5) * spread
@@ -576,29 +586,28 @@ function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8)
     const sx = 0.4 + Math.random() * 0.6;
     const sy = 0.35 + Math.random() * 0.55;
     const sz = 0.4 + Math.random() * 0.6;
-    mesh.scale.set(sx, sy, sz);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.noRaycast = true;
-    scene.add(mesh);
+    const scale = new THREE.Vector3(sx, sy, sz);
+    const quat = new THREE.Quaternion();
     const vel = new THREE.Vector3((Math.random() - 0.5) * 3.5, 0.6 + Math.random() * 2.0, (Math.random() - 0.5) * 3.5);
     const spin = new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
     const bodyId = physics.addDynamicBox({
-      pos: mesh.position,
-      quat: mesh.quaternion,
+      pos,
+      quat,
       halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
       vel,
       angVel: spin,
       density: 1.2
     });
-    rubbleChunks.push({
-      mesh,
-      bodyId,
+    pushRubbleChunk({
+      pos,
+      quat,
+      scale,
+      colorHex,
       halfH: 0.11 * sy,
       radius: 0.14 * Math.max(sx, sz),
       vel,
       spin,
-      settled: false
+      bodyId
     });
   }
 }
@@ -1032,7 +1041,57 @@ function stepSimulation(dt, elapsed) {
     hoseStreamMesh.visible = false;
   }
 
+let waterSyncFrame = 0;
+function syncWaterObstaclesAndEdges() {
+  for (let f = 0; f < NUM_FLOORS; f++) {
+    const wf = waterFloors[f];
+    wf.clearObstacles();
+    let hasLeftWall = false;
+    let hasRightWall = false;
+    let hasBackWall = false;
+    for (const b of structuralBlocks) {
+      if (b.floor !== f || b.destroyed || !b.isLoadBearing || !b.origPos) continue;
+      if (b.origPos.x < -3.7) hasLeftWall = true;
+      else if (b.origPos.x > 3.7) hasRightWall = true;
+      else if (b.origPos.z < -2.6) hasBackWall = true;
+      else {
+        // Interior partition wall blocks water flow until breached
+        wf.setObstacleRect(
+          b.origPos.x - (b.width ?? 1) * 0.5,
+          b.origPos.x + (b.width ?? 1) * 0.5,
+          b.origPos.z - (b.depth ?? 0.2) * 0.5,
+          b.origPos.z + (b.depth ?? 0.2) * 0.5,
+          true
+        );
+      }
+    }
+    wf.setOpenEdges({ left: !hasLeftWall, right: !hasRightWall, back: !hasBackWall, front: false });
+
+    for (const item of flammables) {
+      if (item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.name.startsWith('Stairs ')) continue;
+      if (!/Sofa|Bed|Desk|Table|Console|Bookshelf|Dresser|Workbench|Bench/i.test(item.name)) continue;
+      if (!item.boundsSize || !item.boundsCenter) {
+        const box = new THREE.Box3().setFromObject(item.group);
+        item.boundsSize = new THREE.Vector3();
+        item.boundsCenter = new THREE.Vector3();
+        box.getSize(item.boundsSize);
+        box.getCenter(item.boundsCenter);
+      }
+      wf.setObstacleRect(
+        item.boundsCenter.x - item.boundsSize.x * 0.42,
+        item.boundsCenter.x + item.boundsSize.x * 0.42,
+        item.boundsCenter.z - item.boundsSize.z * 0.42,
+        item.boundsCenter.z + item.boundsSize.z * 0.42,
+        true
+      );
+    }
+  }
+}
+
   // 1. Step 3D shallow-water wave grids, stairwell cascades & cross-floor waterfalls
+  if ((waterSyncFrame++ & 7) === 0) {
+    syncWaterObstaclesAndEdges();
+  }
   waterFloors[2].step(dt, waterFloors[1], floorTemps[2], null, FLOOR_HEIGHT);
   waterFloors[1].step(dt, waterFloors[0], floorTemps[1], waterFloors[2], FLOOR_HEIGHT);
   waterFloors[0].step(dt, null, floorTemps[0], waterFloors[1], FLOOR_HEIGHT);
@@ -1476,11 +1535,13 @@ function stepSimulation(dt, elapsed) {
   const allDebris = [...rubbleChunks, ...remnantMeshes];
   for (let i = 0; i < allDebris.length; i++) {
     const r = allDebris[i];
+    const rPos = r.mesh ? r.mesh.position : r.pos;
+    const rQuat = r.mesh ? r.mesh.quaternion : r.quat;
     if (r.bodyId != null && physics.ready) {
       const st = physics.getBodyState(r.bodyId);
       if (st) {
-        r.mesh.position.set(st.translation.x, st.translation.y, st.translation.z);
-        r.mesh.quaternion.set(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
+        rPos.set(st.translation.x, st.translation.y, st.translation.z);
+        rQuat.set(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
         r.settled = st.sleeping;
       }
       continue;
@@ -1488,12 +1549,20 @@ function stepSimulation(dt, elapsed) {
     if (r.settled) continue;
 
     r.vel.y -= 9.8 * dt;
-    r.mesh.position.addScaledVector(r.vel, dt);
-    r.mesh.rotation.x += r.spin.x * dt;
-    r.mesh.rotation.y += r.spin.y * dt;
-    r.mesh.rotation.z += r.spin.z * dt;
+    rPos.addScaledVector(r.vel, dt);
+    if (r.mesh) {
+      r.mesh.rotation.x += r.spin.x * dt;
+      r.mesh.rotation.y += r.spin.y * dt;
+      r.mesh.rotation.z += r.spin.z * dt;
+    } else {
+      _rubbleEuler.setFromQuaternion(rQuat);
+      _rubbleEuler.x += r.spin.x * dt;
+      _rubbleEuler.y += r.spin.y * dt;
+      _rubbleEuler.z += r.spin.z * dt;
+      rQuat.setFromEuler(_rubbleEuler);
+    }
 
-    let groundY = getSupportingFloorY(r.mesh.position.x, r.mesh.position.y, r.mesh.position.z) + r.halfH;
+    let groundY = getSupportingFloorY(rPos.x, rPos.y, rPos.z) + r.halfH;
     const radA = r.radius ?? 0.22;
 
     // Debris-to-debris collision & stacking against settled/resting debris so chunks don't stack in mid-air
@@ -1501,27 +1570,28 @@ function stepSimulation(dt, elapsed) {
       if (i === j) continue;
       const o = allDebris[j];
       if (!o.settled) continue;
+      const oPos = o.mesh ? o.mesh.position : o.pos;
       const radB = o.radius ?? 0.22;
-      const dx = r.mesh.position.x - o.mesh.position.x;
-      const dz = r.mesh.position.z - o.mesh.position.z;
+      const dx = rPos.x - oPos.x;
+      const dz = rPos.z - oPos.z;
       const distXZ2 = dx * dx + dz * dz;
       const minDist = (radA + radB) * 0.72;
       if (distXZ2 < minDist * minDist) {
-        const dy = r.mesh.position.y - o.mesh.position.y;
-        const stackTop = Math.min(o.mesh.position.y + o.halfH + r.halfH, 2.2);
-        if (dy > 0 && r.mesh.position.y <= stackTop + 0.15) {
+        const dy = rPos.y - oPos.y;
+        const stackTop = Math.min(oPos.y + o.halfH + r.halfH, 2.2);
+        if (dy > 0 && rPos.y <= stackTop + 0.15) {
           groundY = Math.max(groundY, stackTop);
         } else if (Math.abs(dy) < (r.halfH + o.halfH) * 0.85 && distXZ2 > 1e-5) {
           const distXZ = Math.sqrt(distXZ2);
           const push = (minDist - distXZ) * 0.35;
-          r.mesh.position.x += (dx / distXZ) * push;
-          r.mesh.position.z += (dz / distXZ) * push;
+          rPos.x += (dx / distXZ) * push;
+          rPos.z += (dz / distXZ) * push;
         }
       }
     }
 
-    if (r.mesh.position.y <= groundY) {
-      r.mesh.position.y = groundY;
+    if (rPos.y <= groundY) {
+      rPos.y = groundY;
       r.vel.set(r.vel.x * 0.45, Math.abs(r.vel.y) * 0.2, r.vel.z * 0.45);
       r.spin.multiplyScalar(0.45);
       if (r.vel.lengthSq() < 0.04) {
@@ -1530,6 +1600,18 @@ function stepSimulation(dt, elapsed) {
         r.settled = true;
       }
     }
+  }
+
+  rubbleInstMesh.count = rubbleChunks.length;
+  for (let i = 0; i < rubbleChunks.length; i++) {
+    const r = rubbleChunks[i];
+    _rubbleMat4.compose(r.pos, r.quat, r.scale);
+    rubbleInstMesh.setMatrixAt(i, _rubbleMat4);
+    rubbleInstMesh.setColorAt(i, r.color);
+  }
+  if (rubbleChunks.length > 0) {
+    rubbleInstMesh.instanceMatrix.needsUpdate = true;
+    if (rubbleInstMesh.instanceColor) rubbleInstMesh.instanceColor.needsUpdate = true;
   }
 
   for (const surf of floorSurfaces) {

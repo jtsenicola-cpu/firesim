@@ -28,6 +28,8 @@ export class WaterGrid {
     this.wetness = new Float32Array(count); // Persistent floor wetness (0..1)
     this._prevH = new Float32Array(count);
     this.breached = new Uint8Array(count);
+    this.blocked = new Uint8Array(count);
+    this.openEdges = { left: false, right: false, back: false, front: false };
     this.spillPoints = [];
 
     // Multi-frequency deterministic floor micro-relief (0..0.0038m) so small spills form organic puddles
@@ -202,6 +204,28 @@ export class WaterGrid {
     this.breached.fill(0);
   }
 
+  clearObstacles() {
+    this.blocked.fill(0);
+  }
+
+  setObstacleRect(minX, maxX, minZ, maxZ, isBlocked = true) {
+    const val = isBlocked ? 1 : 0;
+    for (let z = 0; z < this.nz; z++) {
+      const wz = ((z + 0.5) / this.nz) * this.depth - this.depth / 2;
+      if (wz < minZ || wz > maxZ) continue;
+      for (let x = 0; x < this.nx; x++) {
+        const wx = ((x + 0.5) / this.nx) * this.width - this.width / 2;
+        if (wx >= minX && wx <= maxX) {
+          this.blocked[z * this.nx + x] = val;
+        }
+      }
+    }
+  }
+
+  setOpenEdges(edges) {
+    Object.assign(this.openEdges, edges);
+  }
+
   setBreachedRect(minX, maxX, minZ, maxZ) {
     for (let z = 0; z < this.nz; z++) {
       const wz = ((z + 0.5) / this.nz) * this.depth - this.depth * 0.5;
@@ -252,14 +276,19 @@ export class WaterGrid {
     let totalVolume = 0;
 
     for (let s = 0; s < subSteps; s++) {
-      // 1. Update horizontal pipe flux rates from total surface elevation (relief + water depth)
+      // 1. Update horizontal pipe flux rates from total surface elevation (relief + water depth), respecting obstacles
       for (let z = 0; z < nz; z++) {
         for (let x = 0; x < nx; x++) {
           const i = z * nx + x;
+          if (this.blocked[i]) {
+            this.fluxR[i] = 0;
+            this.fluxD[i] = 0;
+            continue;
+          }
           const hC = this.h[i];
           const surfC = hC + this.relief[i];
 
-          if (x < nx - 1) {
+          if (x < nx - 1 && !this.blocked[i + 1]) {
             const hR = this.h[i + 1];
             const surfR = hR + this.relief[i + 1];
             const dhR = surfC - surfR;
@@ -280,7 +309,7 @@ export class WaterGrid {
             this.fluxR[i] = 0;
           }
 
-          if (z < nz - 1) {
+          if (z < nz - 1 && !this.blocked[i + nx]) {
             const hD = this.h[i + nx];
             const surfD = hD + this.relief[i + nx];
             const dhD = surfC - surfD;
@@ -365,6 +394,23 @@ export class WaterGrid {
             this.foam[i] = Math.min(1.0, this.foam[i] + spill * 6.0);
             if (spill > 0.0007 && this.spillPoints.length < 20) {
               this.spillPoints.push({ x: 2.8, z: -0.4, amount: spill, isStairwell: true });
+            }
+          }
+
+          // Open-edge slab spilloff when exterior walls are breached/destroyed
+          const onOpenEdge =
+            (this.openEdges.left && x === 0) ||
+            (this.openEdges.right && x === nx - 1) ||
+            (this.openEdges.back && z === 0) ||
+            (this.openEdges.front && z === nz - 1);
+          if (onOpenEdge && nextH > 0.008) {
+            const spill = Math.min(nextH, nextH * Math.min(0.85, 3.2 * subDt));
+            nextH -= spill;
+            if (lowerGrid && lowerGrid.getDepthAt(wx, wz) < floorHeight * 0.95) {
+              lowerGrid.addWaterAt(wx, wz, spill, { impulse: Math.min(0.7, spill * 10.0), radius: 0.4 });
+            }
+            if (spill > 0.0007 && this.spillPoints.length < 24) {
+              this.spillPoints.push({ x: wx, z: wz, amount: spill, isStairwell: false, isEdge: true });
             }
           }
 

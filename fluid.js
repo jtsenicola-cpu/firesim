@@ -424,6 +424,18 @@ export class FloorWaterSystem {
     this.grid.setBreachedRect(minX, maxX, minZ, maxZ);
   }
 
+  clearObstacles() {
+    this.grid.clearObstacles();
+  }
+
+  setObstacleRect(minX, maxX, minZ, maxZ, isBlocked = true) {
+    this.grid.setObstacleRect(minX, maxX, minZ, maxZ, isBlocked);
+  }
+
+  setOpenEdges(edges) {
+    this.grid.setOpenEdges(edges);
+  }
+
   getSpillPoints() {
     return this.grid.spillPoints;
   }
@@ -510,7 +522,24 @@ export class FloorWaterSystem {
       this.depthAttr.needsUpdate = true;
       this.flowAttr.needsUpdate = true;
       this.foamAttr.needsUpdate = true;
-      this.geom.computeVertexNormals();
+
+      // Analytical heightfield normals (avoids slow per-frame computeVertexNormals)
+      const normAttr = this.geom.attributes.normal;
+      const inv2Dx = 1.0 / (2.0 * this.grid.dx);
+      const inv2Dz = 1.0 / (2.0 * this.grid.dz);
+      for (let z = 0; z < nz; z++) {
+        const zPrev = Math.max(0, z - 1);
+        const zNext = Math.min(nz - 1, z + 1);
+        for (let x = 0; x < nx; x++) {
+          const xPrev = Math.max(0, x - 1);
+          const xNext = Math.min(nx - 1, x + 1);
+          const dhdx = (this.h[z * nx + xNext] - this.h[z * nx + xPrev]) * inv2Dx;
+          const dhdz = (this.h[zNext * nx + x] - this.h[zPrev * nx + x]) * inv2Dz;
+          const invLen = 1.0 / Math.hypot(-dhdx, 1.0, -dhdz);
+          normAttr.setXYZ(z * nx + x, -dhdx * invLen, invLen, -dhdz * invLen);
+        }
+      }
+      normAttr.needsUpdate = true;
 
       // Update cutaway volumetric front (+Z, row nz - 1) and left (-X, col 0) skirts
       let frontMax = 0;
