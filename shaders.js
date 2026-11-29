@@ -25,6 +25,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
     uFloorBaseY: { value: options.floorBaseY ?? 0.0 },
     uCeilingHeight: { value: options.ceilingHeight ?? 2.8 },
     uHouseOrigin: { value: new THREE.Vector2(options.offsetX ?? 0.0, options.offsetZ ?? 0.0) },
+    uWetnessSize: { value: new THREE.Vector2(options.wetnessWidth ?? 8.2, options.wetnessDepth ?? 5.8) },
     uTime: SHARED_SURFACE_TIME
   };
 
@@ -64,6 +65,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform float uFloorBaseY;
          uniform float uCeilingHeight;
          uniform vec2 uHouseOrigin;
+         uniform vec2 uWetnessSize;
          uniform float uTime;
          varying vec3 vWorldPos;
          varying vec3 vSamplePos;
@@ -104,9 +106,11 @@ export function applySurfacePhysicsShader(material, options = {}) {
            float w = uWetness;
            if (uUseWetnessMap > 0.5) {
              vec2 localXZ = wp.xz - uHouseOrigin;
-             vec2 wetUv = clamp((localXZ + vec2(4.1, 2.9)) / vec2(8.2, 5.8), 0.0, 1.0);
-             float mapW = texture2D(uWetnessMap, wetUv).r;
-             w = max(w, smoothstep(0.03, 0.55, mapW));
+             vec2 wetUv = (localXZ + uWetnessSize * 0.5) / uWetnessSize;
+             if (wetUv.x >= 0.0 && wetUv.x <= 1.0 && wetUv.y >= 0.0 && wetUv.y <= 1.0) {
+               float mapW = texture2D(uWetnessMap, wetUv).r;
+               w = max(w, smoothstep(0.03, 0.55, mapW));
+             }
            }
            if (uWallFloodHeight > 0.002) {
              float hAboveFloor = wp.y - uFloorBaseY;

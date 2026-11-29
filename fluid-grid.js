@@ -9,13 +9,15 @@
  *   and upward floor-to-floor flood overflow.
  */
 export class WaterGrid {
-  constructor(width = 8.0, depth = 5.6, nx = 48, nz = 34) {
+  constructor(width = 8.0, depth = 5.6, nx = 48, nz = 34, options = null) {
     this.width = width;
     this.depth = depth;
     this.nx = nx;
     this.nz = nz;
     this.dx = width / nx;
     this.dz = depth / nz;
+    this.cellArea = this.dx * this.dz;
+    this.hasStairwell = options?.hasStairwell ?? true;
 
     const count = nx * nz;
     this.h = new Float32Array(count);
@@ -33,6 +35,9 @@ export class WaterGrid {
     this.edgeOpen = new Uint8Array(count);
     this.openEdges = { left: false, right: false, back: false, front: false };
     this.spillPoints = [];
+    this.edgeOutflows = [];
+    this._edgeOutflowMap = new Float32Array(count);
+    this._edgeOutflowIndices = [];
 
     this._hasWater = false;
     this._hasWetness = false;
@@ -48,17 +53,23 @@ export class WaterGrid {
       this._cellWz[z] = ((z + 0.5) / nz) * depth - depth * 0.5;
     }
 
-    // Multi-frequency deterministic floor micro-relief (0..0.0038m) so small spills form organic puddles
+    // Multi-frequency deterministic micro-relief + optional terrain bedElevation
+    const reliefAmp = options?.reliefAmp ?? 0.0038;
+    const reliefFreq = options?.reliefFreq ?? 1.0;
+    this.bedElevation = new Float32Array(count);
+    this._microRelief = new Float32Array(count);
     this.relief = new Float32Array(count);
     for (let z = 0; z < nz; z++) {
-      const wz = this._cellWz[z];
+      const wz = this._cellWz[z] * reliefFreq;
       for (let x = 0; x < nx; x++) {
-        const wx = this._cellWx[x];
+        const wx = this._cellWx[x] * reliefFreq;
         const i = z * nx + x;
         const n1 = Math.sin(wx * 1.45 + wz * 1.15) * Math.cos(wx * 0.92 - wz * 1.65);
         const n2 = Math.sin(wx * 3.1 - wz * 2.4 + 1.3) * 0.35;
         const combined = Math.max(-1, Math.min(1, n1 * 0.72 + n2));
-        this.relief[i] = (combined * 0.5 + 0.5) * 0.0038;
+        const micro = (combined * 0.5 + 0.5) * reliefAmp;
+        this._microRelief[i] = micro;
+        this.relief[i] = micro;
       }
     }
   }
@@ -291,8 +302,8 @@ export class WaterGrid {
   }
 
   /**
-   * Bilinearly samples water depth, horizontal flow velocity (vx, vz), and surface slope
-   * (slopeX, slopeZ) at (worldX, worldZ). Returns null when outside the floor footprint.
+   * Bilinearly samples water depth, terrain bed elevation (bedY), horizontal flow velocity (vx, vz),
+   * and free-surface slope (slopeX, slopeZ) at (worldX, worldZ). Returns null when outside the grid footprint.
    */
   sampleSurfaceAt(worldX, worldZ, out = null) {
     const halfW = this.width * 0.5;
@@ -301,7 +312,7 @@ export class WaterGrid {
       return null;
     }
 
-    const res = out || { depth: 0, vx: 0, vz: 0, slopeX: 0, slopeZ: 0 };
+    const res = out || { depth: 0, bedY: 0, vx: 0, vz: 0, slopeX: 0, slopeZ: 0 };
 
     const nx = this.nx;
     const nz = this.nz;
@@ -327,6 +338,7 @@ export class WaterGrid {
 
     if (wSum <= 1e-6) {
       res.depth = 0;
+      res.bedY = 0;
       res.vx = 0;
       res.vz = 0;
       res.slopeX = 0;
@@ -341,26 +353,80 @@ export class WaterGrid {
       (this.breached[i01] ? 0 : this.h[i01]) * w01 +
       (this.breached[i11] ? 0 : this.h[i11]) * w11
     ) * invW;
+    const bedY = (
+      this.bedElevation[i00] * w00 +
+      this.bedElevation[i10] * w10 +
+      this.bedElevation[i01] * w01 +
+      this.bedElevation[i11] * w11
+    ) * invW;
     const vx = (this.vx[i00] * w00 + this.vx[i10] * w10 + this.vx[i01] * w01 + this.vx[i11] * w11) * invW;
     const vz = (this.vz[i00] * w00 + this.vz[i10] * w10 + this.vz[i01] * w01 + this.vz[i11] * w11) * invW;
 
+    const etaC = bedY + depth;
     const ix = Math.round(fx);
     const iz = Math.round(fz);
     const iL = iz * nx + (ix > 0 ? ix - 1 : 0);
     const iR = iz * nx + (ix + 1 < nx ? ix + 1 : nx - 1);
     const iU = (iz > 0 ? iz - 1 : 0) * nx + ix;
     const iD = (iz + 1 < nz ? iz + 1 : nz - 1) * nx + ix;
-    const hL = this.blocked[iL] || this.breached[iL] ? depth : this.h[iL];
-    const hR = this.blocked[iR] || this.breached[iR] ? depth : this.h[iR];
-    const hU = this.blocked[iU] || this.breached[iU] ? depth : this.h[iU];
-    const hD = this.blocked[iD] || this.breached[iD] ? depth : this.h[iD];
+    const etaL = this.blocked[iL] || this.breached[iL] || this.h[iL] <= 0.0004 ? etaC : (this.bedElevation[iL] + this.h[iL]);
+    const etaR = this.blocked[iR] || this.breached[iR] || this.h[iR] <= 0.0004 ? etaC : (this.bedElevation[iR] + this.h[iR]);
+    const etaU = this.blocked[iU] || this.breached[iU] || this.h[iU] <= 0.0004 ? etaC : (this.bedElevation[iU] + this.h[iU]);
+    const etaD = this.blocked[iD] || this.breached[iD] || this.h[iD] <= 0.0004 ? etaC : (this.bedElevation[iD] + this.h[iD]);
 
     res.depth = depth;
+    res.bedY = bedY;
     res.vx = vx;
     res.vz = vz;
-    res.slopeX = (hR - hL) / (2.0 * this.dx);
-    res.slopeZ = (hD - hU) / (2.0 * this.dz);
+    res.slopeX = (etaR - etaL) / (2.0 * this.dx);
+    res.slopeZ = (etaD - etaU) / (2.0 * this.dz);
     return res;
+  }
+
+  getBedElevationAt(worldX, worldZ) {
+    const ix = Math.max(0, Math.min(this.nx - 1, Math.floor(((worldX + this.width * 0.5) / this.width) * this.nx)));
+    const iz = Math.max(0, Math.min(this.nz - 1, Math.floor(((worldZ + this.depth * 0.5) / this.depth) * this.nz)));
+    return this.bedElevation[iz * this.nx + ix];
+  }
+
+  setBedElevationRect(minX, maxX, minZ, maxZ, elevation = 0) {
+    for (let z = 0; z < this.nz; z++) {
+      const wz = this._cellWz[z];
+      if (wz < minZ || wz > maxZ) continue;
+      const rowOff = z * this.nx;
+      for (let x = 0; x < this.nx; x++) {
+        const wx = this._cellWx[x];
+        if (wx >= minX && wx <= maxX) {
+          const i = rowOff + x;
+          this.bedElevation[i] = elevation;
+          this.relief[i] = elevation + this._microRelief[i];
+        }
+      }
+    }
+  }
+
+  setBedElevationFn(fn) {
+    if (typeof fn !== 'function') return;
+    for (let z = 0; z < this.nz; z++) {
+      const wz = this._cellWz[z];
+      const rowOff = z * this.nx;
+      for (let x = 0; x < this.nx; x++) {
+        const wx = this._cellWx[x];
+        const i = rowOff + x;
+        const elev = Number(fn(wx, wz)) || 0;
+        this.bedElevation[i] = elev;
+        this.relief[i] = elev + this._microRelief[i];
+      }
+    }
+  }
+
+  getPhysicalVolume() {
+    return this.getTotalVolume() * this.cellArea;
+  }
+
+  addVolumeAt(worldX, worldZ, volumeM3, options = null) {
+    if (volumeM3 <= 0 || this.cellArea <= 0) return;
+    this.addWaterAt(worldX, worldZ, volumeM3 / this.cellArea, options);
   }
 
   getTotalVolume() {
@@ -439,10 +505,18 @@ export class WaterGrid {
     }
   }
 
-  step(dt, lowerGrid = null, floorTemp = 22, upperGrid = null, floorHeight = 2.8) {
+  step(dt, lowerGrid = null, floorTemp = 22, upperGrid = null, floorHeight = 2.8, options = null) {
     this.lastEvaporatedVolume = 0;
-    if (dt <= 0) return this.getTotalVolume();
     this.spillPoints.length = 0;
+    this.edgeOutflows.length = 0;
+    if (this._edgeOutflowIndices.length > 0) {
+      for (let k = 0; k < this._edgeOutflowIndices.length; k++) {
+        this._edgeOutflowMap[this._edgeOutflowIndices[k]] = 0;
+      }
+      this._edgeOutflowIndices.length = 0;
+    }
+    if (dt <= 0) return this.getTotalVolume();
+    const edgeSpillToLower = options?.edgeSpillToLower ?? true;
 
     // Fast idle early-out when completely dry and un-wetted (also detects direct grid.h writes)
     if (!this._hasWater) {
@@ -688,7 +762,7 @@ export class WaterGrid {
           }
 
           // Stairwell opening drainage on right side unless lower floor is flooded to ceiling
-          if (lowerGrid && wx >= stairMinX && inStairZ && nextH > 0.012 && lowerStairDepth < maxLowerFill) {
+          if (this.hasStairwell && lowerGrid && wx >= stairMinX && inStairZ && nextH > 0.012 && lowerStairDepth < maxLowerFill) {
             const spill = Math.min(nextH, nextH * Math.min(0.85, 3.2 * subDt));
             nextH -= spill;
             lowerGrid.addWaterAt(2.8, -0.4, spill, { impulse: 0 });
@@ -709,7 +783,7 @@ export class WaterGrid {
           if (onOpenEdge && nextH > 0.008) {
             const spill = Math.min(nextH, nextH * Math.min(0.85, 3.2 * subDt));
             nextH -= spill;
-            if (lowerGrid) {
+            if (lowerGrid && edgeSpillToLower) {
               const localLowerH = sameResLower ? lowerGrid.h[i] : lowerGrid.getDepthAt(wx, wz);
               if (localLowerH < maxLowerFill) {
                 lowerGrid.addWaterAt(wx, wz, spill, { impulse: 0 });
@@ -717,6 +791,11 @@ export class WaterGrid {
                 breachSpillWxSum += wx * spill;
                 breachSpillWzSum += wz * spill;
               }
+            } else {
+              if (this._edgeOutflowMap[i] === 0) {
+                this._edgeOutflowIndices.push(i);
+              }
+              this._edgeOutflowMap[i] += spill;
             }
             if (spill > 0.0007 && this.spillPoints.length < 24) {
               this.spillPoints.push({ x: wx, z: wz, amount: spill, isStairwell: false, isEdge: true });
@@ -829,6 +908,42 @@ export class WaterGrid {
       foamArr.set(scratch);
     }
 
+    // Emit exact exterior edge outflows for volume-conserving transfer onto outdoor ground water
+    if (this._edgeOutflowIndices.length > 0) {
+      const cellArea = this.cellArea;
+      for (let k = 0; k < this._edgeOutflowIndices.length; k++) {
+        const idx = this._edgeOutflowIndices[k];
+        const amount = this._edgeOutflowMap[idx];
+        if (amount <= 0) continue;
+        const x = idx % nx;
+        const z = (idx - x) / nx;
+        const wx = cellWx[x];
+        const wz = cellWz[z];
+        let dirX = 0;
+        let dirZ = 0;
+        if (x <= 1) dirX = -1;
+        else if (x >= nx - 2) dirX = 1;
+        if (z <= 1) dirZ = -1;
+        else if (z >= nz - 2) dirZ = 1;
+        if (dirX === 0 && dirZ === 0) {
+          // Fallback outward normal based on nearest boundary
+          const distX = (this.width * 0.5) - Math.abs(wx);
+          const distZ = (this.depth * 0.5) - Math.abs(wz);
+          if (distX < distZ) dirX = wx >= 0 ? 1 : -1;
+          else dirZ = wz >= 0 ? 1 : -1;
+        }
+        const dLen = Math.hypot(dirX, dirZ) || 1;
+        this.edgeOutflows.push({
+          x: wx,
+          z: wz,
+          amount,
+          volume: amount * cellArea,
+          dirX: dirX / dLen,
+          dirZ: dirZ / dLen
+        });
+      }
+    }
+
     // Update vertical surface velocity over full frame dt
     const invDt = 1.0 / dt;
     for (let i = 0; i < hArr.length; i++) {
@@ -851,8 +966,153 @@ export class WaterGrid {
     this.foam.fill(0);
     this.wetness.fill(0);
     this.spillPoints.length = 0;
+    this.edgeOutflows.length = 0;
+    if (this._edgeOutflowIndices.length > 0) {
+      for (let k = 0; k < this._edgeOutflowIndices.length; k++) {
+        this._edgeOutflowMap[this._edgeOutflowIndices[k]] = 0;
+      }
+      this._edgeOutflowIndices.length = 0;
+    }
     this._hasWater = false;
     this._hasWetness = false;
     this.lastEvaporatedVolume = 0;
   }
+}
+
+/**
+ * Transfers exact exterior edge outflow volume from an indoor house WaterGrid onto the outdoor WaterGrid,
+ * conserving physical water volume (m^3) across differing grid resolutions and injecting outward momentum.
+ */
+export function transferHouseEdgeOutflowsToOutdoor({
+  houseGrid,
+  houseOffsetX = 0,
+  houseOffsetZ = 0,
+  outdoorGrid,
+  outdoorOffsetX = 0,
+  outdoorOffsetZ = 0,
+  pushDist = 0.55,
+  splashScale = 1.0
+}) {
+  if (!houseGrid || !outdoorGrid || !houseGrid.edgeOutflows || houseGrid.edgeOutflows.length === 0) {
+    return { transferredVolume: 0, landings: [] };
+  }
+
+  let transferredVolume = 0;
+  const landings = [];
+  const outflows = houseGrid.edgeOutflows;
+
+  for (let i = 0; i < outflows.length; i++) {
+    const out = outflows[i];
+    if (out.volume <= 0) continue;
+    const worldX = houseOffsetX + out.x + out.dirX * pushDist;
+    const worldZ = houseOffsetZ + out.z + out.dirZ * pushDist;
+    const localOutX = worldX - outdoorOffsetX;
+    const localOutZ = worldZ - outdoorOffsetZ;
+    outdoorGrid.addVolumeAt(localOutX, localOutZ, out.volume, {
+      impulse: Math.min(0.85, out.volume * 18.0 * splashScale),
+      radius: 0.75,
+      dirX: out.dirX,
+      dirZ: out.dirZ
+    });
+    transferredVolume += out.volume;
+    landings.push({
+      x: worldX,
+      z: worldZ,
+      edgeX: houseOffsetX + out.x,
+      edgeZ: houseOffsetZ + out.z,
+      volume: out.volume,
+      amount: out.amount,
+      dirX: out.dirX,
+      dirZ: out.dirZ
+    });
+  }
+
+  return { transferredVolume, landings };
+}
+
+/**
+ * Couples deep outdoor floodwater into a house's Floor 0 grid through breached exterior walls
+ * whenever the outdoor water surface rises above the Floor 0 slab elevation.
+ * Strictly conserves physical water volume (m^3).
+ */
+export function coupleOutdoorToHouseFloor0({
+  outdoorGrid,
+  outdoorOffsetX = 0,
+  outdoorOffsetZ = 0,
+  outdoorBaseY = -0.185,
+  houseGrid,
+  houseOffsetX = 0,
+  houseOffsetZ = 0,
+  houseBaseY = 0.0,
+  breachedEdges = [],
+  dt = 0.016
+}) {
+  if (!outdoorGrid || !houseGrid || !outdoorGrid.isActive() || !breachedEdges.length || dt <= 0) {
+    return 0;
+  }
+
+  const nx = outdoorGrid.nx;
+  const nz = outdoorGrid.nz;
+  const cellWx = outdoorGrid._cellWx;
+  const cellWz = outdoorGrid._cellWz;
+  const hArr = outdoorGrid.h;
+  const bedArr = outdoorGrid.bedElevation;
+  const blocked = outdoorGrid.blocked;
+  const outArea = outdoorGrid.cellArea;
+  const flowRate = Math.min(0.65, 2.4 * dt);
+  const halfHouseW = houseGrid.width * 0.5;
+  const halfHouseD = houseGrid.depth * 0.5;
+  let totalInflow = 0;
+
+  for (let e = 0; e < breachedEdges.length; e++) {
+    const edge = breachedEdges[e];
+    const minLocalX = edge.minX - outdoorOffsetX;
+    const maxLocalX = edge.maxX - outdoorOffsetX;
+    const minLocalZ = edge.minZ - outdoorOffsetZ;
+    const maxLocalZ = edge.maxZ - outdoorOffsetZ;
+
+    const ix0 = Math.max(0, Math.floor(((minLocalX + outdoorGrid.width * 0.5) / outdoorGrid.width) * nx));
+    const ix1 = Math.min(nx - 1, Math.ceil(((maxLocalX + outdoorGrid.width * 0.5) / outdoorGrid.width) * nx));
+    const iz0 = Math.max(0, Math.floor(((minLocalZ + outdoorGrid.depth * 0.5) / outdoorGrid.depth) * nz));
+    const iz1 = Math.min(nz - 1, Math.ceil(((maxLocalZ + outdoorGrid.depth * 0.5) / outdoorGrid.depth) * nz));
+
+    for (let z = iz0; z <= iz1; z++) {
+      const wz = cellWz[z];
+      if (wz < minLocalZ || wz > maxLocalZ) continue;
+      const rowOff = z * nx;
+      for (let x = ix0; x <= ix1; x++) {
+        const wx = cellWx[x];
+        if (wx < minLocalX || wx > maxLocalX) continue;
+        const idx = rowOff + x;
+        if (blocked[idx] || hArr[idx] <= 0.01) continue;
+
+        const outSurfY = outdoorBaseY + bedArr[idx] + hArr[idx];
+        if (outSurfY <= houseBaseY + 0.008) continue;
+
+        const worldX = outdoorOffsetX + wx;
+        const worldZ = outdoorOffsetZ + wz;
+        const inLocalX = Math.max(-halfHouseW + 0.2, Math.min(halfHouseW - 0.2, worldX - houseOffsetX));
+        const inLocalZ = Math.max(-halfHouseD + 0.2, Math.min(halfHouseD - 0.2, worldZ - houseOffsetZ));
+        const inDepth = houseGrid.getDepthAt(inLocalX, inLocalZ);
+        const inSurfY = houseBaseY + inDepth;
+
+        if (outSurfY <= inSurfY + 0.006) continue;
+        const head = outSurfY - Math.max(houseBaseY, inSurfY);
+        const dh = Math.min(hArr[idx] * 0.45, head * flowRate);
+        if (dh <= 1e-6) continue;
+
+        hArr[idx] -= dh;
+        const volM3 = dh * outArea;
+        houseGrid.addVolumeAt(inLocalX, inLocalZ, volM3, {
+          impulse: Math.min(0.45, dh * 4.5),
+          radius: 0.65,
+          dirX: edge.inwardX ?? 0,
+          dirZ: edge.inwardZ ?? 0
+        });
+        totalInflow += volM3;
+      }
+    }
+  }
+
+  return totalInflow;
 }

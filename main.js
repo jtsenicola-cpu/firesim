@@ -8,6 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildNeighborhood, HOUSE_CONFIGS, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { findHouseAt } from './neighborhood.js';
 import { FloorWaterSystem } from './fluid.js';
+import { transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from './fluid-grid.js';
 import {
   setMaxTextureAnisotropy,
   createAsphaltTextures,
@@ -15,6 +16,7 @@ import {
   createConcreteTextures
 } from './textures.js';
 import {
+  applySurfacePhysicsShader,
   updateSharedSurfaceTime,
   createSkyDomeMaterial,
   createInstancedFlameMaterial,
@@ -535,50 +537,84 @@ physics.init(structuralBlocks, houses.map((h) => ({ x: h.offsetX, z: h.offsetZ }
 });
 
 function getWaterSurfaceAt(x, y, z, halfH = 0.15) {
-  const house = getHouseAt(x, z);
-  if (!house) return null;
   const topY = y + halfH;
   const botY = y - halfH;
-  // Find the floor whose water column [floorY, floorY + depth] actually overlaps [botY, topY]
-  for (let f = NUM_FLOORS - 1; f >= 0; f--) {
-    const wf = house.waterFloors[f];
-    if (!wf) continue;
-    const floorY = f * FLOOR_HEIGHT;
-    if (topY < floorY - 0.05) continue;
-    const sample = wf.sampleSurfaceAt(x, z);
-    if (!sample) continue;
-    const surfaceY = floorY + sample.depth;
-    if (sample.depth > 0.012 && botY <= surfaceY + 0.02 && botY >= floorY - 0.35) {
-      return {
-        depth: sample.depth,
-        surfaceY,
-        vx: sample.vx,
-        vz: sample.vz,
-        slopeX: sample.slopeX,
-        slopeZ: sample.slopeZ,
-        floor: f,
-        houseIndex: house.index,
-        bounds: {
-          minX: house.offsetX - wf.width * 0.5,
-          maxX: house.offsetX + wf.width * 0.5,
-          minZ: house.offsetZ - wf.depth * 0.5,
-          maxZ: house.offsetZ + wf.depth * 0.5
-        }
-      };
+  const house = getHouseAt(x, z);
+  if (house) {
+    // Find the floor whose water column [floorY, floorY + depth] actually overlaps [botY, topY]
+    for (let f = NUM_FLOORS - 1; f >= 0; f--) {
+      const wf = house.waterFloors[f];
+      if (!wf) continue;
+      const floorY = f * FLOOR_HEIGHT;
+      if (topY < floorY - 0.05) continue;
+      const sample = wf.sampleSurfaceAt(x, z);
+      if (!sample) continue;
+      const surfaceY = floorY + sample.depth;
+      if (sample.depth > 0.012 && botY <= surfaceY + 0.02 && botY >= floorY - 0.35) {
+        return {
+          depth: sample.depth,
+          surfaceY,
+          vx: sample.vx,
+          vz: sample.vz,
+          slopeX: sample.slopeX,
+          slopeZ: sample.slopeZ,
+          floor: f,
+          houseIndex: house.index,
+          bounds: {
+            minX: house.offsetX - wf.width * 0.5,
+            maxX: house.offsetX + wf.width * 0.5,
+            minZ: house.offsetZ - wf.depth * 0.5,
+            maxZ: house.offsetZ + wf.depth * 0.5
+          }
+        };
+      }
+    }
+    return null;
+  }
+
+  // Outdoor shallow-water ground physics outside all houses (yards, alleys, sidewalk, street)
+  if (outdoorWater && outdoorWater.grid.isActive()) {
+    const sample = outdoorWater.sampleSurfaceAt(x, z);
+    if (sample && sample.depth > 0.012) {
+      const bedY = outdoorWater.baseY + (sample.bedY ?? 0);
+      const surfaceY = bedY + sample.depth;
+      if (topY >= bedY - 0.05 && botY <= surfaceY + 0.02 && botY >= bedY - 0.35) {
+        return {
+          depth: sample.depth,
+          surfaceY,
+          vx: sample.vx,
+          vz: sample.vz,
+          slopeX: sample.slopeX,
+          slopeZ: sample.slopeZ,
+          floor: -1,
+          houseIndex: -1,
+          isOutdoor: true,
+          bounds: {
+            minX: outdoorWater.offsetX - outdoorWater.width * 0.5,
+            maxX: outdoorWater.offsetX + outdoorWater.width * 0.5,
+            minZ: outdoorWater.offsetZ - outdoorWater.depth * 0.5,
+            maxZ: outdoorWater.offsetZ + outdoorWater.depth * 0.5
+          }
+        };
+      }
     }
   }
   return null;
 }
 
 function emitWaterEntrySplash(pos, floor, impactSpeed = 1.2, houseIndex = null) {
-  const house = houseIndex != null ? houses[houseIndex] : getHouseAt(pos.x, pos.z);
-  const wf = house?.waterFloors[floor];
+  const isOutdoor = floor === -1 || houseIndex === -1;
+  const house = isOutdoor ? null : (houseIndex != null ? houses[houseIndex] : getHouseAt(pos.x, pos.z));
+  const wf = house ? house.waterFloors[floor] : outdoorWater;
   if (!wf) return;
   const strength = Math.min(1.0, 0.25 + Math.abs(impactSpeed) * 0.22);
-  wf.addSplashImpulse(pos.x, pos.z, strength, 0.48);
-  const wd = wf.getDepthAt(pos.x, pos.z);
-  const surfY = floor * FLOOR_HEIGHT + wd + 0.015;
-  spawnParticle('ripple', new THREE.Vector3(pos.x, surfY, pos.z), new THREE.Vector3(), floor, 0.45 + strength * 0.25, 1.0, house.index);
+  wf.addSplashImpulse(pos.x, pos.z, strength, house ? 0.48 : 0.72);
+  const surfY = house
+    ? (floor * FLOOR_HEIGHT + wf.getDepthAt(pos.x, pos.z) + 0.015)
+    : (wf.getSurfaceYAt(pos.x, pos.z) + 0.015);
+  const pFloor = house ? floor : -1;
+  const pHouseIdx = house ? house.index : -1;
+  spawnParticle('ripple', new THREE.Vector3(pos.x, surfY, pos.z), new THREE.Vector3(), pFloor, 0.45 + strength * 0.25, 1.0, pHouseIdx);
   const dropCount = Math.min(5, 2 + Math.floor(strength * 3));
   for (let i = 0; i < dropCount; i++) {
     const ang = Math.random() * Math.PI * 2;
@@ -587,10 +623,10 @@ function emitWaterEntrySplash(pos, floor, impactSpeed = 1.2, houseIndex = null) 
       'water',
       new THREE.Vector3(pos.x + (Math.random() - 0.5) * 0.25, surfY + 0.05, pos.z + (Math.random() - 0.5) * 0.25),
       new THREE.Vector3(Math.cos(ang) * spd, 0.9 + Math.random() * (0.9 + strength * 0.8), Math.sin(ang) * spd),
-      floor,
+      Math.max(0, pFloor),
       0.16 + Math.random() * 0.06,
       1.0,
-      house.index
+      Math.max(0, pHouseIdx)
     );
   }
 }
@@ -721,6 +757,7 @@ for (const house of houses) {
   house.waterFloors = [0, 1, 2].map(
     (f) => new FloorWaterSystem(scene, f, f * FLOOR_HEIGHT, 8.0, 5.6, house.offsetX, house.offsetZ)
   );
+  house.breachedFloor0Edges = [];
   // Bind each floor's dynamic localized wetness DataTexture directly to its hardwood floor slab shader
   for (const surf of house.floorSurfaces) {
     if (surf.isFloorSlab && house.waterFloors[surf.floor]) {
@@ -729,6 +766,87 @@ for (const house of houses) {
     }
   }
 }
+
+// Outdoor Neighborhood Shallow-Water Heightfield (lawns, alleys, lot pads, walkways, sidewalk & asphalt street)
+const OUTDOOR_WATER_BASE_Y = -0.185;
+const OUTDOOR_WATER_WIDTH = 64.0;
+const OUTDOOR_WATER_DEPTH = 28.0;
+const OUTDOOR_WATER_OFFSET_X = NEIGHBORHOOD_CENTER_X;
+const OUTDOOR_WATER_OFFSET_Z = 2.0;
+const outdoorWater = new FloorWaterSystem(
+  scene,
+  -1,
+  OUTDOOR_WATER_BASE_Y,
+  OUTDOOR_WATER_WIDTH,
+  OUTDOOR_WATER_DEPTH,
+  OUTDOOR_WATER_OFFSET_X,
+  OUTDOOR_WATER_OFFSET_Z,
+  {
+    nx: isMobileDevice ? 112 : 160,
+    nz: isMobileDevice ? 49 : 70,
+    showSkirts: false,
+    hasStairwell: false,
+    reliefAmp: 0.0075,
+    reliefFreq: 0.45,
+    noRaycast: true,
+    polygonOffset: true,
+    surfaceBiasY: 0.006,
+    renderOrder: 2
+  }
+);
+outdoorWater.setOpenEdges({ left: true, right: true, back: true, front: true });
+
+// Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalk & crowned-road heights
+outdoorWater.setBedElevationFn((wx, wz) => {
+  let elev = 0.0;
+  // Sidewalk strip (top y = -0.1325 -> +0.0525 above grass base -0.185)
+  if (wz >= 3.62 && wz <= 5.08 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+    elev = Math.max(elev, 0.0525);
+  }
+  // Asphalt street (top y = -0.163 -> +0.022 base + subtle 1.2cm road crown draining to curb gutters)
+  if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 14.0) * 0.5) {
+    const roadNorm = (wz - 8.7) / 3.6;
+    const crown = Math.max(0, 1.0 - roadNorm * roadNorm) * 0.012;
+    elev = Math.max(elev, 0.022 + crown);
+  }
+  // Per-house concrete lot pads, front entry walkways, and porch steps
+  for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
+    const cfg = HOUSE_CONFIGS[i];
+    if (Math.abs(wx - cfg.offsetX) <= 4.45 && Math.abs(wz - cfg.offsetZ) <= 3.25) {
+      elev = Math.max(elev, 0.030);
+    }
+    if (Math.abs(wx - (cfg.offsetX + 3.075)) <= 0.65 && Math.abs(wz - (cfg.offsetZ + 3.55)) <= 0.70) {
+      elev = Math.max(elev, 0.033);
+    }
+  }
+  return elev;
+});
+
+// Block interior footprints of all 4 houses so outdoor water flows cleanly around walls and through alleys
+for (const house of houses) {
+  outdoorWater.setObstacleRect(
+    house.offsetX - 4.05,
+    house.offsetX + 4.05,
+    house.offsetZ - 2.85,
+    house.offsetZ + 2.85,
+    true
+  );
+}
+
+// Bind outdoor dynamic wetness DataTexture to grass, lot pads, walkways, sidewalk, and asphalt street
+const outdoorWetOpts = {
+  floorBaseY: OUTDOOR_WATER_BASE_Y,
+  ceilingHeight: 2.8,
+  offsetX: OUTDOOR_WATER_OFFSET_X,
+  offsetZ: OUTDOOR_WATER_OFFSET_Z,
+  wetnessWidth: OUTDOOR_WATER_WIDTH,
+  wetnessDepth: OUTDOOR_WATER_DEPTH,
+  wetnessMap: outdoorWater.wetnessTexture
+};
+applySurfacePhysicsShader(stageGround.material, outdoorWetOpts);
+applySurfacePhysicsShader(lotPadMat, outdoorWetOpts);
+applySurfacePhysicsShader(walkwayMat, outdoorWetOpts);
+applySurfacePhysicsShader(road.material, outdoorWetOpts);
 const audio = new FireAudioEngine();
 
 // Scratch vectors & matrices for GPU-instanced billboards & velocity-aligned droplet stretching
@@ -2320,6 +2438,7 @@ function drainAllWater() {
   for (const house of houses) {
     house.waterFloors.forEach((w) => w.drain());
   }
+  outdoorWater.drain();
   clearFlashFlood();
   physics.wakeBodiesAbove(-Infinity);
   for (const r of rubbleChunks) r.settled = false;
@@ -2464,11 +2583,19 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       const hit = hits[0];
       const pt = hit.point;
       const f = Math.max(0, Math.min(2, Math.floor(pt.y / FLOOR_HEIGHT)));
-      const targetHouse = getHouseAt(pt.x, pt.z)
+      const hitHouse = getHouseAt(pt.x, pt.z)
         ?? (hit.object.userData.structuralBlock ? houses[hit.object.userData.structuralBlock.houseIndex] : null)
         ?? (hit.object.userData.windowObj ? houses[hit.object.userData.windowObj.houseIndex] : null)
         ?? (hit.object.userData.flammableItem ? houses[hit.object.userData.flammableItem.houseIndex] : null);
-      const targetHouseIdx = targetHouse ? targetHouse.index : 0;
+      // Detect spraying the outer exterior face of a closed wall vs inside a room
+      const hitExteriorWallFace = Boolean(
+        hitHouse &&
+        hit.object.userData.structuralBlock &&
+        !hit.object.userData.structuralBlock.isSlab &&
+        (Math.abs(pt.x - hitHouse.offsetX) > 4.06 || Math.abs(pt.z - hitHouse.offsetZ) > 2.86)
+      );
+      const targetHouse = hitExteriorWallFace ? null : hitHouse;
+      const targetHouseIdx = targetHouse ? targetHouse.index : -1;
       // Progressive hose pressure: quick taps make small puddles, holding ramps up to flood floors
       const pressureNorm = Math.min(1.0, hoseHoldTime / 2.2);
       const pressureBoost = 1.0 + Math.min(28.0, hoseHoldTime * hoseHoldTime * 1.6);
@@ -2483,10 +2610,26 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       const dirX = toTarget.x / horizLen;
       const dirZ = toTarget.z / horizLen;
 
+      let outdoorSprayX = pt.x;
+      let outdoorSprayZ = pt.z;
       if (targetHouse) {
         targetHouse.waterFloors[f].addWaterAt(pt.x, pt.z, 0.055 * dtScale * pressureBoost, {
           impulse: 0.55 + pressureNorm * 0.95,
           radius: 0.55 + pressureNorm * 0.25,
+          dirX,
+          dirZ
+        });
+      } else {
+        // If spraying the outside face of a house wall, run off right along the exterior base
+        if (hitExteriorWallFace && hitHouse) {
+          const lx = pt.x - hitHouse.offsetX;
+          const lz = pt.z - hitHouse.offsetZ;
+          if (Math.abs(lx) > 4.06) outdoorSprayX = hitHouse.offsetX + Math.sign(lx) * 4.45;
+          if (Math.abs(lz) > 2.86) outdoorSprayZ = hitHouse.offsetZ + Math.sign(lz) * 3.25;
+        }
+        outdoorWater.addWaterAt(outdoorSprayX, outdoorSprayZ, 0.085 * dtScale * pressureBoost, {
+          impulse: 0.65 + pressureNorm * 1.0,
+          radius: 0.85 + pressureNorm * 0.45,
           dirX,
           dirZ
         });
@@ -2562,7 +2705,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
         );
       }
 
-      // Expanding surface ripple ring where the hose strikes floor water
+      // Expanding surface ripple ring where the hose strikes floor or outdoor water
       if (targetHouse && Math.random() < 0.35 && pt.y < f * FLOOR_HEIGHT + 0.55) {
         const wd = targetHouse.waterFloors[f].getDepthAt(pt.x, pt.z);
         spawnParticle(
@@ -2573,6 +2716,17 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
           0.48 + pressureNorm * 0.28,
           1.0,
           targetHouseIdx
+        );
+      } else if (!targetHouse && Math.random() < 0.38 && pt.y < 1.2) {
+        const surfY = outdoorWater.getSurfaceYAt(outdoorSprayX, outdoorSprayZ);
+        spawnParticle(
+          'ripple',
+          new THREE.Vector3(outdoorSprayX, surfY + 0.015, outdoorSprayZ),
+          new THREE.Vector3(),
+          -1,
+          0.62 + pressureNorm * 0.34,
+          1.0,
+          -1
         );
       }
 
@@ -2795,14 +2949,19 @@ let simTime = 0;
 let waterSyncFrame = 0;
 
 function syncWaterObstaclesAndEdges() {
+  const outdoorActive = outdoorWater.grid.isActive();
   for (const house of houses) {
+    house.breachedFloor0Edges.length = 0;
     for (let f = 0; f < NUM_FLOORS; f++) {
       const wf = house.waterFloors[f];
-      if (!wf.grid.isActive()) continue;
-      wf.clearObstacles();
-      wf.clearOpenEdgeCells();
-      // All 4 exterior walls contain water while intact; destroyed segments open their exact edge span for spilloff
-      wf.setOpenEdges({ left: false, right: false, back: false, front: false });
+      const floorActive = wf.grid.isActive();
+      if (!floorActive && !(f === 0 && outdoorActive)) continue;
+      if (floorActive) {
+        wf.clearObstacles();
+        wf.clearOpenEdgeCells();
+        // All 4 exterior walls contain water while intact; destroyed segments open their exact edge span for spilloff
+        wf.setOpenEdges({ left: false, right: false, back: false, front: false });
+      }
 
       for (const b of house.structuralBlocks) {
         if (b.floor !== f || !b.isLoadBearing || !b.origPos) continue;
@@ -2813,48 +2972,100 @@ function syncWaterObstaclesAndEdges() {
         if (localZ < -2.6) {
           // Destroyed back wall segment opens only that exact edge span for spilloff
           if (b.destroyed) {
-            wf.setOpenEdgeRect(
-              b.origPos.x - bw * 0.5,
-              b.origPos.x + bw * 0.5,
-              house.offsetZ - wf.depth * 0.5,
-              house.offsetZ - wf.depth * 0.5 + wf.grid.dz * 1.5,
-              true
-            );
+            if (floorActive) {
+              wf.setOpenEdgeRect(
+                b.origPos.x - bw * 0.5,
+                b.origPos.x + bw * 0.5,
+                house.offsetZ - wf.depth * 0.5,
+                house.offsetZ - wf.depth * 0.5 + wf.grid.dz * 1.5,
+                true
+              );
+            }
+            if (f === 0) {
+              house.breachedFloor0Edges.push({
+                wallSide: 'back',
+                minX: b.origPos.x - bw * 0.5,
+                maxX: b.origPos.x + bw * 0.5,
+                minZ: house.offsetZ - 3.65,
+                maxZ: house.offsetZ - 2.85,
+                inwardX: 0,
+                inwardZ: 1
+              });
+            }
           }
         } else if (localZ > 2.6) {
           // Destroyed front wall segment opens only that exact edge span for spilloff
           if (b.destroyed) {
-            wf.setOpenEdgeRect(
-              b.origPos.x - bw * 0.5,
-              b.origPos.x + bw * 0.5,
-              house.offsetZ + wf.depth * 0.5 - wf.grid.dz * 1.5,
-              house.offsetZ + wf.depth * 0.5,
-              true
-            );
+            if (floorActive) {
+              wf.setOpenEdgeRect(
+                b.origPos.x - bw * 0.5,
+                b.origPos.x + bw * 0.5,
+                house.offsetZ + wf.depth * 0.5 - wf.grid.dz * 1.5,
+                house.offsetZ + wf.depth * 0.5,
+                true
+              );
+            }
+            if (f === 0) {
+              house.breachedFloor0Edges.push({
+                wallSide: 'front',
+                minX: b.origPos.x - bw * 0.5,
+                maxX: b.origPos.x + bw * 0.5,
+                minZ: house.offsetZ + 2.85,
+                maxZ: house.offsetZ + 3.65,
+                inwardX: 0,
+                inwardZ: -1
+              });
+            }
           }
         } else if (localX > 3.7) {
           // Destroyed right wall segment opens only that exact edge span for spilloff
           if (b.destroyed) {
-            wf.setOpenEdgeRect(
-              house.offsetX + wf.width * 0.5 - wf.grid.dx * 1.5,
-              house.offsetX + wf.width * 0.5,
-              b.origPos.z - bd * 0.5,
-              b.origPos.z + bd * 0.5,
-              true
-            );
+            if (floorActive) {
+              wf.setOpenEdgeRect(
+                house.offsetX + wf.width * 0.5 - wf.grid.dx * 1.5,
+                house.offsetX + wf.width * 0.5,
+                b.origPos.z - bd * 0.5,
+                b.origPos.z + bd * 0.5,
+                true
+              );
+            }
+            if (f === 0) {
+              house.breachedFloor0Edges.push({
+                wallSide: 'right',
+                minX: house.offsetX + 4.05,
+                maxX: house.offsetX + 4.85,
+                minZ: b.origPos.z - bd * 0.5,
+                maxZ: b.origPos.z + bd * 0.5,
+                inwardX: -1,
+                inwardZ: 0
+              });
+            }
           }
         } else if (localX < -3.7) {
           // Destroyed left wall segment opens only that exact edge span for spilloff
           if (b.destroyed) {
-            wf.setOpenEdgeRect(
-              house.offsetX - wf.width * 0.5,
-              house.offsetX - wf.width * 0.5 + wf.grid.dx * 1.5,
-              b.origPos.z - bd * 0.5,
-              b.origPos.z + bd * 0.5,
-              true
-            );
+            if (floorActive) {
+              wf.setOpenEdgeRect(
+                house.offsetX - wf.width * 0.5,
+                house.offsetX - wf.width * 0.5 + wf.grid.dx * 1.5,
+                b.origPos.z - bd * 0.5,
+                b.origPos.z + bd * 0.5,
+                true
+              );
+            }
+            if (f === 0) {
+              house.breachedFloor0Edges.push({
+                wallSide: 'left',
+                minX: house.offsetX - 4.85,
+                maxX: house.offsetX - 4.05,
+                minZ: b.origPos.z - bd * 0.5,
+                maxZ: b.origPos.z + bd * 0.5,
+                inwardX: 1,
+                inwardZ: 0
+              });
+            }
           }
-        } else if (!b.destroyed) {
+        } else if (!b.destroyed && floorActive) {
           // Interior partition wall blocks water flow until breached
           wf.setObstacleRect(
             b.origPos.x - bw * 0.5,
@@ -2865,6 +3076,35 @@ function syncWaterObstaclesAndEdges() {
           );
         }
       }
+
+      // Broken ground-floor front entry door also allows water exchange between Floor 0 and outdoor yard
+      if (f === 0) {
+        for (const win of house.windows) {
+          if (win.floor !== 0 || !win.broken || !win.isDoor) continue;
+          const dw = win.width ?? 1.04;
+          const wx = win.group.position.x;
+          if (floorActive) {
+            wf.setOpenEdgeRect(
+              wx - dw * 0.5,
+              wx + dw * 0.5,
+              house.offsetZ + wf.depth * 0.5 - wf.grid.dz * 1.5,
+              house.offsetZ + wf.depth * 0.5,
+              true
+            );
+          }
+          house.breachedFloor0Edges.push({
+            wallSide: 'front',
+            minX: wx - dw * 0.55,
+            maxX: wx + dw * 0.55,
+            minZ: house.offsetZ + 2.85,
+            maxZ: house.offsetZ + 3.65,
+            inwardX: 0,
+            inwardZ: -1
+          });
+        }
+      }
+
+      if (!floorActive) continue;
 
       for (const item of house.flammables) {
         if (item.shattered || item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.isStructural) continue;
@@ -3062,6 +3302,36 @@ function stepTornadoes(dt, elapsed, extraAtmos = null) {
       }
     }
 
+    // Outdoor shallow-water waterspout synergy: tornado stirs outdoor puddles/street floodwater into swirling spray
+    if (outdoorWater.grid.isActive() && outdoorWater.getTotalVolume() > 0.04) {
+      const outSample = outdoorWater.sampleSurfaceAt(torn.x, torn.z);
+      if (outSample && outSample.depth > 0.015) {
+        torn.waterIntensity = Math.min(1.0, (torn.waterIntensity ?? 0) + dt * 1.7);
+        const ang = elapsed * 8.5;
+        outdoorWater.addSplashImpulse(
+          torn.x + Math.cos(ang) * 0.9,
+          torn.z + Math.sin(ang) * 0.9,
+          0.68 * torn.intensity,
+          1.9,
+          -Math.sin(ang) * 3.0 * torn.intensity,
+          Math.cos(ang) * 3.0 * torn.intensity
+        );
+        if (Math.random() < 0.72 * torn.intensity * MOBILE_FX_SCALE) {
+          const pAng = Math.random() * Math.PI * 2;
+          const pr = 0.5 + Math.random() * 1.9;
+          const surfY = outdoorWater.baseY + (outSample.bedY ?? 0) + outSample.depth;
+          spawnParticle(
+            Math.random() < 0.55 ? 'water' : 'mist',
+            new THREE.Vector3(torn.x + Math.cos(pAng) * pr, surfY + 0.14, torn.z + Math.sin(pAng) * pr),
+            new THREE.Vector3(-Math.sin(pAng) * 5.6, 4.8 + Math.random() * 4.2, Math.cos(pAng) * 5.6),
+            0,
+            0.48 + Math.random() * 0.36,
+            0.92
+          );
+        }
+      }
+    }
+
     // 4. Continuous swirling ground dust skirt, debris chunks, and firenado flames/embers
     const dustSpawnProb = Math.min(0.95, torn.intensity * 0.92);
     if (Math.random() < dustSpawnProb) {
@@ -3221,6 +3491,34 @@ function stepFlashFloodDisaster(dt, elapsed) {
     addCameraShake(Math.min(0.26, flood.intensity * 0.18));
   }
 
+  // Feed physical outdoor shallow-water sheet behind the surging bore so real waves, puddles & wet streets persist
+  if (flood.phase !== 'recede' && flood.intensity > 0.12) {
+    const outHalfW = outdoorWater.width * 0.5;
+    const outMinX = outdoorWater.offsetX - outHalfW + 1.0;
+    const outMaxX = outdoorWater.offsetX + outHalfW - 1.0;
+    const reachedMinX = flood.direction > 0 ? outMinX : Math.max(outMinX, flood.waveFrontX);
+    const reachedMaxX = flood.direction > 0 ? Math.min(outMaxX, flood.waveFrontX) : outMaxX;
+    if (reachedMaxX > reachedMinX + 0.5) {
+      const seedSamples = isMobileDevice ? 5 : 8;
+      const targetDepth = Math.min(0.28, 0.12 + flood.intensity * 0.16);
+      for (let s = 0; s < seedSamples; s++) {
+        const sx = reachedMinX + Math.random() * (reachedMaxX - reachedMinX);
+        const sz = -9.5 + Math.random() * 23.0;
+        if (getHouseAt(sx, sz)) continue;
+        const curDepth = outdoorWater.getDepthAt(sx, sz);
+        if (curDepth < targetDepth) {
+          const inject = Math.min(0.55, (targetDepth - curDepth) * 4.5) * Math.min(1.0, dt * 6.0);
+          outdoorWater.addWaterAt(sx, sz, inject, {
+            impulse: 0.38 * flood.intensity,
+            radius: 1.6,
+            dirX: flood.direction * 1.4,
+            dirZ: (Math.random() - 0.5) * 0.35
+          });
+        }
+      }
+    }
+  }
+
   // Inject surging floodwater into reached houses, extinguish ground fires, shatter windows & scour walls
   for (const house of houses) {
     const surf = computeFloodSurfaceAt(flood, house.offsetX, house.offsetZ);
@@ -3371,6 +3669,16 @@ function stepEarthquakeDisaster(dt, elapsed) {
 
   // Multi-axis seismic camera rumble
   addCameraShake(Math.min(0.64, quake.intensity * 0.52));
+
+  // Slosh outdoor standing water & street puddles during earthquake shaking
+  if (outdoorWater.grid.isActive() && outdoorWater.getTotalVolume() > 0.08 && Math.random() < 0.55 * quake.intensity) {
+    const sx = OUTDOOR_WATER_OFFSET_X + (Math.random() - 0.5) * (OUTDOOR_WATER_WIDTH * 0.72);
+    const sz = OUTDOOR_WATER_OFFSET_Z + (Math.random() - 0.5) * (OUTDOOR_WATER_DEPTH * 0.72);
+    if (!getHouseAt(sx, sz)) {
+      const og = computeQuakeGroundAccel(quake, sx, sz, 0);
+      outdoorWater.addSplashImpulse(sx, sz, 0.42 * quake.intensity, 2.4, -og.ax * 0.25, -og.az * 0.25);
+    }
+  }
 
   for (const house of houses) {
     const houseGround = computeQuakeGroundAccel(quake, house.offsetX, house.offsetZ, 1.4);
@@ -3523,6 +3831,33 @@ function executeMeteorImpact(meteor) {
           1.7 + Math.random() * 1.0,
           1.2
         );
+      }
+    }
+  }
+
+  // Cross-disaster synergy: meteor striking outdoor shallow water triggers a tsunami splash & steam burst
+  if (outdoorWater.grid.isActive() && outdoorWater.getTotalVolume() > 0.04) {
+    const outSample = outdoorWater.sampleSurfaceAt(origin.x, origin.z);
+    if (outSample) {
+      const clampedX = Math.max(OUTDOOR_WATER_OFFSET_X - OUTDOOR_WATER_WIDTH * 0.46, Math.min(OUTDOOR_WATER_OFFSET_X + OUTDOOR_WATER_WIDTH * 0.46, origin.x));
+      const clampedZ = Math.max(OUTDOOR_WATER_OFFSET_Z - OUTDOOR_WATER_DEPTH * 0.46, Math.min(OUTDOOR_WATER_OFFSET_Z + OUTDOOR_WATER_DEPTH * 0.46, origin.z));
+      outdoorWater.addSplashImpulse(clampedX, clampedZ, 3.0, 4.4, 0, 0);
+      if (outSample.depth > 0.02) {
+        audio.playSteamHiss();
+        const surfY = outdoorWater.baseY + (outSample.bedY ?? 0) + outSample.depth;
+        const steamCount = Math.max(6, Math.round(14 * MOBILE_FX_SCALE));
+        for (let s = 0; s < steamCount; s++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 2.0 + Math.random() * 4.8;
+          spawnParticle(
+            'steam',
+            new THREE.Vector3(origin.x + Math.cos(ang) * 1.5, surfY + 0.25, origin.z + Math.sin(ang) * 1.5),
+            new THREE.Vector3(Math.cos(ang) * spd, 4.8 + Math.random() * 4.6, Math.sin(ang) * spd),
+            0,
+            1.5 + Math.random() * 0.9,
+            1.15
+          );
+        }
       }
     }
   }
@@ -3814,28 +4149,87 @@ function stepSimulation(dt, elapsed) {
   const meteorFlash = stepMeteors(dt, elapsed);
   const totalTornadoIntensity = stepTornadoes(dt, elapsed, { floodIntensity, meteorFlash });
 
-  // 1. Step 3D shallow-water wave grids, stairwell cascades & cross-floor waterfalls for every house
+  // 1. Step 3D shallow-water wave grids, stairwell cascades, exterior spilloffs & outdoor neighborhood water
   if ((waterSyncFrame++ & 7) === 0) {
     syncWaterObstaclesAndEdges();
   }
   let hasAnyWater = false;
+  const exteriorWaterfalls = [];
+  const stepOptsExterior = { edgeSpillToLower: false };
   for (const house of houses) {
     for (let f = 0; f < NUM_FLOORS; f++) {
       house.waterFloors[f].setSoot(house.floorSoot[f]);
     }
-    house.waterFloors[2].step(dt, house.waterFloors[1], house.floorTemps[2], null, FLOOR_HEIGHT);
-    house.waterFloors[1].step(dt, house.waterFloors[0], house.floorTemps[1], house.waterFloors[2], FLOOR_HEIGHT);
-    house.waterFloors[0].step(dt, null, house.floorTemps[0], house.waterFloors[1], FLOOR_HEIGHT);
+    house.waterFloors[2].step(dt, house.waterFloors[1], house.floorTemps[2], null, FLOOR_HEIGHT, stepOptsExterior);
+    house.waterFloors[1].step(dt, house.waterFloors[0], house.floorTemps[1], house.waterFloors[2], FLOOR_HEIGHT, stepOptsExterior);
+    house.waterFloors[0].step(dt, null, house.floorTemps[0], house.waterFloors[1], FLOOR_HEIGHT, stepOptsExterior);
 
-    // Couple water evaporation latent heat back into compartment gas cooling & track active water
+    // Couple water evaporation latent heat back into compartment gas cooling & route exterior wall breaches outdoors
     for (let f = 0; f < NUM_FLOORS; f++) {
       const wf = house.waterFloors[f];
       if (wf.grid.isActive()) hasAnyWater = true;
       if (wf.grid.lastEvaporatedVolume > 0.0002 && house.floorTemps[f] > 100) {
         coolCompartmentGas(house.floorTemps, f, Math.min(0.6, wf.grid.lastEvaporatedVolume * 8.5));
       }
+      if (wf.grid.edgeOutflows.length > 0) {
+        const res = transferHouseEdgeOutflowsToOutdoor({
+          houseGrid: wf.grid,
+          houseOffsetX: house.offsetX,
+          houseOffsetZ: house.offsetZ,
+          outdoorGrid: outdoorWater.grid,
+          outdoorOffsetX: OUTDOOR_WATER_OFFSET_X,
+          outdoorOffsetZ: OUTDOOR_WATER_OFFSET_Z,
+          pushDist: f === 0 ? 0.52 : 0.68,
+          splashScale: f === 0 ? 0.9 : 1.35
+        });
+        if (res.landings.length > 0) {
+          for (let li = 0; li < res.landings.length; li++) {
+            const land = res.landings[li];
+            if (f >= 1) {
+              exteriorWaterfalls.push({
+                x: land.x,
+                z: land.z,
+                floor: f,
+                amount: land.amount,
+                houseIndex: house.index
+              });
+            } else if (land.volume > 0.0003 && Math.random() < 0.25) {
+              const outSurfY = outdoorWater.getSurfaceYAt(land.x, land.z);
+              spawnParticle(
+                'ripple',
+                new THREE.Vector3(land.x, outSurfY + 0.015, land.z),
+                new THREE.Vector3(),
+                -1,
+                0.55,
+                1.0,
+                -1
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Two-way coupling: deep outdoor floodwater pours into Floor 0 through breached exterior walls or broken entry doors
+    if (outdoorWater.grid.isActive() && house.breachedFloor0Edges.length > 0) {
+      coupleOutdoorToHouseFloor0({
+        outdoorGrid: outdoorWater.grid,
+        outdoorOffsetX: OUTDOOR_WATER_OFFSET_X,
+        outdoorOffsetZ: OUTDOOR_WATER_OFFSET_Z,
+        outdoorBaseY: OUTDOOR_WATER_BASE_Y,
+        houseGrid: house.waterFloors[0].grid,
+        houseOffsetX: house.offsetX,
+        houseOffsetZ: house.offsetZ,
+        houseBaseY: 0.0,
+        breachedEdges: house.breachedFloor0Edges,
+        dt
+      });
     }
   }
+
+  // Step outdoor shallow-water grid across yards, alleys, lot pads, sidewalk & asphalt street
+  outdoorWater.step(dt, null, 22, null, FLOOR_HEIGHT);
+  if (outdoorWater.grid.isActive()) hasAnyWater = true;
 
   // Update pooled volumetric waterfall curtains & impact splashes for active stairwell/breach spills
   for (let w = 0; w < waterfallPool.length; w++) {
@@ -3847,10 +4241,11 @@ function stepSimulation(dt, elapsed) {
   for (const house of houses) {
     for (let f = 1; f < NUM_FLOORS; f++) {
       const spills = house.waterFloors[f].getSpillPoints();
-      // Cluster nearby spill points so waterfall ribbons stay cohesive and smooth
+      // Cluster nearby interior stairwell & breached-slab spill points (exterior edge spills cascade outdoors below)
       const clusters = [];
       for (let sIdx = 0; sIdx < spills.length; sIdx++) {
         const sp = spills[sIdx];
+        if (sp.isEdge) continue;
         totalWaterfallFlow += sp.amount;
         let matched = null;
         for (let c = 0; c < clusters.length; c++) {
@@ -3960,6 +4355,74 @@ function stepSimulation(dt, elapsed) {
             }
           }
         }
+      }
+    }
+  }
+
+  // Render exterior waterfalls cascading from breached upper-story walls onto outdoor ground water
+  if (exteriorWaterfalls.length > 0) {
+    const extClusters = [];
+    for (let i = 0; i < exteriorWaterfalls.length; i++) {
+      const ew = exteriorWaterfalls[i];
+      totalWaterfallFlow += ew.amount;
+      let matched = null;
+      for (let c = 0; c < extClusters.length; c++) {
+        const cl = extClusters[c];
+        if (cl.floor !== ew.floor) continue;
+        const dx = cl.x - ew.x;
+        const dz = cl.z - ew.z;
+        if (dx * dx + dz * dz < 0.65) {
+          matched = cl;
+          break;
+        }
+      }
+      if (matched) {
+        matched.amount += ew.amount;
+      } else if (extClusters.length < 8) {
+        extClusters.push({ x: ew.x, z: ew.z, floor: ew.floor, amount: ew.amount });
+      }
+    }
+
+    for (let c = 0; c < extClusters.length; c++) {
+      const cl = extClusters[c];
+      const lowerWaterY = outdoorWater.getSurfaceYAt(cl.x, cl.z);
+      const topY = cl.floor * FLOOR_HEIGHT - 0.02;
+      const fallH = Math.max(0.35, topY - lowerWaterY);
+
+      if (wfIdx < waterfallPool.length) {
+        const wf = waterfallPool[wfIdx++];
+        wf.mesh.visible = true;
+        wf.mesh.position.set(cl.x, lowerWaterY + fallH * 0.5, cl.z);
+        const sheetW = Math.min(0.95, 0.36 + cl.amount * 4.2);
+        wf.mesh.scale.set(sheetW, fallH, 1.0);
+        const camDx = camera.position.x - cl.x;
+        const camDz = camera.position.z - cl.z;
+        wf.mesh.rotation.set(0, Math.atan2(camDx, camDz), 0);
+        wf.mat.uniforms.uTime.value = elapsed;
+        wf.mat.uniforms.uIntensity.value = Math.min(1.0, 0.48 + cl.amount * 14.0);
+      }
+
+      if (Math.random() < 0.55) {
+        spawnParticle(
+          'water',
+          new THREE.Vector3(cl.x + (Math.random() - 0.5) * 0.38, topY - Math.random() * 0.45, cl.z + (Math.random() - 0.5) * 0.38),
+          new THREE.Vector3((Math.random() - 0.5) * 0.6, -2.8 - Math.random() * 1.6, (Math.random() - 0.5) * 0.6),
+          0,
+          0.26,
+          1.0,
+          0
+        );
+      }
+      if (Math.random() < 0.34) {
+        spawnParticle(
+          'ripple',
+          new THREE.Vector3(cl.x, lowerWaterY + 0.015, cl.z),
+          new THREE.Vector3(),
+          -1,
+          0.68,
+          1.0,
+          -1
+        );
       }
     }
   }
@@ -4153,7 +4616,8 @@ function stepSimulation(dt, elapsed) {
             item.group.quaternion.copy(_scratchQuat);
             item.floating = st.floating;
             if (!item._wasInWater && st.inWater && st.linvel.y < -0.55) {
-              emitWaterEntrySplash(st.translation, item.floor, st.linvel.y, house.index);
+              const splashHouse = getHouseAt(st.translation.x, st.translation.z);
+              emitWaterEntrySplash(st.translation, splashHouse ? item.floor : -1, st.linvel.y, splashHouse ? splashHouse.index : -1);
             }
             item._wasInWater = st.inWater;
             if (item.boundsCenter) {
@@ -4313,12 +4777,24 @@ function stepSimulation(dt, elapsed) {
         }
       }
 
-      const waterDepth = floorWaterActive[item.floor]
-        ? house.waterFloors[item.floor].getDepthAt(item.group.position.x, item.group.position.z)
-        : 0;
-      // Only items actually touching the floor water surface get soaked (don't soak ceiling-hanging or elevated props!)
-      const floorBaseY = item.floor * FLOOR_HEIGHT;
-      const inFloorWater = !item.isHanging && waterDepth > 0.015 && item.group.position.y <= floorBaseY + waterDepth + 0.14;
+      const itemInHouse = Boolean(getHouseAt(item.group.position.x, item.group.position.z));
+      let waterDepth = 0;
+      let inFloorWater = false;
+      if (itemInHouse) {
+        waterDepth = floorWaterActive[item.floor]
+          ? house.waterFloors[item.floor].getDepthAt(item.group.position.x, item.group.position.z)
+          : 0;
+        // Only items actually touching the floor water surface get soaked (don't soak ceiling-hanging or elevated props!)
+        const floorBaseY = item.floor * FLOOR_HEIGHT;
+        inFloorWater = !item.isHanging && waterDepth > 0.015 && item.group.position.y <= floorBaseY + waterDepth + 0.14;
+      } else if (outdoorWater.grid.isActive()) {
+        const outSample = outdoorWater.sampleSurfaceAt(item.group.position.x, item.group.position.z);
+        if (outSample && outSample.depth > 0.015) {
+          waterDepth = outSample.depth;
+          const outSurfY = outdoorWater.baseY + (outSample.bedY ?? 0) + outSample.depth;
+          inFloorWater = !item.isHanging && item.group.position.y <= outSurfY + 0.16;
+        }
+      }
 
       // Boil-off steam when floodwater meets hot embers
       if (inFloorWater && (item.burning || item.temp > 130)) {
@@ -4653,15 +5129,27 @@ function stepSimulation(dt, elapsed) {
 
     const shardGround = getSupportingFloorY(s.pos.x, s.pos.y, s.pos.z) + 0.02;
     if (!s.splashed && hasAnyWater && s.vel.y < -0.8) {
-      const sf = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((s.pos.y + 0.05) / FLOOR_HEIGHT)));
       const shardHouse = getHouseAt(s.pos.x, s.pos.z);
-      const swf = shardHouse?.waterFloors[sf];
-      if (swf && swf.grid.isActive()) {
-        const wd = swf.getDepthAt(s.pos.x, s.pos.z);
-        if (wd > 0.015 && s.pos.y <= sf * FLOOR_HEIGHT + wd + 0.02) {
-          s.splashed = true;
-          swf.addSplashImpulse(s.pos.x, s.pos.z, 0.14, 0.24);
-          s.vel.multiplyScalar(0.35);
+      if (shardHouse) {
+        const sf = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((s.pos.y + 0.05) / FLOOR_HEIGHT)));
+        const swf = shardHouse.waterFloors[sf];
+        if (swf && swf.grid.isActive()) {
+          const wd = swf.getDepthAt(s.pos.x, s.pos.z);
+          if (wd > 0.015 && s.pos.y <= sf * FLOOR_HEIGHT + wd + 0.02) {
+            s.splashed = true;
+            swf.addSplashImpulse(s.pos.x, s.pos.z, 0.14, 0.24);
+            s.vel.multiplyScalar(0.35);
+          }
+        }
+      } else if (outdoorWater.grid.isActive()) {
+        const outSample = outdoorWater.sampleSurfaceAt(s.pos.x, s.pos.z);
+        if (outSample && outSample.depth > 0.015) {
+          const surfY = outdoorWater.baseY + (outSample.bedY ?? 0) + outSample.depth;
+          if (s.pos.y <= surfY + 0.02) {
+            s.splashed = true;
+            outdoorWater.addSplashImpulse(s.pos.x, s.pos.z, 0.16, 0.36);
+            s.vel.multiplyScalar(0.35);
+          }
         }
       }
     }
@@ -4692,6 +5180,10 @@ function stepSimulation(dt, elapsed) {
     flashFlood: activeFlashFlood,
     earthquake: activeEarthquake,
     onBodyWake: (wake) => {
+      if (wake.floor === -1 || wake.houseIndex === -1) {
+        outdoorWater.addSplashImpulse(wake.x, wake.z, wake.strength, Math.max(0.45, wake.radius * 1.25), wake.vx * 0.4, wake.vz * 0.4);
+        return;
+      }
       const wf = houses[wake.houseIndex ?? 0]?.waterFloors[wake.floor];
       if (wf) {
         wf.addSplashImpulse(wake.x, wake.z, wake.strength, wake.radius, wake.vx * 0.4, wake.vz * 0.4);
@@ -5080,11 +5572,15 @@ function stepSimulation(dt, elapsed) {
       const grow = p.baseScale * (0.8 + (1.0 - p.life) * 2.1);
       p.scaleVec.set(grow, grow, 1);
     } else if (p.type === 'ripple') {
-      const pHouse = houses[p.houseIndex ?? 0];
-      const wf = pHouse?.waterFloors[p.floor];
-      if (wf) {
-        const wd = wf.getDepthAt(p.pos.x, p.pos.z);
-        p.pos.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
+      if (p.floor === -1 || p.houseIndex === -1) {
+        p.pos.y = outdoorWater.getSurfaceYAt(p.pos.x, p.pos.z) + 0.015;
+      } else {
+        const pHouse = houses[p.houseIndex ?? 0];
+        const wf = pHouse?.waterFloors[p.floor];
+        if (wf) {
+          const wd = wf.getDepthAt(p.pos.x, p.pos.z);
+          p.pos.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
+        }
       }
       const expand = p.baseScale * (0.45 + (1.0 - p.life) * 2.15);
       p.scaleVec.set(expand, expand, 1);
@@ -5115,7 +5611,7 @@ function stepSimulation(dt, elapsed) {
       }
     }
 
-    // Falling water droplets collide cleanly with the water surface / floor slab instead of clipping through
+    // Falling water droplets collide cleanly with the water surface / floor slab / outdoor ground
     if (p.type === 'water' && p.vel.y < 0) {
       const dropHouse = getHouseAt(p.pos.x, p.pos.z);
       const wf = dropHouse?.waterFloors[p.floor];
@@ -5123,10 +5619,12 @@ function stepSimulation(dt, elapsed) {
       const pz = p.pos.z;
       const waterY = wf
         ? (p.floor * FLOOR_HEIGHT + wf.getDepthAt(px, pz) + 0.012)
-        : (dropHouse ? (p.floor * FLOOR_HEIGHT + 0.012) : -0.17);
+        : (dropHouse ? (p.floor * FLOOR_HEIGHT + 0.012) : (outdoorWater.getSurfaceYAt(px, pz) + 0.012));
       if (p.pos.y <= waterY) {
         if (wf && dropHouse && p.vel.y < -2.2 && Math.abs(px - dropHouse.offsetX) < 4.0 && Math.abs(pz - dropHouse.offsetZ) < 2.8) {
           wf.addSplashImpulse(px, pz, 0.16, 0.28);
+        } else if (!dropHouse && outdoorWater.grid.isActive() && p.vel.y < -2.0) {
+          outdoorWater.addSplashImpulse(px, pz, 0.14, 0.36);
         }
         p.life = 0;
       }
@@ -5334,6 +5832,9 @@ window.__firesim = {
       floorSoot: h0.floorSoot.map((s) => Number(s.toFixed(3))),
       floorO2: h0.floorO2.map((o) => Number(o.toFixed(3))),
       waterVolumes: h0.waterFloors.map((w) => Number(w.getTotalVolume().toFixed(4))),
+      outdoorWaterVolume: Number(outdoorWater.getTotalVolume().toFixed(4)),
+      outdoorWaterPhysicalVolume: Number(outdoorWater.getPhysicalVolume().toFixed(4)),
+      outdoorWaterWetness: Number(outdoorWater.getAverageWetness().toFixed(4)),
       activeFires: flammables.filter((f) => f.burning).length,
       activeTornadoes: activeTornadoes.length,
       tornadoes: activeTornadoes.map((t) => ({
@@ -5419,6 +5920,12 @@ window.__firesim = {
     return true;
   },
   sprayWater(floor, x, z, amount = 0.05, houseIndex = null) {
+    if (floor === -1 || (houseIndex == null && !getHouseAt(x, z))) {
+      outdoorWater.addWaterAt(x, z, amount, { impulse: Math.min(1.2, amount * 7.5), radius: 0.85 });
+      const surfY = outdoorWater.getSurfaceYAt(x, z);
+      spawnParticle('ripple', new THREE.Vector3(x, surfY + 0.015, z), new THREE.Vector3(), -1, 0.65, 1.0, -1);
+      return;
+    }
     const f = Math.max(0, Math.min(NUM_FLOORS - 1, floor));
     const house = houseIndex != null ? getHouseByIndex(houseIndex) : (getHouseAt(x, z) ?? houses[0]);
     const wx = houseIndex != null ? house.offsetX + x : x;
@@ -5449,6 +5956,14 @@ window.__firesim = {
         }
       }
     }
+  },
+  sprayOutdoorWater(x, z, amount = 0.14) {
+    outdoorWater.addWaterAt(x, z, amount, { impulse: Math.min(1.2, amount * 7.0), radius: 0.9 });
+    const surfY = outdoorWater.getSurfaceYAt(x, z);
+    spawnParticle('ripple', new THREE.Vector3(x, surfY + 0.015, z), new THREE.Vector3(), -1, 0.68, 1.0, -1);
+  },
+  getOutdoorWaterDepth(x, z) {
+    return Number(outdoorWater.getDepthAt(x, z).toFixed(4));
   },
   drain() {
     drainAllWater();

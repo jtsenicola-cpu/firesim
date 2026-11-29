@@ -195,17 +195,22 @@ function createCutawaySkirtMaterial(waterUniforms) {
 }
 
 export class FloorWaterSystem {
-  constructor(scene, floorIndex, baseY, width = 8.0, depth = 5.6, offsetX = 0, offsetZ = 0) {
+  constructor(scene, floorIndex, baseY, width = 8.0, depth = 5.6, offsetX = 0, offsetZ = 0, options = null) {
     this.floorIndex = floorIndex;
     this.baseY = baseY;
     this.width = width;
     this.depth = depth;
     this.offsetX = offsetX;
     this.offsetZ = offsetZ;
-    this.nx = 48;
-    this.nz = 34;
+    this.nx = options?.nx ?? 48;
+    this.nz = options?.nz ?? 34;
+    this.showSkirts = options?.showSkirts ?? true;
 
-    this.grid = new WaterGrid(width, depth, this.nx, this.nz);
+    this.grid = new WaterGrid(width, depth, this.nx, this.nz, {
+      hasStairwell: options?.hasStairwell ?? true,
+      reliefAmp: options?.reliefAmp,
+      reliefFreq: options?.reliefFreq
+    });
     this.h = this.grid.h;
     this.vel = this.grid.vel;
 
@@ -240,7 +245,10 @@ export class FloorWaterSystem {
       reflectivity: 0.92,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
-      depthWrite: false
+      depthWrite: false,
+      polygonOffset: Boolean(options?.polygonOffset),
+      polygonOffsetFactor: options?.polygonOffset ? -1 : 0,
+      polygonOffsetUnits: options?.polygonOffset ? -1 : 0
     });
     this.mat.customProgramCacheKey = () => 'floor-water-v2';
 
@@ -371,25 +379,39 @@ export class FloorWaterSystem {
     };
 
     this.mesh = new THREE.Mesh(this.geom, this.mat);
-    this.mesh.position.set(offsetX, baseY + 0.005, offsetZ);
+    this.mesh.position.set(offsetX, baseY + (options?.surfaceBiasY ?? 0.005), offsetZ);
     this.mesh.visible = false;
+    if (options?.noRaycast) {
+      this.mesh.userData.noRaycast = true;
+    }
+    if (options?.renderOrder != null) {
+      this.mesh.renderOrder = options.renderOrder;
+    }
     scene.add(this.mesh);
 
     // Volumetric cutaway side-walls along open front (+Z) and left (-X) architectural faces
-    this.skirtMat = createCutawaySkirtMaterial(this.waterUniforms);
-    this.frontSkirtGeom = createCutawaySkirtGeometry(this.nx - 1, width, true);
-    this.frontSkirtMesh = new THREE.Mesh(this.frontSkirtGeom, this.skirtMat);
-    this.frontSkirtMesh.position.set(offsetX, baseY + 0.002, offsetZ + depth * 0.5);
-    this.frontSkirtMesh.visible = false;
-    this.frontSkirtMesh.userData.noRaycast = true;
-    scene.add(this.frontSkirtMesh);
+    if (this.showSkirts) {
+      this.skirtMat = createCutawaySkirtMaterial(this.waterUniforms);
+      this.frontSkirtGeom = createCutawaySkirtGeometry(this.nx - 1, width, true);
+      this.frontSkirtMesh = new THREE.Mesh(this.frontSkirtGeom, this.skirtMat);
+      this.frontSkirtMesh.position.set(offsetX, baseY + 0.002, offsetZ + depth * 0.5);
+      this.frontSkirtMesh.visible = false;
+      this.frontSkirtMesh.userData.noRaycast = true;
+      scene.add(this.frontSkirtMesh);
 
-    this.leftSkirtGeom = createCutawaySkirtGeometry(this.nz - 1, depth, false);
-    this.leftSkirtMesh = new THREE.Mesh(this.leftSkirtGeom, this.skirtMat);
-    this.leftSkirtMesh.position.set(offsetX - width * 0.5, baseY + 0.002, offsetZ);
-    this.leftSkirtMesh.visible = false;
-    this.leftSkirtMesh.userData.noRaycast = true;
-    scene.add(this.leftSkirtMesh);
+      this.leftSkirtGeom = createCutawaySkirtGeometry(this.nz - 1, depth, false);
+      this.leftSkirtMesh = new THREE.Mesh(this.leftSkirtGeom, this.skirtMat);
+      this.leftSkirtMesh.position.set(offsetX - width * 0.5, baseY + 0.002, offsetZ);
+      this.leftSkirtMesh.visible = false;
+      this.leftSkirtMesh.userData.noRaycast = true;
+      scene.add(this.leftSkirtMesh);
+    } else {
+      this.skirtMat = null;
+      this.frontSkirtGeom = null;
+      this.frontSkirtMesh = null;
+      this.leftSkirtGeom = null;
+      this.leftSkirtMesh = null;
+    }
 
     // Compact 1-channel RedFormat wetness texture (4x lower upload bandwidth than RGBA)
     this.wetnessData = new Uint8Array(vertCount);
@@ -411,8 +433,33 @@ export class FloorWaterSystem {
     this.grid.addWaterAt(worldX - this.offsetX, worldZ - this.offsetZ, amount, options);
   }
 
+  addVolumeAt(worldX, worldZ, volumeM3, options = null) {
+    this.grid.addVolumeAt(worldX - this.offsetX, worldZ - this.offsetZ, volumeM3, options);
+  }
+
   addSplashImpulse(worldX, worldZ, strength = 0.6, radius = 0.55, dirX = 0, dirZ = 0) {
     this.grid.addSplashImpulse(worldX - this.offsetX, worldZ - this.offsetZ, strength, radius, dirX, dirZ);
+  }
+
+  setBedElevationRect(minX, maxX, minZ, maxZ, elevation = 0) {
+    this.grid.setBedElevationRect(minX - this.offsetX, maxX - this.offsetX, minZ - this.offsetZ, maxZ - this.offsetZ, elevation);
+  }
+
+  setBedElevationFn(fn) {
+    if (typeof fn !== 'function') return;
+    const ox = this.offsetX;
+    const oz = this.offsetZ;
+    this.grid.setBedElevationFn((lx, lz) => fn(lx + ox, lz + oz));
+  }
+
+  getBedElevationAt(worldX, worldZ) {
+    return this.grid.getBedElevationAt(worldX - this.offsetX, worldZ - this.offsetZ);
+  }
+
+  getSurfaceYAt(worldX, worldZ) {
+    const lx = worldX - this.offsetX;
+    const lz = worldZ - this.offsetZ;
+    return this.baseY + this.grid.getBedElevationAt(lx, lz) + this.grid.getDepthAt(lx, lz);
   }
 
   clearBreaches() {
@@ -451,12 +498,13 @@ export class FloorWaterSystem {
     for (let i = 0; i < src.length; i++) {
       const sp = src[i];
       if (!out[i]) {
-        out[i] = { x: 0, z: 0, flow: 0, kind: sp.kind };
+        out[i] = { x: 0, z: 0, amount: 0, isStairwell: false, isEdge: false };
       }
       out[i].x = sp.x + this.offsetX;
       out[i].z = sp.z + this.offsetZ;
-      out[i].flow = sp.flow;
-      out[i].kind = sp.kind;
+      out[i].amount = sp.amount;
+      out[i].isStairwell = Boolean(sp.isStairwell);
+      out[i].isEdge = Boolean(sp.isEdge);
     }
     return out;
   }
@@ -477,11 +525,15 @@ export class FloorWaterSystem {
     return this.grid.getTotalVolume();
   }
 
+  getPhysicalVolume() {
+    return this.grid.getPhysicalVolume();
+  }
+
   getAverageWetness() {
     return this.grid.getAverageWetness();
   }
 
-  step(dt, lowerFloorWater = null, floorTemp = 22, upperFloorWater = null, floorHeight = 2.8) {
+  step(dt, lowerFloorWater = null, floorTemp = 22, upperFloorWater = null, floorHeight = 2.8, options = null) {
     const t = this.waterUniforms.uTime.value + dt;
     this.waterUniforms.uTime.value = t;
     this.waterUniforms.uHeat.value = Math.min(1.0, Math.max(0.0, (floorTemp - 85) / 260));
@@ -490,6 +542,7 @@ export class FloorWaterSystem {
     const gridActive = this.grid.isActive ? this.grid.isActive() : (this.grid.getTotalVolume() > 0 || this.grid.getAverageWetness() > 0);
     if (!this.mesh.visible && !this._hasWetness && !gridActive) {
       this.grid.spillPoints.length = 0;
+      this.grid.edgeOutflows.length = 0;
       return;
     }
 
@@ -498,7 +551,8 @@ export class FloorWaterSystem {
       lowerFloorWater ? lowerFloorWater.grid : null,
       floorTemp,
       upperFloorWater ? upperFloorWater.grid : null,
-      floorHeight
+      floorHeight,
+      options
     );
 
     const nx = this.nx;
@@ -512,6 +566,7 @@ export class FloorWaterSystem {
     const wetTex = this.wetnessData;
     const breached = this.grid.breached;
     const blocked = this.grid.blocked;
+    const bedArr = this.grid.bedElevation;
     const vxGrid = this.grid.vx;
     const vzGrid = this.grid.vz;
     const foamGrid = this.grid.foam;
@@ -522,11 +577,11 @@ export class FloorWaterSystem {
     let maxMeshDelta = 0;
 
     for (let i = 0; i < len; i++) {
-      const isBreached = breached[i] === 1;
-      const d = isBreached ? 0 : this.h[i];
+      const isMasked = breached[i] === 1 || blocked[i] === 1;
+      const d = isMasked ? 0 : this.h[i];
       renderableVol += d;
 
-      const wVal = isBreached ? 0 : wetGrid[i];
+      const wVal = isMasked ? 0 : wetGrid[i];
       if (wVal > 0.005) anyWet = true;
       const byteW = wVal <= 0 ? 0 : (wVal >= 1 ? 255 : (wVal * 255) | 0);
       if (wetTex[i] !== byteW) {
@@ -546,8 +601,8 @@ export class FloorWaterSystem {
 
     if (visible) {
       for (let i = 0; i < len; i++) {
-        const isBreached = breached[i] === 1;
-        const depth = isBreached ? 0 : this.h[i];
+        const isMasked = breached[i] === 1 || blocked[i] === 1;
+        const depth = isMasked ? 0 : this.h[i];
         const prevD = depthArr[i];
         const deltaD = Math.abs(depth - prevD);
         if (deltaD > maxMeshDelta) maxMeshDelta = deltaD;
@@ -561,10 +616,11 @@ export class FloorWaterSystem {
         flowArr[i2] = vx;
         flowArr[i2 + 1] = vz;
 
-        const fm = isBreached ? 0 : foamGrid[i];
+        const fm = isMasked ? 0 : foamGrid[i];
         if (Math.abs(fm - foamArr[i]) * 0.05 > maxMeshDelta) maxMeshDelta = Math.abs(fm - foamArr[i]) * 0.05;
         foamArr[i] = fm;
-        posArr[i * 3 + 1] = depth > 0.0004 ? depth : -0.0025;
+        const bedY = bedArr[i];
+        posArr[i * 3 + 1] = depth > 0.0004 ? bedY + depth : bedY - 0.004;
       }
 
       // Skip GPU attribute uploads + normal recompute if water surface is completely settled
@@ -574,7 +630,7 @@ export class FloorWaterSystem {
         this.flowAttr.needsUpdate = true;
         this.foamAttr.needsUpdate = true;
 
-        // Smooth analytical heightfield normals ignoring breached/blocked drop-offs
+        // Smooth analytical heightfield normals ignoring breached/blocked/dry drop-offs
         const normArr = this.geom.attributes.normal.array;
         const inv2Dx = 1.0 / (2.0 * this.grid.dx);
         const inv2Dz = 1.0 / (2.0 * this.grid.dz);
@@ -586,19 +642,19 @@ export class FloorWaterSystem {
           const nextRowOff = zNext * nx;
           for (let x = 0; x < nx; x++) {
             const idx = rowOff + x;
-            const hC = depthArr[idx];
+            const etaC = bedArr[idx] + depthArr[idx];
             const idxL = x > 0 ? idx - 1 : idx;
             const idxR = x < nx - 1 ? idx + 1 : idx;
             const idxU = prevRowOff + x;
             const idxD = nextRowOff + x;
 
-            const hL = (blocked[idxL] || breached[idxL]) ? hC : depthArr[idxL];
-            const hR = (blocked[idxR] || breached[idxR]) ? hC : depthArr[idxR];
-            const hU = (blocked[idxU] || breached[idxU]) ? hC : depthArr[idxU];
-            const hD = (blocked[idxD] || breached[idxD]) ? hC : depthArr[idxD];
+            const etaL = (blocked[idxL] || breached[idxL] || depthArr[idxL] <= 0.0004) ? etaC : (bedArr[idxL] + depthArr[idxL]);
+            const etaR = (blocked[idxR] || breached[idxR] || depthArr[idxR] <= 0.0004) ? etaC : (bedArr[idxR] + depthArr[idxR]);
+            const etaU = (blocked[idxU] || breached[idxU] || depthArr[idxU] <= 0.0004) ? etaC : (bedArr[idxU] + depthArr[idxU]);
+            const etaD = (blocked[idxD] || breached[idxD] || depthArr[idxD] <= 0.0004) ? etaC : (bedArr[idxD] + depthArr[idxD]);
 
-            const dhdx = (hR - hL) * inv2Dx;
-            const dhdz = (hD - hU) * inv2Dz;
+            const dhdx = (etaR - etaL) * inv2Dx;
+            const dhdz = (etaD - etaU) * inv2Dz;
             const invLen = 1.0 / Math.sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz);
             const n3 = idx * 3;
             normArr[n3] = -dhdx * invLen;
@@ -609,44 +665,46 @@ export class FloorWaterSystem {
         this.geom.attributes.normal.needsUpdate = true;
 
         // Update cutaway volumetric front (+Z, row nz - 1) and left (-X, col 0) skirts
-        let frontMax = 0;
-        const frontPosArr = this.frontSkirtGeom.attributes.position.array;
-        const frontDepthArr = this.frontSkirtGeom.attributes.aDepth.array;
-        const lastRow = (nz - 1) * nx;
-        for (let x = 0; x < nx; x++) {
-          const d = depthArr[lastRow + x];
-          if (d > frontMax) frontMax = d;
-          const topIdx = x * 2;
-          frontPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
-          frontDepthArr[topIdx] = d;
-          frontDepthArr[topIdx + 1] = d;
-        }
-        this.frontSkirtMesh.visible = frontMax > 0.012;
-        if (this.frontSkirtMesh.visible) {
-          this.frontSkirtGeom.attributes.position.needsUpdate = true;
-          this.frontSkirtGeom.attributes.aDepth.needsUpdate = true;
-        }
+        if (this.showSkirts && this.frontSkirtGeom && this.leftSkirtGeom) {
+          let frontMax = 0;
+          const frontPosArr = this.frontSkirtGeom.attributes.position.array;
+          const frontDepthArr = this.frontSkirtGeom.attributes.aDepth.array;
+          const lastRow = (nz - 1) * nx;
+          for (let x = 0; x < nx; x++) {
+            const d = depthArr[lastRow + x];
+            if (d > frontMax) frontMax = d;
+            const topIdx = x * 2;
+            frontPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
+            frontDepthArr[topIdx] = d;
+            frontDepthArr[topIdx + 1] = d;
+          }
+          this.frontSkirtMesh.visible = frontMax > 0.012;
+          if (this.frontSkirtMesh.visible) {
+            this.frontSkirtGeom.attributes.position.needsUpdate = true;
+            this.frontSkirtGeom.attributes.aDepth.needsUpdate = true;
+          }
 
-        let leftMax = 0;
-        const leftPosArr = this.leftSkirtGeom.attributes.position.array;
-        const leftDepthArr = this.leftSkirtGeom.attributes.aDepth.array;
-        for (let z = 0; z < nz; z++) {
-          const d = depthArr[z * nx];
-          if (d > leftMax) leftMax = d;
-          const topIdx = z * 2;
-          leftPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
-          leftDepthArr[topIdx] = d;
-          leftDepthArr[topIdx + 1] = d;
-        }
-        this.leftSkirtMesh.visible = leftMax > 0.012;
-        if (this.leftSkirtMesh.visible) {
-          this.leftSkirtGeom.attributes.position.needsUpdate = true;
-          this.leftSkirtGeom.attributes.aDepth.needsUpdate = true;
+          let leftMax = 0;
+          const leftPosArr = this.leftSkirtGeom.attributes.position.array;
+          const leftDepthArr = this.leftSkirtGeom.attributes.aDepth.array;
+          for (let z = 0; z < nz; z++) {
+            const d = depthArr[z * nx];
+            if (d > leftMax) leftMax = d;
+            const topIdx = z * 2;
+            leftPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
+            leftDepthArr[topIdx] = d;
+            leftDepthArr[topIdx + 1] = d;
+          }
+          this.leftSkirtMesh.visible = leftMax > 0.012;
+          if (this.leftSkirtMesh.visible) {
+            this.leftSkirtGeom.attributes.position.needsUpdate = true;
+            this.leftSkirtGeom.attributes.aDepth.needsUpdate = true;
+          }
         }
       }
     } else {
-      this.frontSkirtMesh.visible = false;
-      this.leftSkirtMesh.visible = false;
+      if (this.frontSkirtMesh) this.frontSkirtMesh.visible = false;
+      if (this.leftSkirtMesh) this.leftSkirtMesh.visible = false;
     }
   }
 
@@ -662,7 +720,7 @@ export class FloorWaterSystem {
     this.wetnessTexture.needsUpdate = true;
     this._hasWetness = false;
     this.mesh.visible = false;
-    this.frontSkirtMesh.visible = false;
-    this.leftSkirtMesh.visible = false;
+    if (this.frontSkirtMesh) this.frontSkirtMesh.visible = false;
+    if (this.leftSkirtMesh) this.leftSkirtMesh.visible = false;
   }
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { WaterGrid } from '../fluid-grid.js';
+import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
 import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
 import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
 import {
@@ -1606,6 +1606,134 @@ test('surface physics shader uses valid Three.js r160 normal chunk identifiers a
     'loadExternalTexture must mark cloned textures needsUpdate = true when async base image finishes loading'
   );
 });
+
+test('outdoor WaterGrid terrain elevation drains raised sidewalk downhill onto lower yard/road and deflects around houses', () => {
+  const outdoor = new WaterGrid(64.0, 28.0, 160, 70, { hasStairwell: false, reliefAmp: 0.004, reliefFreq: 0.45 });
+  // Raise sidewalk band z in [1.62, 3.08] (local to offsetZ=2.0 -> world z in [3.62, 5.08]) above grass/road
+  outdoor.setBedElevationFn((lx, lz) => {
+    const wz = lz + 2.0;
+    if (wz >= 3.62 && wz <= 5.08) return 0.0525;
+    if (wz >= 5.10 && wz <= 12.30) return 0.022;
+    return 0.0;
+  });
+  // Block House 1 footprint around world (0, 0) -> local (-15.9, -2.0)
+  outdoor.setObstacleRect(-15.9 - 4.05, -15.9 + 4.05, -2.0 - 2.85, -2.0 + 2.85, true);
+
+  // Pour water directly on raised sidewalk in front of House 1 (local x = -15.9, local z = 2.35 -> world z = 4.35)
+  outdoor.addWaterAt(-15.9, 2.35, 1.8);
+  const initialSidewalkDepth = outdoor.getDepthAt(-15.9, 2.35);
+  for (let i = 0; i < 90; i++) {
+    outdoor.step(0.02, null, 22);
+  }
+  assertFiniteGrid(outdoor);
+
+  // Water should flow downhill off the raised sidewalk into lower road (world z >= 5.10) and yard (world z < 3.62)
+  const sidewalkSample = outdoor.sampleSurfaceAt(-15.9, 2.35);
+  let roadVol = 0;
+  let yardVol = 0;
+  let sidewalkVol = 0;
+  for (let z = 0; z < outdoor.nz; z++) {
+    const wz = outdoor._cellWz[z] + 2.0;
+    const rowOff = z * outdoor.nx;
+    for (let x = 0; x < outdoor.nx; x++) {
+      const h = outdoor.h[rowOff + x];
+      if (h <= 0) continue;
+      if (wz >= 5.10) roadVol += h;
+      else if (wz < 3.62) yardVol += h;
+      else sidewalkVol += h;
+    }
+  }
+  const insideHouseDepth = outdoor.getDepthAt(-15.9, -2.0);
+  assert.ok(sidewalkSample && Math.abs(sidewalkSample.bedY - 0.0525) < 0.005, `Sidewalk sample should report bedY ~0.0525, got ${sidewalkSample?.bedY}`);
+  assert.ok(sidewalkSample.depth < initialSidewalkDepth * 0.35, `Raised sidewalk should drain downhill (${initialSidewalkDepth} -> ${sidewalkSample.depth})`);
+  assert.ok(roadVol > 0.2, `Water on raised sidewalk should run off downhill onto road, got roadVol=${roadVol}`);
+  assert.ok(yardVol > 0.2, `Water on raised sidewalk should run off downhill into front yard, got yardVol=${yardVol}`);
+  assert.ok(roadVol + yardVol > sidewalkVol, `More water should drain off raised sidewalk (${roadVol + yardVol}) than stays on it (${sidewalkVol})`);
+  assert.equal(insideHouseDepth, 0, 'Blocked house interior must stay completely dry in outdoor grid');
+});
+
+test('indoor-to-outdoor breach outflow and outdoor-to-indoor flooding conserve physical water volume across resolutions', () => {
+  const houseF0 = new WaterGrid(8.0, 5.6, 48, 34);
+  const outdoor = new WaterGrid(64.0, 28.0, 160, 70, { hasStairwell: false });
+  const outdoorOffsetX = 15.9;
+  const outdoorOffsetZ = 2.0;
+
+  // Block House 1 interior in outdoor grid (world x in [-4.05, 4.05], z in [-2.85, 2.85])
+  outdoor.setObstacleRect(-4.05 - outdoorOffsetX, 4.05 - outdoorOffsetX, -2.85 - outdoorOffsetZ, 2.85 - outdoorOffsetZ, true);
+
+  // 1. Breach a front wall segment on House 1 Floor 0 and flood near it
+  houseF0.setOpenEdgeRect(-2.0, 0.0, 2.5, 2.8, true);
+  houseF0.addWaterAt(-1.0, 2.55, 1.5);
+  const startPhysVol = houseF0.getPhysicalVolume();
+
+  let transferredTotal = 0;
+  for (let i = 0; i < 45; i++) {
+    houseF0.step(0.025, null, 22, null, 2.8, { edgeSpillToLower: false });
+    const res = transferHouseEdgeOutflowsToOutdoor({
+      houseGrid: houseF0,
+      houseOffsetX: 0,
+      houseOffsetZ: 0,
+      outdoorGrid: outdoor,
+      outdoorOffsetX,
+      outdoorOffsetZ,
+      pushDist: 0.55
+    });
+    transferredTotal += res.transferredVolume;
+    outdoor.step(0.025, null, 22);
+  }
+
+  assertFiniteGrid(houseF0);
+  assertFiniteGrid(outdoor);
+  const endPhysVol = houseF0.getPhysicalVolume() + outdoor.getPhysicalVolume();
+  assert.ok(transferredTotal > 0.01, `Breached Floor 0 wall should spill physical volume outside, got ${transferredTotal} m^3`);
+  assert.ok(outdoor.getPhysicalVolume() > 0.01, 'Outdoor grid must receive spilled house water');
+  assert.ok(Math.abs(endPhysVol - startPhysVol) < 1e-4, `Physical volume (m^3) must be conserved across indoor->outdoor transfer: ${startPhysVol} -> ${endPhysVol}`);
+
+  // 2. Two-way coupling: shallow outdoor puddle below Floor 0 slab stays outside, deep outdoor flood pours IN
+  houseF0.drain();
+  outdoor.drain();
+  const breachedEdges = [{ wallSide: 'front', minX: -2.0, maxX: 0.0, minZ: 2.85, maxZ: 3.65, inwardX: 0, inwardZ: -1 }];
+
+  // Shallow 0.05m outdoor puddle (surfaceY = -0.185 + 0.05 = -0.135 < 0.0) should NOT flow up into house
+  outdoor.addWaterAt(-1.0 - outdoorOffsetX, 3.2 - outdoorOffsetZ, 0.08);
+  const shallowInflow = coupleOutdoorToHouseFloor0({
+    outdoorGrid: outdoor,
+    outdoorOffsetX,
+    outdoorOffsetZ,
+    outdoorBaseY: -0.185,
+    houseGrid: houseF0,
+    houseOffsetX: 0,
+    houseOffsetZ: 0,
+    houseBaseY: 0.0,
+    breachedEdges,
+    dt: 0.03
+  });
+  assert.equal(shallowInflow, 0, 'Shallow puddle below Floor 0 foundation step must stay outside');
+
+  // Deep outdoor flood (0.40m -> surfaceY = +0.215 > 0.0) pours INTO breached Floor 0 while conserving volume
+  outdoor.addWaterAt(-1.0 - outdoorOffsetX, 3.2 - outdoorOffsetZ, 1.8);
+  const beforeFloodVol = outdoor.getPhysicalVolume() + houseF0.getPhysicalVolume();
+  let totalInflow = 0;
+  for (let i = 0; i < 20; i++) {
+    totalInflow += coupleOutdoorToHouseFloor0({
+      outdoorGrid: outdoor,
+      outdoorOffsetX,
+      outdoorOffsetZ,
+      outdoorBaseY: -0.185,
+      houseGrid: houseF0,
+      houseOffsetX: 0,
+      houseOffsetZ: 0,
+      houseBaseY: 0.0,
+      breachedEdges,
+      dt: 0.03
+    });
+  }
+  const afterFloodVol = outdoor.getPhysicalVolume() + houseF0.getPhysicalVolume();
+  assert.ok(totalInflow > 0.01, `Deep outdoor floodwater must flow into breached Floor 0, got ${totalInflow} m^3`);
+  assert.ok(houseF0.getPhysicalVolume() > 0.01, 'House Floor 0 should accumulate inflowing outdoor water');
+  assert.ok(Math.abs(afterFloodVol - beforeFloodVol) < 1e-4, `Physical volume must be conserved during outdoor->indoor flooding: ${beforeFloodVol} -> ${afterFloodVol}`);
+});
+
 
 
 
