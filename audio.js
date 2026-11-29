@@ -15,6 +15,8 @@ export class FireAudioEngine {
     this.tornadoRumbleGain = null;
     this.tornadoHowlGain = null;
     this.tornadoHowlFilter = null;
+    this.floodGain = null;
+    this.quakeGain = null;
     this.noiseBuffer = null;
     this.lastSteamTime = 0;
     this.lastCreakTime = 0;
@@ -109,6 +111,31 @@ export class FireAudioEngine {
     this.tornadoHowlGain.gain.value = 0;
     tHowlSrc.connect(this.tornadoHowlFilter).connect(this.tornadoHowlGain).connect(this.ctx.destination);
     tHowlSrc.start();
+
+    // Flash flood rushing torrent loop
+    const floodSrc = this.ctx.createBufferSource();
+    floodSrc.buffer = this.noiseBuffer;
+    floodSrc.loop = true;
+    const floodFilter = this.ctx.createBiquadFilter();
+    floodFilter.type = 'bandpass';
+    floodFilter.frequency.value = 430;
+    floodFilter.Q.value = 0.48;
+    this.floodGain = this.ctx.createGain();
+    this.floodGain.gain.value = 0;
+    floodSrc.connect(floodFilter).connect(this.floodGain).connect(this.ctx.destination);
+    floodSrc.start();
+
+    // Earthquake tectonic sub-bass rumble loop
+    const quakeSrc = this.ctx.createBufferSource();
+    quakeSrc.buffer = this.noiseBuffer;
+    quakeSrc.loop = true;
+    const quakeFilter = this.ctx.createBiquadFilter();
+    quakeFilter.type = 'lowpass';
+    quakeFilter.frequency.value = 95;
+    this.quakeGain = this.ctx.createGain();
+    this.quakeGain.gain.value = 0;
+    quakeSrc.connect(quakeFilter).connect(this.quakeGain).connect(this.ctx.destination);
+    quakeSrc.start();
   }
 
   toggleMute() {
@@ -119,11 +146,13 @@ export class FireAudioEngine {
       if (this.waterfallGain) this.waterfallGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       if (this.tornadoRumbleGain) this.tornadoRumbleGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       if (this.tornadoHowlGain) this.tornadoHowlGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      if (this.floodGain) this.floodGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      if (this.quakeGain) this.quakeGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
     }
     return this.muted;
   }
 
-  update(fireLevel, isSpraying, waterfallFlow = 0, tornadoLevel = 0) {
+  update(fireLevel, isSpraying, waterfallFlow = 0, tornadoLevel = 0, floodLevel = 0, quakeLevel = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     const targetFire = this.muted ? 0 : Math.min(0.28, fireLevel * 0.09);
@@ -132,6 +161,8 @@ export class FireAudioEngine {
     const clampedTornado = Math.max(0, Math.min(1.5, tornadoLevel));
     const targetTRumble = this.muted ? 0 : Math.min(0.42, clampedTornado * 0.34);
     const targetTHowl = this.muted ? 0 : Math.min(0.18, clampedTornado * 0.14);
+    const targetFlood = this.muted ? 0 : Math.min(0.36, Math.max(0, floodLevel) * 0.32);
+    const targetQuake = this.muted ? 0 : Math.min(0.48, Math.max(0, quakeLevel) * 0.44);
     this.fireGain.gain.setTargetAtTime(targetFire, now, 0.08);
     this.hoseGain.gain.setTargetAtTime(targetHose, now, 0.04);
     if (this.waterfallGain) {
@@ -144,6 +175,12 @@ export class FireAudioEngine {
       this.tornadoHowlGain.gain.setTargetAtTime(targetTHowl, now, 0.14);
       const howlFreq = 460 + Math.sin(now * 1.9) * 110 + clampedTornado * 180;
       this.tornadoHowlFilter.frequency.setTargetAtTime(howlFreq, now, 0.12);
+    }
+    if (this.floodGain) {
+      this.floodGain.gain.setTargetAtTime(targetFlood, now, 0.14);
+    }
+    if (this.quakeGain) {
+      this.quakeGain.gain.setTargetAtTime(targetQuake, now, 0.08);
     }
 
     // Random wood crackle pops when fire is active
@@ -458,5 +495,97 @@ export class FireAudioEngine {
     rumble.connect(lp).connect(rg).connect(this.ctx.destination);
     rumble.start(now);
     rumble.stop(now + 1.8);
+  }
+
+  playFloodSurge() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(280, now);
+    bp.frequency.exponentialRampToValueAtTime(920, now + 0.55);
+    bp.frequency.exponentialRampToValueAtTime(360, now + 1.6);
+    bp.Q.value = 0.65;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.36, now + 0.35);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.65);
+    src.connect(bp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 1.7);
+  }
+
+  playEarthquakeOnset() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(72, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 1.15);
+    og.gain.setValueAtTime(0.02, now);
+    og.gain.linearRampToValueAtTime(0.45, now + 0.12);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+    osc.connect(og).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 1.25);
+
+    this.playCollapseRumble();
+  }
+
+  playMeteorWhistle() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Supersonic atmospheric entry whistle + plasma roar
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1650, now);
+    bp.frequency.exponentialRampToValueAtTime(380, now + 0.82);
+    bp.Q.value = 3.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.02, now);
+    g.gain.linearRampToValueAtTime(0.26, now + 0.55);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.88);
+    src.connect(bp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.9);
+  }
+
+  playMeteorImpact() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // Massive bolide shockwave crack
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400, now);
+    bp.frequency.exponentialRampToValueAtTime(220, now + 0.45);
+    bp.Q.value = 0.55;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.55, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    crack.connect(bp).connect(cg).connect(this.ctx.destination);
+    crack.start(now);
+    crack.stop(now + 0.52);
+
+    // Earth-shattering sub-bass impact drop
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(20, now + 1.15);
+    og.gain.setValueAtTime(0.6, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+    osc.connect(og).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 1.3);
+
+    this.playCollapseRumble();
   }
 }

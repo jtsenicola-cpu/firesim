@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { WaterGrid } from '../fluid-grid.js';
 import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
 import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
@@ -23,6 +25,27 @@ import {
   computeTornadoStructuralDamage,
   shouldTornadoShatterWindow
 } from '../tornado.js';
+import {
+  createFlashFlood,
+  boostFlashFlood,
+  stepFlashFlood,
+  computeFloodSurfaceAt,
+  computeFloodBodyForce,
+  computeFloodStructuralDamage,
+  shouldFloodShatterWindow,
+  createEarthquake,
+  triggerEarthquakeAftershock,
+  stepEarthquake,
+  computeQuakeGroundAccel,
+  computeQuakeBodyForce,
+  computeQuakeStructuralDamage,
+  shouldQuakeShatterWindow,
+  createMeteor,
+  stepMeteor,
+  computeMeteorImpactDamage,
+  computeMeteorBlastForce,
+  shouldMeteorShatterWindow
+} from '../disasters.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -1232,6 +1255,176 @@ test('tornado aerodynamic body force lifts and spins debris and structural wind 
   // Window blowout check
   assert.equal(shouldTornadoShatterWindow(torn, { x: c.x + 2.5, y: 1.5, z: c.z }), true);
   assert.equal(shouldTornadoShatterWindow(torn, { x: 31.8, y: 1.5, z: 0 }), false);
+});
+
+test('flash flood sweeps bore wave across houses, drives hydrodynamic drag, damages floor 0 walls, and recedes cleanly', () => {
+  const flood = createFlashFlood({ duration: 12.0, surgeTime: 3.0, recedeTime: 3.0 });
+  assert.equal(flood.active, true);
+  assert.equal(flood.phase, 'surge');
+
+  // Before bore reaches House 4 (x = 31.8), House 4 is still dry
+  stepFlashFlood(flood, 0.4);
+  const h4Early = computeFloodSurfaceAt(flood, 31.8, 0);
+  assert.equal(h4Early.active, false);
+  assert.equal(h4Early.depth, 0);
+
+  // Advance until bore wave engulfs House 1..4
+  for (let i = 0; i < 80; i++) stepFlashFlood(flood, 0.05);
+  const h1Surf = computeFloodSurfaceAt(flood, 0, 0);
+  const h4Surf = computeFloodSurfaceAt(flood, 31.8, 0);
+  assert.equal(h1Surf.active, true);
+  assert.equal(h4Surf.active, true);
+  assert.ok(h1Surf.depth > 1.2, `Flood depth at House 1 should be deep, got ${h1Surf.depth}`);
+  assert.ok(h1Surf.vx > 3.0, `Flood current should push strongly in +X, got ${h1Surf.vx}`);
+
+  // Hydrodynamic body force pushes submerged light object downstream and upward
+  const bodyRes = computeFloodBodyForce({
+    flood,
+    pos: { x: 0, y: 0.4, z: 0 },
+    vel: { x: 0, y: 0, z: 0 },
+    mass: 1.0,
+    density: 0.5,
+    halfExtents: { x: 0.3, y: 0.3, z: 0.3 },
+    dt: 1 / 60
+  });
+  assert.ok(bodyRes && bodyRes.dv.x > 0.05, 'Submerged body must be advected downstream');
+  assert.ok(bodyRes.dv.y > 0.05, 'Light submerged body must receive buoyant uplift');
+  // Object high above flood surface receives zero force
+  assert.equal(computeFloodBodyForce({ flood, pos: { x: 0, y: 6.5, z: 0 }, dt: 1 / 60 }), null);
+
+  // Structural scour targets Floor 0 walls and spares Floor 2 roof/walls
+  const wallF0 = { floor: 0, wallSide: 'left', isLoadBearing: true, isRoof: false, integrity: 1.0, destroyed: false, origPos: { x: -4.0, y: 1.4, z: 0 } };
+  const wallF2 = { floor: 2, wallSide: 'left', isLoadBearing: true, isRoof: false, integrity: 1.0, destroyed: false, origPos: { x: -4.0, y: 7.0, z: 0 } };
+  const dmg0 = computeFloodStructuralDamage({ flood, block: wallF0, dt: 0.05 });
+  const dmg2 = computeFloodStructuralDamage({ flood, block: wallF2, dt: 0.05 });
+  assert.ok(dmg0.damage > 0, 'Ground-floor wall in surge must take hydrodynamic scour damage');
+  assert.equal(dmg2.damage, 0, 'Upper-floor wall above flood level must take zero flood damage');
+
+  // Ground window shatters while 3rd-floor window is spared
+  assert.equal(shouldFloodShatterWindow(flood, { x: 0, y: 1.4, z: 2.8 }), true);
+  assert.equal(shouldFloodShatterWindow(flood, { x: 0, y: 7.0, z: 2.8 }), false);
+
+  // Boost re-triggers surge wave and deepens peak
+  const prevDepth = flood.peakDepth;
+  boostFlashFlood(flood);
+  assert.ok(flood.peakDepth > prevDepth, 'Re-triggering flood should increase peak depth');
+  assert.equal(flood.phase, 'surge');
+
+  // Run past duration -> recedes and deactivates cleanly
+  for (let i = 0; i < 400; i++) stepFlashFlood(flood, 0.05);
+  assert.equal(flood.active, false);
+  assert.equal(flood.intensity, 0);
+});
+
+test('earthquake progresses P-wave -> S-wave -> coda, amplifies upper-story drift, shears lower walls, and dissipates cleanly', () => {
+  const quake = createEarthquake({ duration: 12.0, seed: 1.1 });
+  assert.equal(quake.active, true);
+  assert.equal(quake.phase, 'p-wave');
+
+  // P-wave onset
+  for (let i = 0; i < 12; i++) stepEarthquake(quake, 0.05);
+  assert.equal(quake.phase, 'p-wave');
+  const pInt = quake.intensity;
+  assert.ok(pInt > 0.1 && pInt < 0.5, `P-wave intensity should be moderate onset, got ${pInt}`);
+
+  // Mainshock S-wave peak
+  for (let i = 0; i < 60; i++) stepEarthquake(quake, 0.05);
+  assert.equal(quake.phase, 's-wave');
+  assert.ok(quake.intensity > pInt, 'S-wave mainshock intensity must exceed P-wave onset');
+
+  // Upper stories experience larger seismic whip/drift than ground level
+  const gLow = computeQuakeGroundAccel(quake, 0, 0, 0.5);
+  const gHigh = computeQuakeGroundAccel(quake, 0, 0, 7.5);
+  assert.ok(Math.hypot(gHigh.dispX, gHigh.dispZ) > Math.hypot(gLow.dispX, gLow.dispZ), 'Upper floor elastic drift must exceed ground level');
+
+  // Dynamic body receives finite seismic shaking impulse
+  const bodyRes = computeQuakeBodyForce({ quake, pos: { x: 0, y: 1.0, z: 0 }, mass: 2.0, dt: 1 / 60 });
+  assert.ok(bodyRes && Number.isFinite(bodyRes.impulse.x) && Number.isFinite(bodyRes.impulse.z));
+
+  // Sample across a short window to verify ground-floor base-shear exceeds roof direct shear
+  const wallF0 = { id: 1, floor: 0, isLoadBearing: true, isSlab: false, isRoof: false, integrity: 0.9, stress: 0.2, destroyed: false, origPos: { x: 0, y: 1.4, z: 0 } };
+  const roof = { id: 1, floor: 2, isLoadBearing: false, isSlab: true, isRoof: true, integrity: 0.9, stress: 0.2, destroyed: false, origPos: { x: 0, y: 8.4, z: 0 } };
+  let totalWallDmg = 0;
+  let totalRoofDmg = 0;
+  let shatteredAny = false;
+  for (let i = 0; i < 40; i++) {
+    stepEarthquake(quake, 0.05);
+    totalWallDmg += computeQuakeStructuralDamage({ quake, block: wallF0, dt: 0.05 }).damage;
+    totalRoofDmg += computeQuakeStructuralDamage({ quake, block: roof, dt: 0.05 }).damage;
+    if (shouldQuakeShatterWindow(quake, { x: 0, y: 1.5, z: 2.8 }, 3)) shatteredAny = true;
+  }
+  assert.ok(totalWallDmg > 0, 'Mainshock S-wave must apply base-shear damage to load-bearing walls');
+  assert.ok(totalWallDmg > totalRoofDmg, `Ground wall seismic base shear (${totalWallDmg}) should exceed roof direct shear (${totalRoofDmg})`);
+  assert.equal(shatteredAny, true, 'Peak seismic racking should shatter windows');
+
+  // Aftershock boosts magnitude & refreshes duration
+  const magBefore = quake.magnitude;
+  triggerEarthquakeAftershock(quake);
+  assert.ok(quake.magnitude > magBefore, 'Aftershock should raise earthquake magnitude');
+
+  // Run to completion -> coda then inactive
+  for (let i = 0; i < 400; i++) stepEarthquake(quake, 0.05);
+  assert.equal(quake.active, false);
+  assert.equal(quake.intensity, 0);
+});
+
+test('meteor descends diagonally, impacts target with crater vaporization, blast overpressure, and shockwave decay', () => {
+  const meteor = createMeteor(10.6, 0.2, 0.0, { startHeight: 40, entrySpeed: 50, offsetX: -12, offsetZ: -8 });
+  assert.equal(meteor.phase, 'descending');
+  assert.equal(meteor.impacted, false);
+
+  let impactTicks = 0;
+  for (let i = 0; i < 80; i++) {
+    stepMeteor(meteor, 0.025);
+    if (meteor.justImpacted) {
+      impactTicks++;
+      assert.equal(meteor.phase, 'impacted');
+      assert.ok(Math.abs(meteor.x - 10.6) < 1e-6);
+      assert.ok(Math.abs(meteor.z - 0.0) < 1e-6);
+      assert.equal(meteor.flashIntensity, 1.0);
+    }
+  }
+  assert.equal(impactTicks, 1, 'Meteor must fire justImpacted exactly once on strike');
+  assert.ok(meteor.shockwaveRadius > 2.0, 'Shockwave must expand after impact');
+
+  const origin = { x: 10.6, y: 0.2, z: 0.0 };
+  const coreBlock = { isRoof: true, isSlab: true, destroyed: false, origPos: { x: 11.2, y: 2.0, z: 0.4 } };
+  const midBlock = { isRoof: false, isSlab: false, destroyed: false, origPos: { x: 17.0, y: 1.4, z: 0.5 } };
+  const farBlock = { isRoof: false, isSlab: false, destroyed: false, origPos: { x: 31.8, y: 1.4, z: 0.0 } };
+
+  const coreDmg = computeMeteorImpactDamage({ origin, block: coreBlock });
+  const midDmg = computeMeteorImpactDamage({ origin, block: midBlock });
+  const farDmg = computeMeteorImpactDamage({ origin, block: farBlock });
+
+  assert.equal(coreDmg.damage, 1.0, 'Blocks inside crater radius must be completely destroyed');
+  assert.ok(midDmg.damage > 0 && midDmg.damage < 1.0, `Mid-range block should take partial blast damage, got ${midDmg.damage}`);
+  assert.equal(farDmg.damage, 0, 'Distant house outside blast radius must take zero damage');
+
+  // Blast wave impulse flings dynamic bodies outward and upward
+  const blast = computeMeteorBlastForce({ origin, pos: { x: 13.6, y: 1.0, z: 0.0 }, mass: 2.0, density: 1.0 });
+  assert.ok(blast && blast.dv.x > 4.0 && blast.dv.y > 2.0, 'Meteor blast wave must fling debris outward and upward');
+  assert.equal(computeMeteorBlastForce({ origin, pos: { x: 40.0, y: 1.0, z: 0.0 }, mass: 2.0 }), null);
+
+  // Overpressure window blowout
+  assert.equal(shouldMeteorShatterWindow(origin, { x: 18.0, y: 2.0, z: 2.8 }), true);
+  assert.equal(shouldMeteorShatterWindow(origin, { x: 35.0, y: 2.0, z: 2.8 }), false);
+
+  // Run through shockwave dissipation
+  for (let i = 0; i < 120; i++) stepMeteor(meteor, 0.025);
+  assert.equal(meteor.active, false);
+  assert.equal(meteor.flashIntensity, 0);
+});
+
+test('mobile HUD includes Flash Flood, Earthquake, and Meteor Strike buttons with responsive touch optimization', () => {
+  const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.ok(html.includes('id="btn-flood"'), 'Missing Flash Flood button');
+  assert.ok(html.includes('id="btn-quake"'), 'Missing Earthquake button');
+  assert.ok(html.includes('id="btn-meteor"'), 'Missing Meteor Strike button');
+  assert.ok(html.includes('id="disaster-bar"'), 'Missing dedicated disaster bar container');
+  assert.ok(html.includes('viewport-fit=cover'), 'Missing safe-area viewport-fit=cover meta');
+  assert.ok(html.includes('touch-action: manipulation'), 'Buttons should disable double-tap zoom delay on mobile');
+  assert.ok(html.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), 'Mobile disaster bar should use 4-column no-scroll grid');
+  assert.ok(html.includes('min-height: 48px'), 'Mobile disaster buttons must meet >=44px touch target sizing');
 });
 
 

@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { computeBuoyancyStep, computeOrientedHalfHeight } from './buoyancy.js';
 import { MATERIAL_PHYSICS, detectBodyImpact } from './impact.js';
 import { computeTornadoBodyForce } from './tornado.js';
+import { computeFloodBodyForce, computeQuakeBodyForce, computeMeteorBlastForce } from './disasters.js';
 
 export { MATERIAL_PHYSICS, detectBodyImpact };
 
@@ -227,6 +228,7 @@ export class PhysicsWorld {
       prevVel: initV,
       lastBuoyDvY: 0,
       lastWindDvY: 0,
+      lastDisasterDvY: 0,
       lastImpactTime: -1,
       lastWakeTime: -1
     });
@@ -546,6 +548,95 @@ export class PhysicsWorld {
     }
   }
 
+  applyFlashFloodForces(flood, dt) {
+    if (!this.ready || !this.world || !flood || !flood.active || flood.intensity <= 0.01) return;
+    for (const [id, body] of this.dynamicBodies.entries()) {
+      const meta = this.dynamicMeta.get(id);
+      const t = body.translation();
+      const v = body.linvel();
+      const res = computeFloodBodyForce({
+        flood,
+        pos: t,
+        vel: v,
+        mass: body.mass(),
+        density: meta?.density ?? 1.2,
+        halfExtents: meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 },
+        dt
+      });
+      if (!res) continue;
+      if (body.isSleeping()) body.wakeUp();
+      if (meta) {
+        meta.lastDisasterDvY = (meta.lastDisasterDvY ?? 0) + res.dv.y;
+        meta.inWater = true;
+        if (meta.absorbency > 0) {
+          meta.wetness = Math.min(1.0, meta.wetness + dt * 0.14 * res.submergence);
+        }
+      }
+      body.applyImpulse(res.impulse, true);
+      if (typeof body.applyTorqueImpulse === 'function') {
+        body.applyTorqueImpulse(res.torqueImpulse, true);
+      }
+      const nv = body.linvel();
+      const speed = Math.hypot(nv.x, nv.y, nv.z);
+      if (speed > 18.0) {
+        const s = 18.0 / speed;
+        body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
+      }
+    }
+  }
+
+  applyEarthquakeForces(quake, dt) {
+    if (!this.ready || !this.world || !quake || !quake.active || quake.intensity <= 0.04) return;
+    for (const [id, body] of this.dynamicBodies.entries()) {
+      const meta = this.dynamicMeta.get(id);
+      const t = body.translation();
+      const res = computeQuakeBodyForce({
+        quake,
+        pos: t,
+        mass: body.mass(),
+        halfExtents: meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 },
+        dt
+      });
+      if (!res) continue;
+      if (body.isSleeping()) body.wakeUp();
+      if (meta) {
+        meta.lastDisasterDvY = (meta.lastDisasterDvY ?? 0) + res.dv.y;
+      }
+      body.applyImpulse(res.impulse, true);
+      if (typeof body.applyTorqueImpulse === 'function') {
+        body.applyTorqueImpulse(res.torqueImpulse, true);
+      }
+    }
+  }
+
+  applyMeteorBlast(origin, blastRadius = 11.0, strength = 18.5) {
+    if (!this.ready || !this.world || !origin) return;
+    for (const [id, body] of this.dynamicBodies.entries()) {
+      const meta = this.dynamicMeta.get(id);
+      const t = body.translation();
+      const res = computeMeteorBlastForce({
+        origin,
+        pos: t,
+        mass: body.mass(),
+        density: meta?.density ?? 1.2,
+        blastRadius,
+        strength
+      });
+      if (!res) continue;
+      body.wakeUp();
+      body.applyImpulse(res.impulse, true);
+      if (typeof body.applyTorqueImpulse === 'function') {
+        body.applyTorqueImpulse(res.torqueImpulse, true);
+      }
+      const nv = body.linvel();
+      const speed = Math.hypot(nv.x, nv.y, nv.z);
+      if (speed > 32.0) {
+        const s = 32.0 / speed;
+        body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
+      }
+    }
+  }
+
   step(dt, getWaterSurfaceAt = null, callbacks = null) {
     this.recentImpacts.length = 0;
     if (!this.ready || !this.world) return this.recentImpacts;
@@ -555,9 +646,14 @@ export class PhysicsWorld {
     const onImpact = callbacks?.onImpact ?? null;
     const onBodyWake = callbacks?.onBodyWake ?? null;
     const tornadoes = callbacks?.tornadoes ?? null;
+    const flashFlood = callbacks?.flashFlood ?? null;
+    const earthquake = callbacks?.earthquake ?? null;
 
     while (this.accumulator >= FIXED_DT) {
       this.simTime += FIXED_DT;
+      for (const meta of this.dynamicMeta.values()) {
+        meta.lastDisasterDvY = 0;
+      }
       if (getWaterSurfaceAt) {
         this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT, onBodyWake);
       }
@@ -567,6 +663,12 @@ export class PhysicsWorld {
         for (const meta of this.dynamicMeta.values()) {
           meta.lastWindDvY = 0;
         }
+      }
+      if (flashFlood && flashFlood.active) {
+        this.applyFlashFloodForces(flashFlood, FIXED_DT);
+      }
+      if (earthquake && earthquake.active) {
+        this.applyEarthquakeForces(earthquake, FIXED_DT);
       }
 
       // Snapshot pre-step velocities for collision impact detection
@@ -590,7 +692,7 @@ export class PhysicsWorld {
         const hit = detectBodyImpact({
           prevVel: meta.prevVel,
           currVel: v,
-          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0) + (meta.lastWindDvY ?? 0),
+          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0) + (meta.lastWindDvY ?? 0) + (meta.lastDisasterDvY ?? 0),
           mass: body.mass(),
           minDeltaSpeed: 2.15
         });

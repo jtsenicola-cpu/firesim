@@ -1005,3 +1005,343 @@ export function createTornadoDebrisCollarMaterial(seed = 0.0) {
     side: THREE.DoubleSide
   });
 }
+
+export function createFlashFloodWaveMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uWaveFrontX: { value: -15.0 },
+      uDirection: { value: 1.0 },
+      uPeakDepth: { value: 2.35 },
+      uBoreCrest: { value: 1.0 },
+      uMinZ: { value: -16.0 },
+      uMaxZ: { value: 16.0 }
+    },
+    vertexShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uWaveFrontX;
+      uniform float uDirection;
+      uniform float uPeakDepth;
+      uniform float uBoreCrest;
+      uniform float uMinZ;
+      uniform float uMaxZ;
+      varying float vDepth;
+      varying float vCrest;
+      varying vec3 vWorldPos;
+      varying vec3 vApproxNormal;
+
+      float evalFloodHeight(vec2 wxz, out float crestOut) {
+        float behind = (uWaveFrontX - wxz.x) * uDirection;
+        float frontEnv = smoothstep(-2.4, 2.2, behind);
+        float zEnv = smoothstep(uMinZ - 3.5, uMinZ + 1.5, wxz.y) * (1.0 - smoothstep(uMaxZ - 1.5, uMaxZ + 3.5, wxz.y));
+        float crestDist = (behind - 1.4) / 3.0;
+        float crest = exp(-crestDist * crestDist) * frontEnv * zEnv * uIntensity;
+        crestOut = crest;
+
+        float surge =
+          0.16 * sin(wxz.x * 0.42 - uTime * 4.4 * uDirection + wxz.y * 0.18) +
+          0.09 * cos(wxz.x * 0.85 - uTime * 6.8 * uDirection - wxz.y * 0.36) +
+          0.05 * sin(wxz.x * 1.9 - uTime * 9.5 * uDirection + wxz.y * 1.1);
+        return max(0.0, (uPeakDepth * frontEnv * uIntensity + uBoreCrest * crest + surge * frontEnv * uIntensity) * zEnv);
+      }
+
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        float c0 = 0.0;
+        float cx = 0.0;
+        float cz = 0.0;
+        float h = evalFloodHeight(wp.xz, c0);
+        float hx = evalFloodHeight(wp.xz + vec2(0.35, 0.0), cx);
+        float hz = evalFloodHeight(wp.xz + vec2(0.0, 0.35), cz);
+
+        wp.y += h;
+        vDepth = h;
+        vCrest = c0;
+        vWorldPos = wp.xyz;
+        vApproxNormal = normalize(vec3((h - hx) / 0.35, 1.0, (h - hz) / 0.35));
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uDirection;
+      varying float vDepth;
+      varying float vCrest;
+      varying vec3 vWorldPos;
+      varying vec3 vApproxNormal;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        float depthMask = smoothstep(0.02, 0.14, vDepth);
+        if (depthMask < 0.01 || uIntensity < 0.01) discard;
+
+        vec2 flowUv = vWorldPos.xz * vec2(0.38, 0.52) - vec2(uTime * 2.4 * uDirection, 0.0);
+        float n1 = fbm2D(flowUv);
+        float n2 = fbm2D(flowUv * 2.35 - vec2(uTime * 1.8 * uDirection, sin(vWorldPos.x * 0.25)));
+        float turb = n1 * 0.6 + n2 * 0.4;
+
+        // Silty, turbulent flash-flood water palette
+        vec3 deepWater = vec3(0.04, 0.17, 0.24);
+        vec3 murkyTeal = vec3(0.12, 0.33, 0.39);
+        vec3 siltBrown = vec3(0.24, 0.28, 0.25);
+        vec3 foamWhite = vec3(0.84, 0.93, 0.97);
+
+        float depthMix = clamp(1.0 - exp(-vDepth * 0.85), 0.0, 1.0);
+        vec3 baseCol = mix(murkyTeal, deepWater, depthMix);
+        baseCol = mix(baseCol, siltBrown, smoothstep(0.35, 0.85, n1) * 0.36);
+
+        // Fresnel grazing sheen + churning crest whitewater foam
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 N = normalize(vApproxNormal + vec3((turb - 0.5) * 0.45, 0.0, (n2 - 0.5) * 0.45));
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        baseCol += vec3(0.28, 0.44, 0.56) * fresnel * 0.55;
+
+        float crestFoam = smoothstep(0.18, 0.72, vCrest + turb * 0.42) * smoothstep(0.1, 0.45, vCrest);
+        float streakFoam = smoothstep(0.68, 0.88, turb) * 0.55;
+        float foam = clamp(crestFoam * 1.15 + streakFoam, 0.0, 1.0);
+        vec3 col = mix(baseCol, foamWhite, foam);
+
+        float alpha = depthMask * mix(0.64, 0.9, clamp(vDepth * 0.55 + foam * 0.35, 0.0, 1.0));
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createSeismicFissureMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.0 },
+      uEpicenter: { value: new THREE.Vector2(15.9, 0.0) },
+      uWaveSpeed: { value: 18.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec2 uEpicenter;
+      uniform float uWaveSpeed;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (uIntensity < 0.02) discard;
+        vec2 d = vWorldPos.xz - uEpicenter;
+        float dist = length(d);
+
+        // Traveling Rayleigh surface wave rings sweeping across the street
+        float waveArg = dist * 0.72 - uTime * 7.8;
+        float ring = pow(0.5 + 0.5 * sin(waveArg), 5.0);
+        float ringMask = smoothstep(32.0, 4.0, dist);
+
+        // Jagged ground fracture fissures along the neighborhood strip
+        vec2 fp = vWorldPos.xz * 0.32;
+        float n1 = abs(fbm2D(fp) * 2.0 - 1.0);
+        float n2 = abs(fbm2D(fp * 2.1 + vec2(3.4, -1.9)) * 2.0 - 1.0);
+        float crack = smoothstep(0.085, 0.012, n1 * 0.72 + n2 * 0.28);
+
+        float edgeFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x))
+                       * smoothstep(0.0, 0.18, vUv.y) * (1.0 - smoothstep(0.82, 1.0, vUv.y));
+
+        vec3 crackCol = mix(vec3(0.06, 0.05, 0.04), vec3(0.85, 0.56, 0.32), ring * 0.55);
+        vec3 waveDust = vec3(0.58, 0.50, 0.40) * ring * ringMask * 0.45;
+        vec3 col = mix(waveDust, crackCol, crack);
+
+        float alpha = edgeFade * uIntensity * clamp(crack * 0.78 + ring * ringMask * 0.32, 0.0, 0.82);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false
+  });
+}
+
+export function createMeteorCoreMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vLocalPos;
+      varying vec3 vViewPos;
+      void main() {
+        vLocalPos = position;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vNormal;
+      varying vec3 vLocalPos;
+      varying vec3 vViewPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        vec2 p = vLocalPos.xy * 2.4 + vec2(vLocalPos.z * 1.7, uTime * 1.2);
+        float n = fbm2D(p);
+        vec3 V = normalize(vViewPos);
+        float rim = pow(1.0 - max(dot(normalize(vNormal), V), 0.0), 1.8);
+
+        // Dark crusted meteor rock cracked open with HDR incandescent magma veins
+        vec3 crust = vec3(0.14, 0.07, 0.04);
+        vec3 magma = mix(vec3(1.6, 0.42, 0.04), vec3(2.8, 2.1, 1.1), smoothstep(0.5, 0.92, n));
+        float crackMask = smoothstep(0.36, 0.72, n);
+        vec3 col = mix(crust, magma, crackMask);
+        col += vec3(2.4, 1.25, 0.35) * rim * 1.15;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+}
+
+export function createMeteorTrailMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 1.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vViewNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        float h = clamp(vUv.y, 0.0, 1.0); // 0 = nose tip, 1 = tail end
+        float theta = vUv.x * 6.2831853;
+        vec2 p = vec2(cos(theta), sin(theta)) * 1.8 + vec2(h * 4.5 - uTime * 9.5, uTime * 2.2);
+        float n = fbm2D(p);
+
+        float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewPos)));
+        float softEdge = smoothstep(0.04, 0.52, ndotv);
+        float tailFade = (1.0 - smoothstep(0.12, 1.0, h)) * smoothstep(0.0, 0.08, h);
+
+        vec3 hotWhite = vec3(2.6, 2.2, 1.4);
+        vec3 plasmaOrange = vec3(1.9, 0.58, 0.08);
+        vec3 emberRed = vec3(0.85, 0.14, 0.03);
+
+        vec3 col = mix(hotWhite, plasmaOrange, smoothstep(0.04, 0.42, h));
+        col = mix(col, emberRed, smoothstep(0.45, 0.92, h));
+        col *= (0.72 + 0.65 * n);
+
+        float alpha = softEdge * tailFade * (0.45 + 0.55 * n) * uIntensity;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createShockwaveRingMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uProgress: { value: 0.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uProgress;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float ring = smoothstep(0.62, 0.92, r) * (1.0 - smoothstep(0.92, 1.0, r));
+        float innerGlow = (1.0 - smoothstep(0.0, 0.85, r)) * (1.0 - uProgress) * 0.45;
+        vec3 col = mix(vec3(2.4, 1.35, 0.45), vec3(0.95, 0.55, 0.25), uProgress);
+        float alpha = (ring * 0.95 + innerGlow) * pow(max(0.0, 1.0 - uProgress), 1.35);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createCraterDecalMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uHeat: { value: 1.0 },
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uHeat;
+      uniform float uTime;
+      varying vec2 vUv;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float n = fbm2D(p * 3.8 + vec2(1.7, -2.3));
+        float raggedR = r + (n - 0.5) * 0.22;
+        float mask = 1.0 - smoothstep(0.55, 0.98, raggedR);
+        if (mask < 0.01) discard;
+
+        vec3 charCol = mix(vec3(0.03, 0.025, 0.025), vec3(0.11, 0.09, 0.08), n);
+        float pulse = 0.85 + 0.15 * sin(uTime * 3.2 + n * 6.0);
+        float moltenCore = (1.0 - smoothstep(0.08, 0.62, raggedR)) * smoothstep(0.32, 0.78, n) * uHeat * pulse;
+        vec3 col = charCol + vec3(2.2, 0.65, 0.08) * moltenCore;
+        gl_FragColor = vec4(col, mask * 0.92);
+      }
+    `,
+    transparent: true,
+    depthWrite: false
+  });
+}
