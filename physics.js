@@ -23,10 +23,14 @@ export class PhysicsWorld {
     this.accumulator = 0;
     this.simTime = 0;
     this.recentImpacts = [];
+    this.houseOrigins = [{ x: 0, z: 0 }];
   }
 
-  async init(blocks = []) {
+  async init(blocks = [], houseOrigins = [{ x: 0, z: 0 }]) {
     if (this.ready || this.failed) return this.ready;
+    if (Array.isArray(houseOrigins) && houseOrigins.length > 0) {
+      this.houseOrigins = houseOrigins;
+    }
     try {
       await RAPIER.init();
       this.world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
@@ -42,23 +46,38 @@ export class PhysicsWorld {
 
   _createGround() {
     if (!this.world) return;
+    const origins = this.houseOrigins?.length ? this.houseOrigins : [{ x: 0, z: 0 }];
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const o of origins) {
+      if (o.x < minX) minX = o.x;
+      if (o.x > maxX) maxX = o.x;
+      if (o.z < minZ) minZ = o.z;
+      if (o.z > maxZ) maxZ = o.z;
+    }
+    const centerX = (minX + maxX) * 0.5;
+    const centerZ = (minZ + maxZ) * 0.5;
+    const halfX = Math.max(30, (maxX - minX) * 0.5 + 30);
+    const halfZ = Math.max(30, (maxZ - minZ) * 0.5 + 30);
+
     // Stage ground top surface sits at y = -0.18
     const groundBody = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.43, 0)
+      RAPIER.RigidBodyDesc.fixed().setTranslation(centerX, -0.43, centerZ)
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(30, 0.25, 30).setFriction(0.88).setRestitution(0.10),
+      RAPIER.ColliderDesc.cuboid(halfX, 0.25, halfZ).setFriction(0.88).setRestitution(0.10),
       groundBody
     );
 
-    // Floor 0 building slab top surface sits at y = 0.0 (footprint x: [-4.1, 4.1], z: [-2.9, 2.9])
-    const floor0Body = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.09, 0)
-    );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(4.1, 0.09, 2.9).setFriction(0.82).setRestitution(0.10),
-      floor0Body
-    );
+    // Floor 0 building slab top surface sits at y = 0.0 for every house
+    for (const o of origins) {
+      const floor0Body = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed().setTranslation(o.x, -0.09, o.z)
+      );
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(4.1, 0.09, 2.9).setFriction(0.82).setRestitution(0.10),
+        floor0Body
+      );
+    }
   }
 
   syncStaticBlocks(blocks) {
@@ -381,6 +400,7 @@ export class PhysicsWorld {
         const wakeStrength = Math.min(0.65, res.relSpeed * 0.18 * res.submergedFraction);
         if (wakeStrength > 0.06) {
           onBodyWake({
+            houseIndex: surf.houseIndex ?? 0,
             floor: surf.floor,
             x: t.x,
             z: t.z,
@@ -529,8 +549,11 @@ export class PhysicsWorld {
     return this.recentImpacts;
   }
 
-  reset(blocks = []) {
+  reset(blocks = [], houseOrigins = null) {
     if (!this.ready) return;
+    if (Array.isArray(houseOrigins) && houseOrigins.length > 0) {
+      this.houseOrigins = houseOrigins;
+    }
     this.world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
     this.staticBlockBodies.clear();
     this.fixedBodies.clear();

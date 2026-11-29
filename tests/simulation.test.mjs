@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WaterGrid } from '../fluid-grid.js';
 import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
-import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity } from '../destruction.js';
+import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
 import {
   WATER_DENSITY,
   GRAVITY,
@@ -12,6 +12,7 @@ import {
   shouldFloatRelease
 } from '../buoyancy.js';
 import { MATERIAL_PHYSICS, detectBodyImpact } from '../impact.js';
+import { HOUSE_CONFIGS, HOUSE_WIDTH, HOUSE_DEPTH, HOUSE_SPACING, computeHouseBounds, findHouseAt } from '../neighborhood.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -895,6 +896,144 @@ test('porous waterlogging raises effective density while keeping buoyant items b
   assert.ok(slam.downwardStop > 6.0, 'Downward stop speed should be accurately captured');
   assert.ok(slam.impulse > 30, 'Impact impulse should scale with mass * deltaSpeed');
   assert.ok(MATERIAL_PHYSICS.masonry.linearDamping < 0.1, 'Air damping for masonry should be crisp and non-floaty');
+});
+
+test('prolonged extreme fire weakens walls, slabs, and roof without destroying them or toppling any floor', () => {
+  const blocks = [
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: -3.075, y: 1.4, z: -2.85 } },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: -1.025, y: 1.4, z: -2.85 } },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: 1.025, y: 1.4, z: -2.85 } },
+    { id: 3, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 1.4, z: 0 } },
+    { id: 4, floor: 1, isLoadBearing: false, isSlab: true, materialType: 'timber_slab', width: 6.2, depth: 5.8, integrity: 1.0, destroyed: false, origPos: { x: -1.0, y: 2.71, z: 0 } },
+    { id: 5, floor: 1, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: -1.025, y: 4.2, z: -2.85 } },
+    { id: 6, floor: 2, isLoadBearing: false, isSlab: true, isRoof: true, materialType: 'concrete_roof', width: 8.35, depth: 5.95, integrity: 1.0, destroyed: false, origPos: { x: 0, y: 8.51, z: 0 } }
+  ];
+  const blockHeatExposure = new Map([
+    [0, 890],
+    [1, 890],
+    [4, 890]
+  ]);
+  const destroyedEvents = [];
+  const collapseEvents = [];
+
+  // Simulate 120 seconds of full 820°C flashover across all 3 floors + direct 890°C flame contact
+  for (let i = 0; i < 1200; i++) {
+    const collapsed = stepStructuralIntegrity({
+      dt: 0.1,
+      blocks,
+      floorTemps: [820, 820, 820],
+      numFloors: 3,
+      stagedCollapse: true,
+      blockHeatExposure,
+      onBlockDestroyed: (b, reason) => destroyedEvents.push({ id: b.id, reason }),
+      onFloorCollapse: (f, isFull) => collapseEvents.push({ f, isFull })
+    });
+    assert.deepEqual(collapsed, [false, false, false], 'Fire alone must never collapse any floor');
+  }
+
+  assert.equal(destroyedEvents.length, 0, 'Fire alone must not destroy any structural wall, slab, or roof');
+  assert.equal(collapseEvents.length, 0, 'Fire alone must not trigger onFloorCollapse');
+
+  // Verify fire still visibly weakens supports down to their residual core
+  assert.ok(Math.abs(blocks[0].integrity - MIN_THERMAL_INTEGRITY.plaster_masonry) < 1e-6,
+    `Masonry wall should weaken down to residual core ${MIN_THERMAL_INTEGRITY.plaster_masonry}, got ${blocks[0].integrity}`);
+  assert.ok(Math.abs(blocks[4].integrity - MIN_THERMAL_INTEGRITY.timber_slab) < 1e-6,
+    `Timber slab should weaken down to residual core ${MIN_THERMAL_INTEGRITY.timber_slab}, got ${blocks[4].integrity}`);
+  assert.ok(Math.abs(blocks[6].integrity - MIN_THERMAL_INTEGRITY.concrete_roof) < 1e-6,
+    `Concrete roof should weaken down to residual core ${MIN_THERMAL_INTEGRITY.concrete_roof}, got ${blocks[6].integrity}`);
+
+  // Even a partially breached wall below the thermal floor must not be finished off by fire alone
+  damageBlock(blocks[1], 0.35); // 0.50 -> 0.15
+  assert.equal(blocks[1].destroyed, false);
+  for (let i = 0; i < 200; i++) {
+    stepStructuralIntegrity({
+      dt: 0.1,
+      blocks,
+      floorTemps: [820, 820, 820],
+      numFloors: 3,
+      blockHeatExposure,
+      onBlockDestroyed: (b, reason) => destroyedEvents.push({ id: b.id, reason }),
+      onFloorCollapse: (f, isFull) => collapseEvents.push({ f, isFull })
+    });
+  }
+  assert.equal(blocks[1].destroyed, false, 'Fire alone must not finish off a partially breached wall');
+  assert.equal(collapseEvents.length, 0, 'Partial breach + fire must still not collapse floor');
+});
+
+test('neighborhood defines 4 distinct non-overlapping houses with accurate spatial lookup', () => {
+  assert.equal(HOUSE_CONFIGS.length, 4, 'Expected 4 total houses (original + 3 added houses)');
+  assert.equal(HOUSE_CONFIGS[0].offsetX, 0, 'House 1 must stay anchored at x=0 for backwards compatibility');
+  assert.equal(HOUSE_CONFIGS[0].offsetZ, 0);
+
+  const houses = HOUSE_CONFIGS.map((cfg) => ({
+    ...cfg,
+    bounds: computeHouseBounds(cfg.offsetX, cfg.offsetZ)
+  }));
+
+  // Verify non-overlapping footprints with clear alleys between adjacent houses
+  for (let i = 0; i < houses.length; i++) {
+    for (let j = i + 1; j < houses.length; j++) {
+      const a = houses[i].bounds;
+      const b = houses[j].bounds;
+      const separatedX = a.maxX < b.minX || b.maxX < a.minX;
+      const separatedZ = a.maxZ < b.minZ || b.maxZ < a.minZ;
+      assert.ok(separatedX || separatedZ, `Houses ${i} and ${j} footprints must not overlap`);
+    }
+    // Center of each house resolves back to that exact house
+    const hit = findHouseAt(houses, houses[i].offsetX, houses[i].offsetZ);
+    assert.equal(hit?.index, i, `Point at center of House ${i + 1} should resolve to house index ${i}`);
+  }
+
+  // Alley midpoint between House 1 and House 2 resolves to null
+  assert.equal(findHouseAt(houses, HOUSE_SPACING * 0.5, 0), null, 'Alley between houses should return null');
+  // Exterior beyond front/back resolves to null
+  assert.equal(findHouseAt(houses, 0, HOUSE_DEPTH), null);
+  assert.ok(HOUSE_SPACING > HOUSE_WIDTH + 1.5, 'Adjacent houses should have at least 1.5m alley separation');
+});
+
+test('per-house structural collapse and thermal isolation keep neighboring houses unaffected and stagger timing consistent', () => {
+  const makeHouseBlocks = (offsetX, startId) => [
+    { id: startId + 0, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, localX: -3.0, origPos: { x: offsetX - 3.0, y: 1.4, z: -2.85 } },
+    { id: startId + 1, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, localX: 0.0, origPos: { x: offsetX, y: 1.4, z: -2.85 } },
+    { id: startId + 2, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, localX: 3.0, origPos: { x: offsetX + 3.0, y: 1.4, z: -2.85 } },
+    { id: startId + 3, floor: 1, isLoadBearing: false, isSlab: true, integrity: 1.0, destroyed: false, localX: -1.0, origPos: { x: offsetX - 1.0, y: 2.71, z: 0 } },
+    { id: startId + 4, floor: 2, isLoadBearing: false, isSlab: true, isRoof: true, integrity: 1.0, destroyed: false, localX: 0.0, origPos: { x: offsetX, y: 8.51, z: 0 } }
+  ];
+
+  const house0Blocks = makeHouseBlocks(HOUSE_CONFIGS[0].offsetX, 0);
+  const house3Blocks = makeHouseBlocks(HOUSE_CONFIGS[3].offsetX, 100);
+
+  // Trigger full Floor 1 collapse in House 4 (offsetX = 31.8) while House 1 stays intact
+  damageBlock(house3Blocks[0], 1.0);
+  damageBlock(house3Blocks[1], 1.0);
+
+  stepStructuralIntegrity({ dt: 0.016, blocks: house0Blocks, floorTemps: [22, 22, 22], numFloors: 3, stagedCollapse: true });
+  stepStructuralIntegrity({ dt: 0.016, blocks: house3Blocks, floorTemps: [22, 22, 22], numFloors: 3, stagedCollapse: true });
+
+  assert.equal(house0Blocks[3].collapsing ?? false, false, 'House 1 must remain unaffected when House 4 collapses');
+  assert.equal(house3Blocks[3].collapsing, true, 'House 4 upper slab should enter collapsing state');
+  const h3Delay = house3Blocks[3].collapseDelay;
+
+  // Verify House 1 with identical breach gets the exact same localX-based collapse delay as House 4
+  damageBlock(house0Blocks[0], 1.0);
+  damageBlock(house0Blocks[1], 1.0);
+  stepStructuralIntegrity({ dt: 0.016, blocks: house0Blocks, floorTemps: [22, 22, 22], numFloors: 3, stagedCollapse: true });
+  assert.ok(
+    Math.abs(house0Blocks[3].collapseDelay - h3Delay) < 1e-6,
+    `Collapse stagger delay should be identical regardless of house offsetX (${house0Blocks[3].collapseDelay} vs ${h3Delay})`
+  );
+
+  // Verify thermal compartments remain isolated across houses
+  const h1Temps = [22, 22, 22];
+  const h2Temps = [22, 22, 22];
+  const h1Flammables = [{ name: 'Sofa', floor: 0, burning: true, temp: 500, ignitionTemp: 260, fuel: 1.0, wetness: 0, pos: { x: 0, y: 0, z: 0 } }];
+  const h2Flammables = [{ name: 'Sofa', floor: 0, burning: false, temp: 22, ignitionTemp: 260, fuel: 1.0, wetness: 0, pos: { x: HOUSE_SPACING, y: 0, z: 0 } }];
+  for (let i = 0; i < 60; i++) {
+    stepThermalCompartments({ dt: 0.05, flammables: h1Flammables, floorTemps: h1Temps, floorSoot: [0, 0, 0], windows: [{}, {}, {}], getPos: (x) => x.pos });
+    stepThermalCompartments({ dt: 0.05, flammables: h2Flammables, floorTemps: h2Temps, floorSoot: [0, 0, 0], windows: [{}, {}, {}], getPos: (x) => x.pos });
+  }
+  assert.ok(h1Temps[0] > 80, 'Burning House 1 should heat up');
+  assert.equal(h2Temps[0], AMBIENT_TEMP, 'Unlit House 2 must stay at ambient temperature');
 });
 
 

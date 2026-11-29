@@ -205,11 +205,13 @@ function createCutawaySkirtMaterial(waterUniforms) {
 }
 
 export class FloorWaterSystem {
-  constructor(scene, floorIndex, baseY, width = 8.0, depth = 5.6) {
+  constructor(scene, floorIndex, baseY, width = 8.0, depth = 5.6, offsetX = 0, offsetZ = 0) {
     this.floorIndex = floorIndex;
     this.baseY = baseY;
     this.width = width;
     this.depth = depth;
+    this.offsetX = offsetX;
+    this.offsetZ = offsetZ;
     this.nx = 48;
     this.nz = 34;
 
@@ -377,7 +379,7 @@ export class FloorWaterSystem {
     };
 
     this.mesh = new THREE.Mesh(this.geom, this.mat);
-    this.mesh.position.set(0, baseY + 0.005, 0);
+    this.mesh.position.set(offsetX, baseY + 0.005, offsetZ);
     this.mesh.visible = false;
     scene.add(this.mesh);
 
@@ -385,14 +387,14 @@ export class FloorWaterSystem {
     this.skirtMat = createCutawaySkirtMaterial(this.waterUniforms);
     this.frontSkirtGeom = createCutawaySkirtGeometry(this.nx - 1, width, true);
     this.frontSkirtMesh = new THREE.Mesh(this.frontSkirtGeom, this.skirtMat);
-    this.frontSkirtMesh.position.set(0, baseY + 0.002, depth * 0.5);
+    this.frontSkirtMesh.position.set(offsetX, baseY + 0.002, offsetZ + depth * 0.5);
     this.frontSkirtMesh.visible = false;
     this.frontSkirtMesh.userData.noRaycast = true;
     scene.add(this.frontSkirtMesh);
 
     this.leftSkirtGeom = createCutawaySkirtGeometry(this.nz - 1, depth, false);
     this.leftSkirtMesh = new THREE.Mesh(this.leftSkirtGeom, this.skirtMat);
-    this.leftSkirtMesh.position.set(-width * 0.5, baseY + 0.002, 0);
+    this.leftSkirtMesh.position.set(offsetX - width * 0.5, baseY + 0.002, offsetZ);
     this.leftSkirtMesh.visible = false;
     this.leftSkirtMesh.userData.noRaycast = true;
     scene.add(this.leftSkirtMesh);
@@ -409,11 +411,11 @@ export class FloorWaterSystem {
   }
 
   addWaterAt(worldX, worldZ, amount, options = null) {
-    this.grid.addWaterAt(worldX, worldZ, amount, options);
+    this.grid.addWaterAt(worldX - this.offsetX, worldZ - this.offsetZ, amount, options);
   }
 
   addSplashImpulse(worldX, worldZ, strength = 0.6, radius = 0.55, dirX = 0, dirZ = 0) {
-    this.grid.addSplashImpulse(worldX, worldZ, strength, radius, dirX, dirZ);
+    this.grid.addSplashImpulse(worldX - this.offsetX, worldZ - this.offsetZ, strength, radius, dirX, dirZ);
   }
 
   clearBreaches() {
@@ -421,7 +423,7 @@ export class FloorWaterSystem {
   }
 
   setBreachedRect(minX, maxX, minZ, maxZ) {
-    this.grid.setBreachedRect(minX, maxX, minZ, maxZ);
+    this.grid.setBreachedRect(minX - this.offsetX, maxX - this.offsetX, minZ - this.offsetZ, maxZ - this.offsetZ);
   }
 
   clearObstacles() {
@@ -429,7 +431,7 @@ export class FloorWaterSystem {
   }
 
   setObstacleRect(minX, maxX, minZ, maxZ, isBlocked = true) {
-    this.grid.setObstacleRect(minX, maxX, minZ, maxZ, isBlocked);
+    this.grid.setObstacleRect(minX - this.offsetX, maxX - this.offsetX, minZ - this.offsetZ, maxZ - this.offsetZ, isBlocked);
   }
 
   setOpenEdges(edges) {
@@ -441,23 +443,28 @@ export class FloorWaterSystem {
   }
 
   setOpenEdgeRect(minX, maxX, minZ, maxZ, isOpen = true) {
-    this.grid.setOpenEdgeRect(minX, maxX, minZ, maxZ, isOpen);
+    this.grid.setOpenEdgeRect(minX - this.offsetX, maxX - this.offsetX, minZ - this.offsetZ, maxZ - this.offsetZ, isOpen);
   }
 
   getSpillPoints() {
-    return this.grid.spillPoints;
+    if (this.offsetX === 0 && this.offsetZ === 0) return this.grid.spillPoints;
+    return this.grid.spillPoints.map((sp) => ({
+      ...sp,
+      x: sp.x + this.offsetX,
+      z: sp.z + this.offsetZ
+    }));
   }
 
   getDepthAt(worldX, worldZ) {
-    return this.grid.getDepthAt(worldX, worldZ);
+    return this.grid.getDepthAt(worldX - this.offsetX, worldZ - this.offsetZ);
   }
 
   getVelocityAt(worldX, worldZ) {
-    return this.grid.getVelocityAt(worldX, worldZ);
+    return this.grid.getVelocityAt(worldX - this.offsetX, worldZ - this.offsetZ);
   }
 
   sampleSurfaceAt(worldX, worldZ) {
-    return this.grid.sampleSurfaceAt(worldX, worldZ);
+    return this.grid.sampleSurfaceAt(worldX - this.offsetX, worldZ - this.offsetZ);
   }
 
   getTotalVolume() {
@@ -472,6 +479,12 @@ export class FloorWaterSystem {
     const t = this.waterUniforms.uTime.value + dt;
     this.waterUniforms.uTime.value = t;
     this.waterUniforms.uHeat.value = Math.min(1.0, Math.max(0.0, (floorTemp - 85) / 260));
+
+    // Fast path for completely dry, un-wetted floors (keeps 4+ houses fast when idle)
+    if (!this.mesh.visible && !this._hasWetness && this.grid.getTotalVolume() === 0 && this.grid.getAverageWetness() === 0) {
+      this.grid.spillPoints.length = 0;
+      return;
+    }
 
     const totalVolume = this.grid.step(
       dt,

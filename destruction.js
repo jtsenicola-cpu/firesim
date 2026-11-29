@@ -16,6 +16,18 @@ const MATERIAL_THERMAL_MULT = {
 };
 
 /**
+ * Residual structural integrity floor under fire/thermal exposure alone.
+ * Compartment and localized fire chars, cracks, and weakens supports down to
+ * their structural core (making them far easier to breach or overload), but
+ * fire alone is never enough to destroy intact supports and topple a floor.
+ */
+export const MIN_THERMAL_INTEGRITY = {
+  plaster_masonry: 0.50,
+  timber_slab: 0.48,
+  concrete_roof: 0.60
+};
+
+/**
  * Applies localized damage to a structural block/panel.
  * Returns true if the block just fractured/destroyed on this hit.
  */
@@ -111,7 +123,8 @@ export function stepStructuralIntegrity({
       totalSupport[b.floor]++;
       if (!b.destroyed && !b.collapsing) {
         intactSupport[b.floor]++;
-        effectiveSupport[b.floor] += Math.max(0.15, b.integrity);
+        // Intact masonry walls retain core load-bearing capacity even when surface plaster spalls
+        effectiveSupport[b.floor] += 0.55 + 0.45 * Math.max(0, b.integrity);
       }
     }
   }
@@ -165,13 +178,19 @@ export function stepStructuralIntegrity({
     const localHeat = blockHeatExposure ? (blockHeatExposure.get(b.id) ?? 0) : 0;
     const temp = Math.max(floorTemps[b.floor] ?? 22, localHeat);
     const matMult = MATERIAL_THERMAL_MULT[b.materialType] ?? (b.isSlab && !b.isRoof ? 1.25 : 1.0);
+    const minThermalIntegrity =
+      MIN_THERMAL_INTEGRITY[b.materialType] ??
+      (b.isRoof ? MIN_THERMAL_INTEGRITY.concrete_roof : (b.isSlab ? MIN_THERMAL_INTEGRITY.timber_slab : MIN_THERMAL_INTEGRITY.plaster_masonry));
 
     if (!b.collapsing && temp > COLLAPSE_HEAT_THRESHOLD) {
-      // Loaded & stressed walls suffer accelerated thermal creep / spalling
-      const stressAccel = 1.0 + computedStress * 0.85;
-      const heatDamage = ((temp - COLLAPSE_HEAT_THRESHOLD) / 360) * 0.045 * matMult * stressAccel * dt;
-      if (damageBlock(b, heatDamage) && onBlockDestroyed) {
-        onBlockDestroyed(b, 'thermal');
+      // Loaded & stressed walls suffer accelerated thermal creep / spalling down to their residual core
+      if (b.integrity > minThermalIntegrity) {
+        const stressAccel = 1.0 + computedStress * 0.85;
+        const heatDamage = ((temp - COLLAPSE_HEAT_THRESHOLD) / 360) * 0.045 * matMult * stressAccel * dt;
+        const cappedDamage = Math.min(heatDamage, b.integrity - minThermalIntegrity);
+        if (cappedDamage > 0 && damageBlock(b, cappedDamage) && onBlockDestroyed) {
+          onBlockDestroyed(b, 'thermal');
+        }
       }
     } else if (!b.collapsing && waterSurcharge > 0.35 && b.integrity < 0.75) {
       // Heavily waterlogged + damaged upper slab creeps downward under hydrostatic weight
@@ -250,7 +269,8 @@ export function stepStructuralIntegrity({
         if (isUpperStructure || isRoofOnTop) {
           triggeredNewCollapse = true;
           const bPos = b.origPos ?? b.mesh?.position;
-          const distFactor = bPos ? Math.min(3.0, Math.abs(bPos.x) * 0.35) : 0;
+          const relX = b.localX ?? (bPos ? bPos.x : 0);
+          const distFactor = Math.min(3.0, Math.abs(relX) * 0.35);
           triggerCollapseOnBlock(b, i, distFactor);
         }
       }

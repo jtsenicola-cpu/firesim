@@ -16,6 +16,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
     uStress: { value: options.stress ?? 0.0 },
     uFloorBaseY: { value: options.floorBaseY ?? 0.0 },
     uCeilingHeight: { value: options.ceilingHeight ?? 2.8 },
+    uHouseOrigin: { value: new THREE.Vector2(options.offsetX ?? 0.0, options.offsetZ ?? 0.0) },
     uTime: { value: 0.0 }
   };
 
@@ -51,6 +52,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform float uStress;
          uniform float uFloorBaseY;
          uniform float uCeilingHeight;
+         uniform vec2 uHouseOrigin;
          uniform float uTime;
          varying vec3 vWorldPos;
 
@@ -89,7 +91,8 @@ export function applySurfacePhysicsShader(material, options = {}) {
          float computeSurfaceWetness(vec3 wp, float n) {
            float w = uWetness;
            if (uUseWetnessMap > 0.5) {
-             vec2 wetUv = clamp((wp.xz + vec2(4.0, 2.8)) / vec2(8.0, 5.6), 0.0, 1.0);
+             vec2 localXZ = wp.xz - uHouseOrigin;
+             vec2 wetUv = clamp((localXZ + vec2(4.0, 2.8)) / vec2(8.0, 5.6), 0.0, 1.0);
              float mapW = texture2D(uWetnessMap, wetUv).r;
              w = max(w, smoothstep(0.03, 0.55, mapW));
            }
