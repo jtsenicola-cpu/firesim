@@ -75,8 +75,10 @@ import {
 } from './disasters.js';
 import {
   GAME_MODES,
+  WEAPON_TYPES,
   normalizeGameMode,
   createDuelState,
+  spawnDuelWeapon,
   stepDuel,
   rematchDuel
 } from './duel.js';
@@ -2585,8 +2587,15 @@ function syncDuelHud(force = false) {
   const f1 = activeDuel.fighters[1];
   const hp0 = Math.ceil(f0.hp);
   const hp1 = Math.ceil(f1.hp);
-  const st0 = `${f0.burnTimer > 0 ? '🔥 ' : (f0.wetTimer > 0 ? '💧 ' : '')}Throws: ${f0.throwsLanded} · Env: ${f0.envHitsLanded}`;
-  const st1 = `${f1.burnTimer > 0 ? '🔥 ' : (f1.wetTimer > 0 ? '💧 ' : '')}Throws: ${f1.throwsLanded} · Env: ${f1.envHitsLanded}`;
+  const fmtWeapon = (f) => {
+    if (!f.weapon || f.weapon.ammo <= 0) return '';
+    const pct = Math.ceil((f.weapon.ammo / (f.weapon.maxAmmo || 100)) * 100);
+    return f.weapon.type === WEAPON_TYPES.FLAMETHROWER
+      ? `🔥 Flamer ${pct}% · `
+      : `💦 Watergun ${pct}% · `;
+  };
+  const st0 = `${fmtWeapon(f0)}${f0.burnTimer > 0 ? '🔥 ' : (f0.wetTimer > 0 ? '💧 ' : '')}Throws: ${f0.throwsLanded} · Env: ${f0.envHitsLanded}`;
+  const st1 = `${fmtWeapon(f1)}${f1.burnTimer > 0 ? '🔥 ' : (f1.wetTimer > 0 ? '💧 ' : '')}Throws: ${f1.throwsLanded} · Env: ${f1.envHitsLanded}`;
   const scoreText = `${activeDuel.scores[0]} - ${activeDuel.scores[1]}`;
   const sig = `${hp0}|${hp1}|${f0.actionLabel}|${f1.actionLabel}|${st0}|${st1}|${scoreText}|${activeDuel.lastCommentary}`;
   if (!force && sig === _lastDuelHudSig) return;
@@ -2993,6 +3002,179 @@ function handleDuelEvents(events) {
         spawnParticle('steam', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.2, 1.4 + Math.random() * 1.4, (Math.random() - 0.5) * 1.2), 0, 0.75, 1.0, -1);
       }
       audio.playSteamHiss();
+    } else if (ev.type === 'weapon_pickup') {
+      const col = ev.weaponType === WEAPON_TYPES.FLAMETHROWER ? 0xf97316 : 0x38bdf8;
+      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.8), ev.z, col, 1.9);
+      audio.playWeaponPickup(ev.weaponType);
+    } else if (ev.type === 'weapon_drop') {
+      audio.playDebrisImpact(0.45, 'metal');
+    } else if (ev.type === 'weapon_spawn') {
+      const col = ev.weaponType === WEAPON_TYPES.FLAMETHROWER ? 0xf97316 : 0x38bdf8;
+      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, col, 2.2);
+      audio.playWeaponPickup(ev.weaponType);
+    } else if (ev.type === 'weapon_stream') {
+      const nozzlePt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const endPt = new THREE.Vector3(ev.endX, ev.endY, ev.endZ);
+      const streamDir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0, ev.dirZ || 1).normalize();
+      const endHouse = getHouseAt(ev.endX, ev.endZ);
+      const endFloor = endHouse ? Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((ev.endY + 0.2) / FLOOR_HEIGHT))) : 0;
+      const endHouseIdx = endHouse ? endHouse.index : -1;
+      const stepDt = ev.dt || 0.016;
+
+      if (ev.weaponType === WEAPON_TYPES.FLAMETHROWER) {
+        audio.playFlamethrowerWhoosh();
+        // Roaring flame jet particles + hot sparks along stream
+        for (let k = 0; k < 3; k++) {
+          const frac = 0.08 + Math.random() * 0.85;
+          const pPos = nozzlePt.clone().lerp(endPt, frac).add(
+            new THREE.Vector3((Math.random() - 0.5) * (0.14 + frac * 0.45), (Math.random() - 0.5) * (0.12 + frac * 0.35), (Math.random() - 0.5) * (0.14 + frac * 0.45))
+          );
+          const pVel = streamDir.clone().multiplyScalar(5.5 + Math.random() * 4.5).add(
+            new THREE.Vector3((Math.random() - 0.5) * 1.4, 0.9 + Math.random() * 1.6, (Math.random() - 0.5) * 1.4)
+          );
+          spawnParticle('fire', pPos, pVel, endFloor, 0.42 + frac * 0.52, 1.35, endHouseIdx);
+        }
+        if (Math.random() < 0.65) {
+          spawnParticle(
+            'spark',
+            nozzlePt.clone().lerp(endPt, 0.2 + Math.random() * 0.7),
+            streamDir.clone().multiplyScalar(6.0 + Math.random() * 4.0).add(new THREE.Vector3((Math.random() - 0.5) * 2.5, 1.2 + Math.random() * 2.0, (Math.random() - 0.5) * 2.5)),
+            endFloor,
+            0.13,
+            1.2,
+            endHouseIdx
+          );
+        }
+        if (Math.random() < 0.35) {
+          spawnParticle(
+            'smoke',
+            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25, (Math.random() - 0.5) * 0.4)),
+            new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.5 + Math.random() * 0.9, (Math.random() - 0.5) * 0.9),
+            endFloor,
+            0.65,
+            0.9,
+            endHouseIdx
+          );
+        }
+        // Heat & ignite nearby dry combustibles along the flamethrower jet!
+        const midPt = nozzlePt.clone().lerp(endPt, 0.6);
+        for (let fi = 0; fi < flammables.length; fi++) {
+          const item = flammables[fi];
+          if (item.shattered) continue;
+          const ip = item.group.position;
+          const dEnd = ip.distanceTo(endPt);
+          const dMid = ip.distanceTo(midPt);
+          if (Math.min(dEnd, dMid) < 1.85) {
+            if (item.wetness > 0) {
+              item.wetness = Math.max(0, item.wetness - 0.65 * stepDt);
+            } else {
+              item.temp = Math.min(720, item.temp + 360 * stepDt);
+              if (item.temp >= (item.ignitionTemp ?? 260)) {
+                item.burning = true;
+              }
+            }
+          }
+        }
+        // Stamp localized char & warm room gas if firing inside a house
+        if (endHouse) {
+          endHouse.floorTemps[endFloor] = Math.min(760, endHouse.floorTemps[endFloor] + 24 * stepDt);
+          const cf = endHouse.charFields?.[endFloor]?.field;
+          if (cf) {
+            cf.stampFireSource(ev.endX - endHouse.offsetX, ev.endZ - endHouse.offsetZ, 560, 0.85, 1.2, stepDt);
+          }
+        }
+      } else {
+        // High-pressure Watergun hydro-jet particles + real water physics & fire suppression!
+        for (let k = 0; k < 2; k++) {
+          const frac = 0.1 + Math.random() * 0.8;
+          const pPos = nozzlePt.clone().lerp(endPt, frac).add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1)
+          );
+          const pVel = streamDir.clone().multiplyScalar(8.5 + Math.random() * 3.0).add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8)
+          );
+          spawnParticle('water', pPos, pVel, endFloor, 0.18, 1.0, endHouseIdx);
+        }
+        // Splash crown & aerated mist at stream impact
+        for (let k = 0; k < 2; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          const rSpd = 0.9 + Math.random() * 1.9;
+          spawnParticle(
+            'water',
+            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.06, (Math.random() - 0.5) * 0.25)),
+            new THREE.Vector3(Math.cos(ang) * rSpd, 1.1 + Math.random() * 1.5, Math.sin(ang) * rSpd),
+            endFloor,
+            0.17,
+            1.0,
+            endHouseIdx
+          );
+        }
+        if (Math.random() < 0.45) {
+          spawnParticle(
+            'mist',
+            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.15, (Math.random() - 0.5) * 0.3)),
+            new THREE.Vector3((Math.random() - 0.5) * 1.0, 0.55 + Math.random() * 0.4, (Math.random() - 0.5) * 1.0),
+            endFloor,
+            0.44,
+            0.8,
+            endHouseIdx
+          );
+        }
+        // Deposit actual physical water onto indoor WaterGrid or outdoorWater!
+        const waterAmt = 0.11 * (stepDt / 0.016);
+        if (endHouse) {
+          endHouse.waterFloors[endFloor].addWaterAt(ev.endX, ev.endZ, waterAmt * 0.7, {
+            impulse: 0.75,
+            radius: 0.6,
+            dirX: streamDir.x,
+            dirZ: streamDir.z
+          });
+          if (endHouse.floorTemps[endFloor] > 105) {
+            coolCompartmentGas(endHouse.floorTemps, endFloor, 0.28 * (stepDt / 0.016));
+          }
+          if (Math.random() < 0.3) {
+            const wd = endHouse.waterFloors[endFloor].getDepthAt(ev.endX, ev.endZ);
+            spawnParticle('ripple', new THREE.Vector3(ev.endX, endFloor * FLOOR_HEIGHT + wd + 0.015, ev.endZ), new THREE.Vector3(), endFloor, 0.48, 1.0, endHouseIdx);
+          }
+        } else {
+          outdoorWater.addWaterAt(ev.endX, ev.endZ, waterAmt, {
+            impulse: 0.8,
+            radius: 0.85,
+            dirX: streamDir.x,
+            dirZ: streamDir.z
+          });
+          if (Math.random() < 0.3) {
+            const surfY = outdoorWater.getSurfaceYAt(ev.endX, ev.endZ);
+            spawnParticle('ripple', new THREE.Vector3(ev.endX, surfY + 0.015, ev.endZ), new THREE.Vector3(), -1, 0.55, 1.0, -1);
+          }
+        }
+        physics.applyDirectionalImpulse(endPt, streamDir, 1.8, 0.95 * (stepDt / 0.016));
+
+        // Wet, cool, and extinguish burning furniture along the watergun stream!
+        for (let fi = 0; fi < flammables.length; fi++) {
+          const item = flammables[fi];
+          if (item.shattered) continue;
+          if (item.group.position.distanceTo(endPt) < 1.9) {
+            item.wetness = Math.min(1.0, item.wetness + 0.55 * stepDt);
+            if (item.burning || item.temp > 120) {
+              item.temp = Math.max(22, item.temp - 260 * stepDt);
+              if (Math.random() < 0.45) {
+                spawnParticle(
+                  'steam',
+                  item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)),
+                  new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7),
+                  item.floor,
+                  0.68,
+                  1.0,
+                  item.houseIndex
+                );
+                audio.playSteamHiss();
+              }
+              if (item.temp < 145) item.burning = false;
+            }
+          }
+        }
+      }
     } else if (ev.type === 'ko') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfef08a, 4.5);
@@ -3066,9 +3248,32 @@ function stepDuelMode(dt, elapsed) {
   }
 }
 
+function dropDuelWeaponOnGround(weaponType, x = null, z = null) {
+  if (gameMode !== GAME_MODES.DUEL || !activeDuel) return null;
+  const f0 = activeDuel.fighters[0];
+  const f1 = activeDuel.fighters[1];
+  const midX = (f0.x + f1.x) * 0.5;
+  const midZ = Math.max(4.0, (f0.z + f1.z) * 0.5);
+  const wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 3.6;
+  const wz = Number.isFinite(z) ? z : Math.max(3.6, midZ + (Math.random() - 0.5) * 2.8);
+  const wy = getSupportingFloorY(wx, 1.0, wz);
+  const w = spawnDuelWeapon(activeDuel, weaponType, wx, wy + 1.1, wz);
+  if (w) {
+    w.grounded = false;
+    const isFlame = w.type === WEAPON_TYPES.FLAMETHROWER;
+    duelVisuals.spawnShockwave(w.x, Math.max(-0.15, wy), w.z, isFlame ? 0xf97316 : 0x38bdf8, 2.2);
+    audio.playWeaponPickup(w.type);
+    duelVisuals.sync(activeDuel, simTime, 0);
+    showDisasterHint(isFlame ? '🔥 Dropped Flamethrower on the ground!' : '💦 Dropped Watergun on the ground!', 1500);
+  }
+  return w;
+}
+
 document.getElementById('btn-mode-sandbox')?.addEventListener('click', () => setGameMode(GAME_MODES.SANDBOX));
 document.getElementById('btn-mode-duel')?.addEventListener('click', () => setGameMode(GAME_MODES.DUEL));
 _duelFollowBtn?.addEventListener('click', () => setDuelFollowCam(!duelFollowCam));
+document.getElementById('btn-duel-drop-flamer')?.addEventListener('click', () => dropDuelWeaponOnGround(WEAPON_TYPES.FLAMETHROWER));
+document.getElementById('btn-duel-drop-watergun')?.addEventListener('click', () => dropDuelWeaponOnGround(WEAPON_TYPES.WATERGUN));
 document.getElementById('btn-duel-rematch')?.addEventListener('click', () => startDuelRematch());
 
 function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = false) {
@@ -5787,7 +5992,18 @@ function stepSimulation(dt, elapsed) {
     particlePools.dust.material.uniforms.uFireGlow.value = normalizedFireGlow;
   }
 
-  audio.update(totalActiveFires, isPointerDown && tool === 'water', totalWaterfallFlow * 18.0, totalTornadoIntensity, floodIntensity, quakeIntensity);
+  let duelFlamerAudioBoost = 0;
+  let duelWatergunSpraying = false;
+  if (gameMode === GAME_MODES.DUEL && activeDuel) {
+    for (let i = 0; i < activeDuel.fighters.length; i++) {
+      const f = activeDuel.fighters[i];
+      if (f.firingWeapon && f.weapon) {
+        if (f.weapon.type === WEAPON_TYPES.FLAMETHROWER) duelFlamerAudioBoost += 2.2;
+        else duelWatergunSpraying = true;
+      }
+    }
+  }
+  audio.update(totalActiveFires + duelFlamerAudioBoost, (isPointerDown && tool === 'water') || duelWatergunSpraying, totalWaterfallFlow * 18.0, totalTornadoIntensity, floodIntensity, quakeIntensity);
 
   // Step GPU-instanced tumbling jagged glass shards (1 draw call, swap-remove on expiry)
   for (let i = debrisShards.length - 1; i >= 0; i--) {
@@ -6522,6 +6738,16 @@ window.__firesim = {
         ko: activeDuel.koState ? { winnerId: activeDuel.koState.winnerId, loserId: activeDuel.koState.loserId, message: activeDuel.koState.message } : null,
         commentary: activeDuel.lastCommentary,
         projectileCount: activeDuel.projectiles.length,
+        weapons: (activeDuel.weapons || []).map((w) => ({
+          id: w.id,
+          type: w.type,
+          name: w.name,
+          x: Number(w.x.toFixed(2)),
+          y: Number(w.y.toFixed(2)),
+          z: Number(w.z.toFixed(2)),
+          ammo: Number(w.ammo.toFixed(1)),
+          heldBy: w.heldBy
+        })),
         stats: { ...activeDuel.stats },
         fighters: activeDuel.fighters.map((f) => ({
           id: f.id,
@@ -6535,10 +6761,13 @@ window.__firesim = {
           z: Number(f.z.toFixed(2)),
           burning: f.burnTimer > 0,
           wet: f.wetTimer > 0,
+          weapon: f.weapon ? { id: f.weapon.id, type: f.weapon.type, ammo: Number(f.weapon.ammo.toFixed(1)) } : null,
+          firingWeapon: Boolean(f.firingWeapon),
           throwsLanded: f.throwsLanded,
           envHitsLanded: f.envHitsLanded,
           propsThrown: f.propsThrown,
-          wallsSmashed: f.wallsSmashed
+          wallsSmashed: f.wallsSmashed,
+          weaponHitsLanded: f.weaponHitsLanded ?? 0
         }))
       } : null,
       houseCount: houses.length,
@@ -6753,6 +6982,11 @@ window.__firesim = {
     startDuelRematch(options);
     composer.render();
     return this.getMetrics().duel;
+  },
+  spawnDuelWeapon(type = WEAPON_TYPES.FLAMETHROWER, x = null, z = null) {
+    const w = dropDuelWeaponOnGround(type, x, z);
+    composer.render();
+    return w ? { id: w.id, type: w.type, x: w.x, y: w.y, z: w.z, ammo: w.ammo } : null;
   },
   setDuelFollowCam(enabled = true) {
     setDuelFollowCam(enabled);

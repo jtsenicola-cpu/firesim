@@ -49,10 +49,15 @@ import {
 } from '../disasters.js';
 import {
   GAME_MODES,
+  WEAPON_TYPES,
+  WEAPON_SPECS,
   normalizeGameMode,
   createDuelState,
+  spawnDuelWeapon,
   evaluateEnvironmentalThrowTarget,
   chooseBestThrowableProp,
+  chooseBestGroundWeapon,
+  dropFighterWeapon,
   stepDuel,
   rematchDuel
 } from '../duel.js';
@@ -1976,6 +1981,135 @@ test('Duel fighters react to fire ignition, water extinguishing, and tornado vor
     }
   }
   assert.ok(caught, 'Active tornado should lift fighter off the ground');
+});
+
+test('Duel spawns ground Flamethrower and Watergun weapons, fighters pick them up, fire them, and counter fire with water', () => {
+  const duel = createDuelState({ anchorX: 6.0, anchorZ: 5.6, separation: 5.0 });
+  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.FLAMETHROWER && w.heldBy === null), 'Should spawn Flamethrower on ground');
+  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.WATERGUN && w.heldBy === null), 'Should spawn Watergun on ground');
+  assert.ok(WEAPON_SPECS.flamethrower.range > 5 && WEAPON_SPECS.watergun.range > 6);
+
+  // Burning fighter prioritizes Watergun over equidistant Flamethrower
+  const burningDuel = createDuelState({
+    anchorX: 6.0,
+    anchorZ: 5.6,
+    separation: 6.0,
+    weapons: [
+      { type: WEAPON_TYPES.FLAMETHROWER, x: 3.0, y: -0.18, z: 3.8 },
+      { type: WEAPON_TYPES.WATERGUN, x: 3.0, y: -0.18, z: 7.4 }
+    ]
+  });
+  burningDuel.fighters[0].burnTimer = 4.0;
+  const pick = chooseBestGroundWeapon(burningDuel.fighters[0], burningDuel.fighters[1], burningDuel);
+  assert.ok(pick && pick.weapon.type === WEAPON_TYPES.WATERGUN, 'Burning fighter should prioritize picking up a ground Watergun');
+
+  // Place a Flamethrower right beside Vanguard and a Watergun right beside Apex
+  const arenaDuel = createDuelState({
+    anchorX: 6.0,
+    anchorZ: 5.6,
+    separation: 5.2,
+    weapons: [
+      { type: WEAPON_TYPES.FLAMETHROWER, x: 3.6, y: -0.18, z: 6.2 },
+      { type: WEAPON_TYPES.WATERGUN, x: 8.4, y: -0.18, z: 5.0 }
+    ]
+  });
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  let sawPickupFlame = false;
+  let sawPickupWater = false;
+  let sawStreamFlame = false;
+  let sawStreamWater = false;
+  let sawExtinguish = false;
+
+  for (let i = 0; i < 360; i++) {
+    const evs = stepDuel(arenaDuel, 0.03, flatEnv);
+    for (const ev of evs) {
+      if (ev.type === 'weapon_pickup' && ev.weaponType === WEAPON_TYPES.FLAMETHROWER) sawPickupFlame = true;
+      if (ev.type === 'weapon_pickup' && ev.weaponType === WEAPON_TYPES.WATERGUN) sawPickupWater = true;
+      if (ev.type === 'weapon_stream' && ev.weaponType === WEAPON_TYPES.FLAMETHROWER) sawStreamFlame = true;
+      if (ev.type === 'weapon_stream' && ev.weaponType === WEAPON_TYPES.WATERGUN) sawStreamWater = true;
+      if (ev.type === 'water_extinguish') sawExtinguish = true;
+    }
+    if (arenaDuel.koState) break;
+  }
+
+  assert.equal(sawPickupFlame, true, 'Fighter should pick up ground Flamethrower');
+  assert.equal(sawPickupWater, true, 'Fighter should pick up ground Watergun');
+  assert.equal(sawStreamFlame, true, 'Fighter should fire Flamethrower stream');
+  assert.equal(sawStreamWater, true, 'Fighter should fire Watergun stream');
+  assert.ok(arenaDuel.stats.totalWeaponPickups >= 2, `Expected >=2 weapon pickups, got ${arenaDuel.stats.totalWeaponPickups}`);
+  assert.ok(
+    arenaDuel.stats.totalFlamethrowerHits > 0 || arenaDuel.stats.totalWatergunHits > 0,
+    'Weapon streams should land hits on opponent'
+  );
+  assert.ok(
+    sawExtinguish || arenaDuel.fighters.some((f) => f.wetTimer > 0 || f.burnTimer > 0) || arenaDuel.koState !== null,
+    'Flamethrower/Watergun combat should apply fire/wet/extinguish effects'
+  );
+});
+
+test('Duel weapons drop back onto ground with remaining ammo, stop at walls, respawn when empty, and have HUD drop controls', () => {
+  const duel = createDuelState({ anchorX: 6.0, anchorZ: 5.6, separation: 4.5, weapons: [] });
+  const flamer = spawnDuelWeapon(duel, WEAPON_TYPES.FLAMETHROWER, 4.0, -0.18, 5.6);
+  const f0 = duel.fighters[0];
+  const f1 = duel.fighters[1];
+  flamer.heldBy = f0.id;
+  flamer.ammo = 45;
+  f0.weapon = flamer;
+
+  // Solid load-bearing wall directly between f0 and f1 blocks flame stream!
+  f0.x = 3.0; f0.z = 5.6; f0.yaw = Math.PI * 0.5;
+  f1.x = 8.0; f1.z = 5.6;
+  f0.state = 'firing_weapon';
+  f0.weaponFireTimer = 0;
+  const wallEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [{ id: 99, x: 5.5, y: 1.4, z: 5.6, w: 0.4, h: 2.8, d: 4.0, isLoadBearing: true, hp: 1.0, destroyed: false }],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+  const wallEvs = stepDuel(duel, 0.03, wallEnv);
+  const streamEv = wallEvs.find((e) => e.type === 'weapon_stream');
+  assert.ok(streamEv, 'Expected weapon_stream event while firing');
+  assert.equal(streamEv.hitWall, true, 'Intact masonry wall should block weapon stream');
+  assert.equal(streamEv.hitFighter, false, 'Opponent behind intact wall should not be hit through wall');
+  assert.ok(streamEv.endX < 5.7, `Stream should stop at wall (x~5.3), got endX=${streamEv.endX}`);
+
+  // Dropping weapon with remaining ammo puts it back onto the ground
+  const dropEvents = [];
+  dropFighterWeapon(duel, f0, dropEvents, 1.0);
+  assert.equal(f0.weapon, null, 'Fighter should no longer hold dropped weapon');
+  assert.equal(flamer.heldBy, null, 'Dropped weapon should be unheld on ground');
+  assert.ok(duel.weapons.includes(flamer), 'Non-empty dropped weapon remains pickable in duel.weapons');
+  assert.ok(dropEvents.some((e) => e.type === 'weapon_drop' && !e.depleted), 'Should emit non-depleted weapon_drop');
+
+  // Depleted weapon discards & queues a fresh ground weapon respawn
+  flamer.heldBy = f0.id;
+  flamer.ammo = 0;
+  f0.weapon = flamer;
+  dropFighterWeapon(duel, f0, dropEvents, 1.0);
+  assert.ok(!duel.weapons.includes(flamer), 'Depleted weapon should be removed');
+  assert.equal(duel.weaponRespawns.length, 1, 'Depleted weapon should queue respawn');
+  duel.weaponRespawns[0].timer = 0.01;
+  const respawnEvs = stepDuel(duel, 0.03, { ...wallEnv, blocks: [] });
+  assert.ok(respawnEvs.some((e) => e.type === 'weapon_spawn' && e.weaponType === WEAPON_TYPES.FLAMETHROWER), 'Queued weapon should respawn onto ground');
+  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.FLAMETHROWER), 'Respawned weapon should be present in duel.weapons');
+
+  // Verify HUD drop buttons exist in index.html
+  const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.ok(html.includes('id="btn-duel-drop-flamer"'), 'Missing Duel HUD Flamethrower drop button');
+  assert.ok(html.includes('id="btn-duel-drop-watergun"'), 'Missing Duel HUD Watergun drop button');
 });
 
 

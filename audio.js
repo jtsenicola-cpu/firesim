@@ -28,6 +28,7 @@ export class FireAudioEngine {
     this.lastGlassTime = 0;
     this.lastCeramicTime = 0;
     this.lastCollapseTime = 0;
+    this.lastFlamerTime = 0;
     this._mutedApplied = false;
     this._prev = {
       fire: -1,
@@ -635,5 +636,51 @@ export class FireAudioEngine {
     osc.stop(now + 1.3);
 
     this.playCollapseRumble(pan);
+  }
+
+  playWeaponPickup(weaponType = 'flamethrower', pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const isWater = weaponType === 'watergun';
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = isWater ? 'triangle' : 'sawtooth';
+    osc.frequency.setValueAtTime(isWater ? 520 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(isWater ? 880 : 480, now + 0.11);
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.value = isWater ? 2400 : 1200;
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(filt).connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(osc, p ? [osc, filt, g, p] : [osc, filt, g]);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  playFlamethrowerWhoosh(pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastFlamerTime < 0.22) return;
+    this.lastFlamerTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(420, now);
+    bp.frequency.exponentialRampToValueAtTime(780, now + 0.12);
+    bp.frequency.exponentialRampToValueAtTime(320, now + 0.26);
+    bp.Q.value = 0.85;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.02, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    src.connect(bp).connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
+    src.start(now, Math.random() * 2.8, 0.30);
   }
 }

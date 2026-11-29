@@ -83,6 +83,278 @@ function createPropPreviewMesh(propKind, explosive = false, burning = false) {
   return g;
 }
 
+export function createWeaponMesh(weaponType) {
+  const g = new THREE.Group();
+  const darkMetal = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.38,
+    metalness: 0.72
+  });
+
+  if (weaponType === 'flamethrower') {
+    const tankMat = new THREE.MeshStandardMaterial({
+      color: 0xea580c,
+      emissive: 0x7c2d12,
+      emissiveIntensity: 0.35,
+      roughness: 0.32,
+      metalness: 0.45
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd97706,
+      roughness: 0.28,
+      metalness: 0.78
+    });
+    const hazardMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const pilotMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xff9e2c).multiplyScalar(1.8)
+    });
+
+    // Main receiver housing
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.50), darkMetal);
+    body.position.set(0, 0.02, 0.05);
+    g.add(body);
+
+    // Long shrouded burner barrel pointing along +Z
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.56, 10), darkMetal);
+    barrel.rotation.x = Math.PI * 0.5;
+    barrel.position.set(0, 0.04, 0.44);
+    g.add(barrel);
+
+    // Brass nozzle bell & igniter ring
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.048, 0.14, 10), brassMat);
+    nozzle.rotation.x = Math.PI * 0.5;
+    nozzle.position.set(0, 0.04, 0.72);
+    g.add(nozzle);
+
+    // Glowing pilot flame at tip
+    const pilot = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), pilotMat);
+    pilot.position.set(0, -0.01, 0.80);
+    g.add(pilot);
+
+    // Twin pressurized orange fuel canisters slung underneath
+    for (const sx of [-0.075, 0.075]) {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.38, 10), tankMat);
+      tank.rotation.x = Math.PI * 0.5;
+      tank.position.set(sx, -0.09, 0.10);
+      g.add(tank);
+
+      const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.06, 10), hazardMat);
+      stripe.rotation.x = Math.PI * 0.5;
+      stripe.position.set(sx, -0.09, 0.16);
+      g.add(stripe);
+    }
+
+    // Carry handle & rear grip
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.24), darkMetal);
+    handle.position.set(0, 0.13, 0.06);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.18, 0.08), darkMetal);
+    grip.position.set(0, -0.10, -0.14);
+    grip.rotation.x = 0.25;
+    g.add(handle, grip);
+  } else {
+    // High-pressure Watergun / Super-Soaker hydro blaster!
+    const shellMat = new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.25,
+      roughness: 0.26,
+      metalness: 0.22
+    });
+    const tankMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.5,
+      roughness: 0.12,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.88
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.3,
+      metalness: 0.15
+    });
+    const pumpMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.25,
+      roughness: 0.32,
+      metalness: 0.15
+    });
+
+    // Main sculpted hydro shell
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.56), shellMat);
+    body.position.set(0, 0, 0.12);
+    g.add(body);
+
+    // Top translucent pressurized cyan water tank
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.092, 0.38, 12), tankMat);
+    tank.rotation.x = Math.PI * 0.5;
+    tank.position.set(0, 0.15, 0.08);
+    g.add(tank);
+
+    const capF = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.096, 0.04, 12), trimMat);
+    capF.rotation.x = Math.PI * 0.5;
+    capF.position.set(0, 0.15, 0.27);
+    const capB = capF.clone();
+    capB.position.z = -0.11;
+    g.add(capF, capB);
+
+    // Twin hydro nozzle tips pointing along +Z
+    const barrelTop = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.34, 10), trimMat);
+    barrelTop.rotation.x = Math.PI * 0.5;
+    barrelTop.position.set(0, 0.04, 0.52);
+    const nozzleTip = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, 0.09, 10), pumpMat);
+    nozzleTip.rotation.x = Math.PI * 0.5;
+    nozzleTip.position.set(0, 0.04, 0.70);
+    g.add(barrelTop, nozzleTip);
+
+    // Bright yellow pump-action foregrip & rear grip
+    const pump = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 0.24), pumpMat);
+    pump.position.set(0, -0.10, 0.34);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.18, 0.08), trimMat);
+    grip.position.set(0, -0.11, -0.10);
+    grip.rotation.x = 0.25;
+    g.add(pump, grip);
+  }
+
+  g.traverse((c) => {
+    if (c.isMesh) {
+      c.castShadow = true;
+      c.receiveShadow = true;
+    }
+    c.userData.noRaycast = true;
+  });
+  return g;
+}
+
+function createGroundWeaponVisual(weaponType) {
+  const root = new THREE.Group();
+  root.userData.noRaycast = true;
+  const isFlame = weaponType === 'flamethrower';
+  const ringColor = isFlame ? 0xf97316 : 0x38bdf8;
+
+  const ringGeom = new THREE.RingGeometry(0.42, 0.62, 24);
+  ringGeom.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: ringColor,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const ring = new THREE.Mesh(ringGeom, ringMat);
+  ring.position.y = 0.05;
+  root.add(ring);
+
+  const innerGeom = new THREE.RingGeometry(0.14, 0.26, 20);
+  innerGeom.rotateX(-Math.PI / 2);
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: isFlame ? 0xfef08a : 0xe0f2fe,
+    transparent: true,
+    opacity: 0.65,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const innerRing = new THREE.Mesh(innerGeom, innerMat);
+  innerRing.position.y = 0.06;
+  root.add(innerRing);
+
+  const meshHolder = new THREE.Group();
+  meshHolder.position.y = 0.36;
+  const weaponMesh = createWeaponMesh(weaponType);
+  weaponMesh.scale.setScalar(1.25);
+  weaponMesh.rotation.z = 0.18;
+  meshHolder.add(weaponMesh);
+  root.add(meshHolder);
+
+  root.traverse((c) => {
+    c.userData.noRaycast = true;
+  });
+  return { root, meshHolder, ring, ringMat, innerRing, innerMat, weaponType };
+}
+
+function createWeaponStreamVisual() {
+  const root = new THREE.Group();
+  root.visible = false;
+  root.userData.noRaycast = true;
+
+  // Flamethrower additive flame cone (unit length along +Z)
+  const flameGroup = new THREE.Group();
+  const outerFlameGeom = new THREE.CylinderGeometry(0.46, 0.07, 1.0, 12, 1, true);
+  outerFlameGeom.rotateX(Math.PI * 0.5);
+  outerFlameGeom.translate(0, 0, 0.5);
+  const outerFlameMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const outerFlame = new THREE.Mesh(outerFlameGeom, outerFlameMat);
+
+  const coreFlameGeom = new THREE.CylinderGeometry(0.20, 0.045, 0.88, 10, 1, true);
+  coreFlameGeom.rotateX(Math.PI * 0.5);
+  coreFlameGeom.translate(0, 0, 0.44);
+  const coreFlameMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const coreFlame = new THREE.Mesh(coreFlameGeom, coreFlameMat);
+  flameGroup.add(outerFlame, coreFlame);
+
+  // Watergun pressurized hydro-jet beam (unit length along +Z)
+  const waterGroup = new THREE.Group();
+  const outerWaterGeom = new THREE.CylinderGeometry(0.17, 0.045, 1.0, 12, 1, true);
+  outerWaterGeom.rotateX(Math.PI * 0.5);
+  outerWaterGeom.translate(0, 0, 0.5);
+  const outerWaterMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.52,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const outerWater = new THREE.Mesh(outerWaterGeom, outerWaterMat);
+
+  const coreWaterGeom = new THREE.CylinderGeometry(0.065, 0.025, 1.0, 10, 1, true);
+  coreWaterGeom.rotateX(Math.PI * 0.5);
+  coreWaterGeom.translate(0, 0, 0.5);
+  const coreWaterMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const coreWater = new THREE.Mesh(coreWaterGeom, coreWaterMat);
+  waterGroup.add(outerWater, coreWater);
+
+  root.add(flameGroup, waterGroup);
+  root.traverse((c) => {
+    c.userData.noRaycast = true;
+  });
+
+  return {
+    root,
+    flameGroup,
+    waterGroup,
+    outerFlameMat,
+    coreFlameMat,
+    outerWaterMat,
+    coreWaterMat
+  };
+}
+
 export function createFighterRig(fighter) {
   const root = new THREE.Group();
   root.userData.noRaycast = true;
@@ -216,6 +488,16 @@ export function createFighterRig(fighter) {
   heldPropAnchor.position.set(0, 1.15, 0.18);
   torsoPivot.add(heldPropAnchor);
 
+  // Hip/chest mounted weapon carry & firing anchor
+  const weaponAnchor = new THREE.Group();
+  weaponAnchor.position.set(0.24, 0.24, 0.28);
+  torsoPivot.add(weaponAnchor);
+
+  // Dynamic muzzle glow light (orange for flamethrower, cyan for watergun)
+  const muzzleLight = new THREE.PointLight(0xff7a18, 0, 7.5, 1.5);
+  muzzleLight.position.set(0, 0.04, 0.85);
+  weaponAnchor.add(muzzleLight);
+
   // Subtle fighter accent point light
   const glowLight = new THREE.PointLight(fighter.accentHex, 0.9, 5.5, 1.7);
   glowLight.position.set(0, 1.35, 0.2);
@@ -240,6 +522,9 @@ export function createFighterRig(fighter) {
     rightLeg,
     heldPropAnchor,
     heldPropKey: null,
+    weaponAnchor,
+    weaponKey: null,
+    muzzleLight,
     groundRing,
     glowLight,
     primaryMat,
@@ -285,9 +570,12 @@ export function updateFighterRig(rig, fighter, elapsed) {
   rig.leftLeg.knee.rotation.set(0, 0, 0);
   rig.rightLeg.hip.rotation.set(0, 0, 0);
   rig.rightLeg.knee.rotation.set(0, 0, 0);
+  rig.weaponAnchor.position.set(0.24, 0.24, 0.28);
+  rig.weaponAnchor.rotation.set(0, 0, 0);
 
   const st = fighter.state;
   const p = fighter.animPhase;
+  const hasWeapon = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
 
   if (st === 'ko' || st === 'knockdown') {
     rig.bodyPivot.position.y = 0.26;
@@ -333,6 +621,30 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     rig.leftLeg.hip.rotation.set(-0.18, 0, -0.15);
     rig.rightLeg.hip.rotation.set(0.18, 0, 0.15);
+  } else if (st === 'firing_weapon') {
+    // Braced two-handed Flamethrower / Watergun firing stance with live recoil!
+    const spd = Math.hypot(fighter.vx, fighter.vz);
+    const moveAmt = Math.min(1, spd / 3.2);
+    const stride = Math.sin(p) * 0.45 * moveAmt;
+    const recoil = Math.sin(elapsed * 44 + fighter.id) * 0.035;
+    rig.bodyPivot.position.y = 0.90;
+    rig.torsoPivot.rotation.set(-0.08 + recoil, -0.18, 0);
+    rig.headPivot.rotation.y = 0.16;
+
+    // Right arm grips trigger, left arm braces forward pump/barrel
+    rig.rightArm.shoulder.rotation.set(-1.12 + recoil, -0.12, 0.14);
+    rig.rightArm.elbow.rotation.set(-0.55, 0, 0);
+    rig.leftArm.shoulder.rotation.set(-1.28 + recoil * 0.8, 0.48, -0.32);
+    rig.leftArm.elbow.rotation.set(-0.65, 0, 0);
+
+    // Wide braced legs with tactical strafe
+    rig.leftLeg.hip.rotation.set(-0.22 + stride, 0, -0.20);
+    rig.rightLeg.hip.rotation.set(0.18 - stride, 0, 0.20);
+    rig.leftLeg.knee.rotation.set(0.34, 0, 0);
+    rig.rightLeg.knee.rotation.set(0.28, 0, 0);
+
+    rig.weaponAnchor.position.set(0.22, 0.26, 0.34 + recoil * 0.9);
+    rig.weaponAnchor.rotation.set(recoil * 0.6, 0.16, 0);
   } else if (st === 'dash') {
     // Aggressive shoulder-ram charge!
     rig.torsoPivot.rotation.set(0.45, 0.48, 0);
@@ -363,11 +675,46 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.leftLeg.knee.rotation.x = Math.max(0, -stride * 0.95) + 0.14;
     rig.rightLeg.knee.rotation.x = Math.max(0, stride * 0.95) + 0.14;
 
-    // Boxing guard when slow, athletic pump when sprinting
-    rig.leftArm.shoulder.rotation.set(-0.75 - stride * 0.75, 0, -0.22);
-    rig.rightArm.shoulder.rotation.set(-0.75 + stride * 0.75, 0, 0.22);
-    rig.leftArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
-    rig.rightArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+    if (hasWeapon) {
+      // Tactical weapon-carry ready stance while running/strafing
+      rig.rightArm.shoulder.rotation.set(-0.95 - stride * 0.15, -0.1, 0.16);
+      rig.rightArm.elbow.rotation.set(-0.75, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-1.05 + stride * 0.15, 0.42, -0.25);
+      rig.leftArm.elbow.rotation.set(-0.85, 0, 0);
+      rig.weaponAnchor.position.set(0.23, 0.24, 0.30);
+      rig.weaponAnchor.rotation.set(0.06 * moveAmt, 0.05, 0);
+    } else {
+      // Boxing guard when slow, athletic pump when sprinting
+      rig.leftArm.shoulder.rotation.set(-0.75 - stride * 0.75, 0, -0.22);
+      rig.rightArm.shoulder.rotation.set(-0.75 + stride * 0.75, 0, 0.22);
+      rig.leftArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+      rig.rightArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
+    }
+  }
+
+  // Sync held weapon visual & muzzle light
+  const wantWeaponKey = hasWeapon ? `${fighter.weapon.id}:${fighter.weapon.type}` : null;
+  if (wantWeaponKey !== rig.weaponKey) {
+    for (let i = rig.weaponAnchor.children.length - 1; i >= 0; i--) {
+      const child = rig.weaponAnchor.children[i];
+      if (child !== rig.muzzleLight) {
+        rig.weaponAnchor.remove(child);
+      }
+    }
+    rig.weaponKey = wantWeaponKey;
+    if (hasWeapon) {
+      rig.weaponAnchor.add(createWeaponMesh(fighter.weapon.type));
+    }
+  }
+  rig.weaponAnchor.visible = hasWeapon && st !== 'grappling' && st !== 'carrying_prop';
+  if (fighter.firingWeapon && hasWeapon) {
+    const isFlame = fighter.weapon.type === 'flamethrower';
+    rig.muzzleLight.color.setHex(isFlame ? 0xff7a18 : 0x38bdf8);
+    rig.muzzleLight.intensity = isFlame
+      ? 3.4 + Math.sin(elapsed * 48 + fighter.id) * 0.9
+      : 1.8 + Math.sin(elapsed * 32 + fighter.id) * 0.35;
+  } else {
+    rig.muzzleLight.intensity = 0;
   }
 
   // Sync held overhead environmental prop visual
@@ -399,6 +746,8 @@ export class DuelVisualManager {
     this.scene.add(this.group);
 
     this.rigs = [];
+    this.streamVisuals = [];
+    this.weaponPickups = new Map();
     this.projectileMeshes = new Map();
     this.shockwaves = [];
   }
@@ -411,6 +760,10 @@ export class DuelVisualManager {
       const rig = createFighterRig(duel.fighters[i]);
       this.group.add(rig.root);
       this.rigs.push(rig);
+
+      const stream = createWeaponStreamVisual();
+      this.group.add(stream.root);
+      this.streamVisuals.push(stream);
     }
     this.sync(duel, 0);
   }
@@ -440,10 +793,72 @@ export class DuelVisualManager {
     }
     this.group.visible = true;
 
-    // Sync fighters
+    // Sync fighters & active flamethrower/watergun streams
     for (let i = 0; i < duel.fighters.length; i++) {
+      const f = duel.fighters[i];
       if (this.rigs[i]) {
-        updateFighterRig(this.rigs[i], duel.fighters[i], elapsed);
+        updateFighterRig(this.rigs[i], f, elapsed);
+      }
+      const stream = this.streamVisuals[i];
+      if (stream) {
+        if (f.firingWeapon && f.weapon) {
+          const dx = f.weaponAimX - f.weaponNozzleX;
+          const dy = f.weaponAimY - f.weaponNozzleY;
+          const dz = f.weaponAimZ - f.weaponNozzleZ;
+          const len = Math.max(0.35, Math.hypot(dx, dy, dz));
+          const isFlame = f.weapon.type === 'flamethrower';
+
+          stream.root.visible = true;
+          stream.root.position.set(f.weaponNozzleX, f.weaponNozzleY, f.weaponNozzleZ);
+          stream.root.lookAt(f.weaponAimX, f.weaponAimY, f.weaponAimZ);
+          stream.flameGroup.visible = isFlame;
+          stream.waterGroup.visible = !isFlame;
+
+          if (isFlame) {
+            const pulse = 0.88 + Math.sin(elapsed * 42 + i * 2.1) * 0.22;
+            stream.flameGroup.scale.set(pulse, pulse, len);
+            stream.outerFlameMat.opacity = 0.34 + Math.sin(elapsed * 55 + i) * 0.1;
+            stream.coreFlameMat.opacity = 0.65 + Math.cos(elapsed * 60 + i) * 0.15;
+          } else {
+            const pulse = 0.92 + Math.sin(elapsed * 36 + i * 1.7) * 0.12;
+            stream.waterGroup.scale.set(pulse, pulse, len);
+            stream.outerWaterMat.opacity = 0.45 + Math.sin(elapsed * 44 + i) * 0.1;
+          }
+        } else {
+          stream.root.visible = false;
+        }
+      }
+    }
+
+    // Sync ground weapon pickups (Flamethrower & Watergun on the ground!)
+    const activeWeaponIds = new Set();
+    const weapons = duel.weapons || [];
+    for (let i = 0; i < weapons.length; i++) {
+      const w = weapons[i];
+      activeWeaponIds.add(w.id);
+      let vis = this.weaponPickups.get(w.id);
+      if (!vis) {
+        vis = createGroundWeaponVisual(w.type);
+        this.group.add(vis.root);
+        this.weaponPickups.set(w.id, vis);
+      }
+      if (w.heldBy != null) {
+        vis.root.visible = false;
+      } else {
+        vis.root.visible = true;
+        vis.root.position.set(w.x, w.y, w.z);
+        vis.meshHolder.position.y = 0.36 + Math.sin(w.bobPhase) * 0.08;
+        vis.meshHolder.rotation.y = w.yaw;
+        const pulse = 0.92 + Math.sin(w.bobPhase * 1.6) * 0.14;
+        vis.ring.scale.set(pulse, pulse, 1);
+        vis.ringMat.opacity = 0.68 + Math.sin(w.bobPhase * 1.6) * 0.2;
+        vis.innerRing.scale.set(1.15 - (pulse - 0.92), 1.15 - (pulse - 0.92), 1);
+      }
+    }
+    for (const [id, vis] of this.weaponPickups.entries()) {
+      if (!activeWeaponIds.has(id)) {
+        this.group.remove(vis.root);
+        this.weaponPickups.delete(id);
       }
     }
 
@@ -490,6 +905,14 @@ export class DuelVisualManager {
       this.group.remove(rig.root);
     }
     this.rigs.length = 0;
+    for (const stream of this.streamVisuals) {
+      this.group.remove(stream.root);
+    }
+    this.streamVisuals.length = 0;
+    for (const vis of this.weaponPickups.values()) {
+      this.group.remove(vis.root);
+    }
+    this.weaponPickups.clear();
     for (const mesh of this.projectileMeshes.values()) {
       this.group.remove(mesh);
     }

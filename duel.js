@@ -29,6 +29,46 @@ export const ARENA_BOUNDS = Object.freeze({
   maxZ: 13.5
 });
 
+export const WEAPON_TYPES = Object.freeze({
+  FLAMETHROWER: 'flamethrower',
+  WATERGUN: 'watergun'
+});
+
+export const WEAPON_SPECS = Object.freeze({
+  [WEAPON_TYPES.FLAMETHROWER]: Object.freeze({
+    type: WEAPON_TYPES.FLAMETHROWER,
+    name: 'Flamethrower',
+    shortName: 'FLAMETHROWER',
+    range: 6.8,
+    minRange: 1.4,
+    coneRadius: 1.05,
+    maxAmmo: 100,
+    drainRate: 26,
+    dps: 13.0,
+    knockback: 3.2,
+    burstDuration: 1.35,
+    fireCooldown: 0.9,
+    colorHex: 0xf97316,
+    accentHex: 0xfacc15
+  }),
+  [WEAPON_TYPES.WATERGUN]: Object.freeze({
+    type: WEAPON_TYPES.WATERGUN,
+    name: 'Watergun',
+    shortName: 'WATERGUN',
+    range: 8.2,
+    minRange: 1.35,
+    coneRadius: 0.95,
+    maxAmmo: 100,
+    drainRate: 23,
+    dps: 7.5,
+    knockback: 12.5,
+    burstDuration: 1.3,
+    fireCooldown: 0.85,
+    colorHex: 0x0ea5e9,
+    accentHex: 0x38bdf8
+  })
+});
+
 const DEFAULT_FIGHTER_CONFIGS = [
   {
     id: 0,
@@ -39,7 +79,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     visorHex: 0xfef08a,
     aggression: 1.05,
     throwBias: 1.12,
-    propBias: 1.0
+    propBias: 1.0,
+    weaponBias: WEAPON_TYPES.FLAMETHROWER
   },
   {
     id: 1,
@@ -50,7 +91,8 @@ const DEFAULT_FIGHTER_CONFIGS = [
     visorHex: 0xe0f2fe,
     aggression: 0.98,
     throwBias: 1.04,
-    propBias: 1.15
+    propBias: 1.15,
+    weaponBias: WEAPON_TYPES.WATERGUN
   }
 ];
 
@@ -74,6 +116,51 @@ function lerpAngle(current, target, alpha) {
   return normalizeAngle(current + diff * clamp(alpha, 0, 1));
 }
 
+export function createGroundWeapon(id, type, x, y, z) {
+  const normalizedType = type === WEAPON_TYPES.WATERGUN
+    ? WEAPON_TYPES.WATERGUN
+    : WEAPON_TYPES.FLAMETHROWER;
+  const spec = WEAPON_SPECS[normalizedType];
+  return {
+    id,
+    type: spec.type,
+    name: spec.name,
+    x: clamp(x, ARENA_BOUNDS.minX + 1.2, ARENA_BOUNDS.maxX - 1.2),
+    y: Number.isFinite(y) ? y : -0.18,
+    z: clamp(z, ARENA_BOUNDS.minZ + 1.2, ARENA_BOUNDS.maxZ - 1.2),
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: (id * 1.37) % (Math.PI * 2),
+    ammo: spec.maxAmmo,
+    maxAmmo: spec.maxAmmo,
+    heldBy: null,
+    pickupCooldown: 0,
+    grounded: true,
+    bobPhase: id * 1.4
+  };
+}
+
+export function spawnDuelWeapon(duel, type, x, y = -0.18, z = 5.6) {
+  if (!duel || !Array.isArray(duel.weapons)) return null;
+  const w = createGroundWeapon(duel.nextWeaponId++, type, x, y, z);
+  duel.weapons.push(w);
+  return w;
+}
+
+function createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextIdRef) {
+  const safeZNearFront = clamp(Math.max(3.6, anchorZ - 1.4), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const safeZStreet = clamp(anchorZ + 1.75, ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const safeZMid = clamp(Math.max(4.1, anchorZ + 0.6), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const specs = [
+    [WEAPON_TYPES.FLAMETHROWER, anchorX - 1.5, groundY, safeZStreet],
+    [WEAPON_TYPES.WATERGUN, anchorX + 1.5, groundY, safeZNearFront],
+    [WEAPON_TYPES.WATERGUN, anchorX - 7.6, groundY, safeZMid],
+    [WEAPON_TYPES.FLAMETHROWER, anchorX + 7.6, groundY, safeZMid]
+  ];
+  return specs.map(([type, wx, wy, wz]) => createGroundWeapon(nextIdRef.id++, type, wx, wy, wz));
+}
+
 export function createFighter(config, spawn = {}) {
   const x = spawn.x ?? 0;
   const y = spawn.y ?? -0.18;
@@ -89,6 +176,7 @@ export function createFighter(config, spawn = {}) {
     aggression: config.aggression ?? 1.0,
     throwBias: config.throwBias ?? 1.0,
     propBias: config.propBias ?? 1.0,
+    weaponBias: config.weaponBias ?? WEAPON_TYPES.FLAMETHROWER,
 
     x,
     y,
@@ -115,6 +203,8 @@ export function createFighter(config, spawn = {}) {
     throwCooldown: 0.4,
     propCooldown: 1.1 + config.id * 0.4,
     strikeCooldown: 0.25,
+    weaponCooldown: 0.3,
+    weaponPickupCooldown: 0.25 + config.id * 0.22,
     wallImpactCooldown: 0,
     propImpactCooldown: 0,
     stunTimer: 0,
@@ -131,6 +221,18 @@ export function createFighter(config, spawn = {}) {
     plannedThrow: null,
     targetProp: null,
     heldProp: null,
+    weapon: null,
+    targetWeapon: null,
+    firingWeapon: false,
+    weaponFireTimer: 0,
+    weaponNozzleX: x,
+    weaponNozzleY: y + 1.18,
+    weaponNozzleZ: z,
+    weaponAimX: x,
+    weaponAimY: y + 1.0,
+    weaponAimZ: z,
+    hydroPressureTime: 0,
+    _burstHitCounted: false,
     lastAttackerId: null,
     launchedById: null,
 
@@ -138,6 +240,7 @@ export function createFighter(config, spawn = {}) {
     envHitsLanded: 0,
     propsThrown: 0,
     wallsSmashed: 0,
+    weaponHitsLanded: 0,
     actionLabel: 'ENGAGING'
   };
 }
@@ -161,6 +264,11 @@ export function createDuelState(options = {}) {
     yaw: -Math.PI * 0.5
   });
 
+  const nextWeaponRef = { id: 1 };
+  const weapons = Array.isArray(options.weapons)
+    ? options.weapons.map((w) => createGroundWeapon(nextWeaponRef.id++, w.type, w.x ?? anchorX, w.y ?? groundY, w.z ?? anchorZ))
+    : createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextWeaponRef);
+
   return {
     active: true,
     round: options.round ?? 1,
@@ -168,16 +276,22 @@ export function createDuelState(options = {}) {
     elapsed: 0,
     koState: null, // { winnerId, loserId, timer, rematchDelay, message }
     fighters: [f0, f1],
+    weapons,
+    nextWeaponId: nextWeaponRef.id,
+    weaponRespawns: [],
     projectiles: [],
     nextProjectileId: 1,
-    lastCommentary: 'FIGHT! Two rivals clash across the destructible neighborhood!',
+    lastCommentary: 'FIGHT! Grab a Flamethrower or Watergun — or smash your rival through the neighborhood!',
     commentaryAge: 0,
     stats: {
       totalThrows: 0,
       totalWallSmashes: 0,
       totalWindowSmashes: 0,
       totalPropThrows: 0,
-      totalEnvHits: 0
+      totalEnvHits: 0,
+      totalWeaponPickups: 0,
+      totalFlamethrowerHits: 0,
+      totalWatergunHits: 0
     }
   };
 }
@@ -460,6 +574,274 @@ export function chooseBestThrowableProp(fighter, opponent, env = {}) {
 }
 
 /**
+ * Evaluates ground weapon pickups (Flamethrower & Watergun) so fighters tactically
+ * race for weapons, counter fire with water, or grab a watergun to douse themselves.
+ */
+export function chooseBestGroundWeapon(fighter, opponent, duel, env = {}) {
+  if (!duel || !Array.isArray(duel.weapons) || fighter.weapon) return null;
+  let best = null;
+  const activeFires = env.hazards?.fires?.length || 0;
+
+  for (let i = 0; i < duel.weapons.length; i++) {
+    const w = duel.weapons[i];
+    if (!w || w.heldBy != null || w.ammo <= 0 || w.pickupCooldown > 0) continue;
+    const d = dist2D(fighter.x, fighter.z, w.x, w.z);
+    const dy = Math.abs((w.y ?? 0) - fighter.y);
+    if (d > 9.8 || dy > 2.2) continue;
+
+    let score = 78 - d * 5.8 + (w.ammo / (w.maxAmmo || 100)) * 10;
+
+    if (w.type === WEAPON_TYPES.WATERGUN) {
+      if (fighter.burnTimer > 0.5) score += 48;
+      if (opponent?.weapon?.type === WEAPON_TYPES.FLAMETHROWER) score += 20;
+      if (activeFires > 0) score += 10;
+      if (fighter.weaponBias === WEAPON_TYPES.WATERGUN) score += 7;
+    } else if (w.type === WEAPON_TYPES.FLAMETHROWER) {
+      if (opponent && opponent.wetTimer <= 0.2 && opponent.burnTimer <= 0.5) score += 22;
+      if (opponent?.weapon?.type === WEAPON_TYPES.WATERGUN) score += 14;
+      if (opponent && opponent.wetTimer > 2.0) score -= 12;
+      if (fighter.weaponBias === WEAPON_TYPES.FLAMETHROWER) score += 7;
+    }
+
+    if (!best || score > best.score) {
+      best = { weapon: w, dist: d, score };
+    }
+  }
+  return best;
+}
+
+/**
+ * Drops a fighter's currently held weapon onto the ground (or discards if empty
+ * and queues a fresh arena respawn).
+ */
+export function dropFighterWeapon(duel, fighter, events = null, impulseScale = 1.0) {
+  if (!fighter || !fighter.weapon) return null;
+  const w = fighter.weapon;
+  fighter.weapon = null;
+  fighter.firingWeapon = false;
+  fighter.weaponFireTimer = 0;
+  fighter.hydroPressureTime = 0;
+  fighter.weaponPickupCooldown = Math.max(fighter.weaponPickupCooldown, 1.0);
+
+  w.heldBy = null;
+  w.grounded = false;
+  w.pickupCooldown = 0.85;
+
+  const sideSign = fighter.id === 0 ? -1 : 1;
+  const sideX = Math.cos(fighter.yaw) * sideSign;
+  const sideZ = -Math.sin(fighter.yaw) * sideSign;
+  w.x = clamp(fighter.x + sideX * 0.45, ARENA_BOUNDS.minX + 1.2, ARENA_BOUNDS.maxX - 1.2);
+  w.y = fighter.y + 1.1;
+  w.z = clamp(fighter.z + sideZ * 0.45, ARENA_BOUNDS.minZ + 1.2, ARENA_BOUNDS.maxZ - 1.2);
+  w.vx = fighter.vx * 0.35 + sideX * 2.8 * impulseScale;
+  w.vy = 3.2 * impulseScale;
+  w.vz = fighter.vz * 0.35 + sideZ * 2.8 * impulseScale;
+
+  const depleted = w.ammo <= 0;
+  if (duel && depleted && Array.isArray(duel.weapons)) {
+    const idx = duel.weapons.indexOf(w);
+    if (idx >= 0) duel.weapons.splice(idx, 1);
+    if (Array.isArray(duel.weaponRespawns)) {
+      duel.weaponRespawns.push({ type: w.type, timer: 8.0 });
+    }
+  }
+
+  if (events) {
+    events.push({
+      type: 'weapon_drop',
+      fighterId: fighter.id,
+      weaponId: w.id,
+      weaponType: w.type,
+      name: w.name,
+      x: w.x,
+      y: w.y,
+      z: w.z,
+      depleted
+    });
+  }
+  return w;
+}
+
+/**
+ * Casts a weapon stream ray against intact load-bearing walls so flame & water
+ * jets stop realistically at solid masonry instead of shooting through buildings.
+ */
+function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
+  let bestDist = maxRange;
+  let hitWall = false;
+  let blockId = null;
+
+  const blocks = env.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const minX = b.x - (b.w ?? 1.0) * 0.5;
+    const maxX = b.x + (b.w ?? 1.0) * 0.5;
+    const minY = (b.y ?? 1.4) - (b.h ?? 2.8) * 0.5;
+    const maxY = (b.y ?? 1.4) + (b.h ?? 2.8) * 0.5;
+    const minZ = b.z - (b.d ?? 0.3) * 0.5;
+    const maxZ = b.z + (b.d ?? 0.3) * 0.5;
+
+    let tmin = 0.0;
+    let tmax = bestDist;
+
+    if (Math.abs(dirX) < 1e-6) {
+      if (nx < minX || nx > maxX) continue;
+    } else {
+      let t1 = (minX - nx) / dirX;
+      let t2 = (maxX - nx) / dirX;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (Math.abs(dirY) < 1e-6) {
+      if (ny < minY || ny > maxY) continue;
+    } else {
+      let t1 = (minY - ny) / dirY;
+      let t2 = (maxY - ny) / dirY;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (Math.abs(dirZ) < 1e-6) {
+      if (nz < minZ || nz > maxZ) continue;
+    } else {
+      let t1 = (minZ - nz) / dirZ;
+      let t2 = (maxZ - nz) / dirZ;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (tmin > 0.15 && tmin < bestDist) {
+      bestDist = tmin;
+      hitWall = true;
+      blockId = b.id;
+    }
+  }
+
+  return { dist: bestDist, hitWall, blockId };
+}
+
+function stepGroundWeapons(duel, dt, env, events) {
+  if (!Array.isArray(duel.weapons)) return;
+  const tornadoes = env.hazards?.tornadoes || [];
+
+  for (let i = 0; i < duel.weapons.length; i++) {
+    const w = duel.weapons[i];
+    if (w.heldBy != null) {
+      const holder = duel.fighters[w.heldBy];
+      if (holder) {
+        w.x = holder.x;
+        w.y = holder.y + 1.12;
+        w.z = holder.z;
+        w.yaw = holder.yaw;
+      }
+      continue;
+    }
+
+    w.pickupCooldown = Math.max(0, w.pickupCooldown - dt);
+    w.bobPhase += dt * 2.8;
+    w.yaw = normalizeAngle(w.yaw + dt * 0.95);
+
+    // Tornado swirl can nudge ground weapons
+    for (let ti = 0; ti < tornadoes.length; ti++) {
+      const t = tornadoes[ti];
+      if (!t || !t.active) continue;
+      const res = computeTornadoBodyForce(t, { x: w.x, y: w.y + 0.35, z: w.z }, { x: w.vx, y: w.vy, z: w.vz }, 8.0, 0.35);
+      if (res && res.inVortex) {
+        w.vx += (res.fx / 8.0) * dt * 0.6;
+        w.vy += (res.fy / 8.0) * dt * 0.5;
+        w.vz += (res.fz / 8.0) * dt * 0.6;
+        w.grounded = false;
+      }
+    }
+
+    const groundY = typeof env.getGroundY === 'function'
+      ? env.getGroundY(w.x, w.y + 0.5, w.z)
+      : -0.18;
+
+    if (!w.grounded || w.y > groundY + 0.02 || w.vy > 0.05) {
+      w.vy -= GRAVITY * dt;
+      w.x += w.vx * dt;
+      w.y += w.vy * dt;
+      w.z += w.vz * dt;
+      if (w.y <= groundY) {
+        w.y = groundY;
+        if (w.vy < -2.6) {
+          w.vy = -w.vy * 0.25;
+          w.vx *= 0.55;
+          w.vz *= 0.55;
+        } else {
+          w.vy = 0;
+          w.vx *= 0.45;
+          w.vz *= 0.45;
+          w.grounded = true;
+        }
+      }
+    } else {
+      w.vx *= Math.exp(-8 * dt);
+      w.vz *= Math.exp(-8 * dt);
+      w.x += w.vx * dt;
+      w.z += w.vz * dt;
+    }
+
+    if (w.x < ARENA_BOUNDS.minX + 1.2) {
+      w.x = ARENA_BOUNDS.minX + 1.2;
+      w.vx = Math.abs(w.vx) * 0.5;
+    } else if (w.x > ARENA_BOUNDS.maxX - 1.2) {
+      w.x = ARENA_BOUNDS.maxX - 1.2;
+      w.vx = -Math.abs(w.vx) * 0.5;
+    }
+    if (w.z < ARENA_BOUNDS.minZ + 1.2) {
+      w.z = ARENA_BOUNDS.minZ + 1.2;
+      w.vz = Math.abs(w.vz) * 0.5;
+    } else if (w.z > ARENA_BOUNDS.maxZ - 1.2) {
+      w.z = ARENA_BOUNDS.maxZ - 1.2;
+      w.vz = -Math.abs(w.vz) * 0.5;
+    }
+  }
+
+  // Respawn depleted weapons onto open ground near the duel midpoint
+  if (Array.isArray(duel.weaponRespawns) && duel.weaponRespawns.length > 0 && !duel.koState) {
+    const f0 = duel.fighters[0];
+    const f1 = duel.fighters[1];
+    const midX = (f0.x + f1.x) * 0.5;
+    const midZ = Math.max(4.0, (f0.z + f1.z) * 0.5);
+    for (let i = duel.weaponRespawns.length - 1; i >= 0; i--) {
+      const r = duel.weaponRespawns[i];
+      r.timer -= dt;
+      if (r.timer <= 0) {
+        const offX = r.type === WEAPON_TYPES.FLAMETHROWER ? -2.6 : 2.6;
+        const offZ = r.type === WEAPON_TYPES.FLAMETHROWER ? 1.8 : -1.2;
+        const sx = clamp(midX + offX, ARENA_BOUNDS.minX + 1.8, ARENA_BOUNDS.maxX - 1.8);
+        const sz = clamp(Math.max(3.6, midZ + offZ), ARENA_BOUNDS.minZ + 1.8, ARENA_BOUNDS.maxZ - 1.8);
+        const sy = typeof env.getGroundY === 'function' ? env.getGroundY(sx, 1.0, sz) : -0.18;
+        const spawned = spawnDuelWeapon(duel, r.type, sx, sy + 0.9, sz);
+        if (spawned) {
+          spawned.grounded = false;
+          events.push({
+            type: 'weapon_spawn',
+            weaponId: spawned.id,
+            weaponType: spawned.type,
+            name: spawned.name,
+            x: spawned.x,
+            y: sy,
+            z: spawned.z
+          });
+        }
+        duel.weaponRespawns.splice(i, 1);
+      }
+    }
+  }
+}
+
+/**
  * Finds nearest water source if fighter is on fire and wants to extinguish.
  */
 function findNearestWaterPoint(fighter, env) {
@@ -502,8 +884,10 @@ function applyDamage(duel, victim, attacker, amount, events, reason = '') {
     victim.grapplingTarget = null;
     victim.grabbedBy = null;
     victim.heldProp = null;
+    dropFighterWeapon(duel, victim, events, 0.9);
 
     const winner = duel.fighters[victim.id === 0 ? 1 : 0];
+    winner.firingWeapon = false;
     if (winner.grapplingTarget === victim.id) {
       winner.grapplingTarget = null;
       winner.state = 'idle';
@@ -540,7 +924,10 @@ function setCommentary(duel, events, text, fighterId = null, kind = 'combat') {
   events.push({ type: 'commentary', text, fighterId, kind });
 }
 
-function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0) {
+function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0, duel = null, events = null) {
+  if (victim.weapon) {
+    dropFighterWeapon(duel, victim, events, 1.15);
+  }
   victim.vx = vx;
   victim.vy = vy;
   victim.vz = vz;
@@ -550,6 +937,8 @@ function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0) {
   victim.grabbedBy = null;
   victim.grapplingTarget = null;
   victim.heldProp = null;
+  victim.targetWeapon = null;
+  victim.firingWeapon = false;
   victim.launchedById = attacker ? attacker.id : victim.lastAttackerId;
   victim.tumbleVx = (Math.abs(vz) + 3.0) * (vz >= 0 ? 1 : -1) * 1.15 * tumbleScale;
   victim.tumbleVz = -(Math.abs(vx) + 3.0) * (vx >= 0 ? 1 : -1) * 1.15 * tumbleScale;
@@ -727,7 +1116,9 @@ function resolveFighterWallAndEnvCollisions(duel, fighter, opponent, env, events
             -fighter.vx * 0.4 + (fighter.id === 0 ? -4.5 : 4.5),
             9.2,
             -fighter.vz * 0.4 + 4.0,
-            1.4
+            1.4,
+            duel,
+            events
           );
           setCommentary(duel, events, `💥🔥 ${fighter.name} crashed into ${p.name || 'Solvent Cans'} — MASSIVE BLAST!`, fighter.id, 'blast');
         } else {
@@ -899,7 +1290,9 @@ function stepProjectiles(duel, dt, env, events) {
           proj.vx * launchMult,
           proj.explosive ? 8.4 : 4.8,
           proj.vz * launchMult,
-          proj.explosive ? 1.35 : 0.95
+          proj.explosive ? 1.35 : 0.95,
+          duel,
+          events
         );
         setCommentary(
           duel,
@@ -922,7 +1315,7 @@ function stepProjectiles(duel, dt, env, events) {
             const dx = f.x - proj.x;
             const dz = f.z - proj.z;
             const len = Math.hypot(dx, dz) || 1;
-            launchFighter(f, owner, (dx / len) * 10.5 * falloff, 6.8 * falloff + 2.0, (dz / len) * 10.5 * falloff, 1.1);
+            launchFighter(f, owner, (dx / len) * 10.5 * falloff, 6.8 * falloff + 2.0, (dz / len) * 10.5 * falloff, 1.1, duel, events);
           }
         }
       }
@@ -1050,9 +1443,11 @@ export function stepDuel(duel, rawDt, env = {}) {
   if (duel.koState) {
     duel.koState.timer += dt;
     stepProjectiles(duel, dt, env, events);
+    stepGroundWeapons(duel, dt, env, events);
     // Keep physics settling for the knocked-out fighter
     for (let i = 0; i < duel.fighters.length; i++) {
       const f = duel.fighters[i];
+      f.firingWeapon = false;
       f.hitFlash = Math.max(0, f.hitFlash - dt * 3.5);
       const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(f.x, f.y + 0.5, f.z) : -0.18;
       if (!f.grounded || f.y > groundY + 0.02) {
@@ -1079,19 +1474,23 @@ export function stepDuel(duel, rawDt, env = {}) {
     return events;
   }
 
-  // Step thrown environmental projectiles
+  // Step thrown environmental projectiles & ground weapon pickups
   stepProjectiles(duel, dt, env, events);
+  stepGroundWeapons(duel, dt, env, events);
 
   // Step each fighter's AI, combat actions, physics, and environmental coupling
   for (let i = 0; i < duel.fighters.length; i++) {
     const f = duel.fighters[i];
     const opp = duel.fighters[i === 0 ? 1 : 0];
 
+    f.firingWeapon = false;
     f.stateTimer += dt;
     f.actionCooldown = Math.max(0, f.actionCooldown - dt);
     f.throwCooldown = Math.max(0, f.throwCooldown - dt);
     f.propCooldown = Math.max(0, f.propCooldown - dt);
     f.strikeCooldown = Math.max(0, f.strikeCooldown - dt);
+    f.weaponCooldown = Math.max(0, f.weaponCooldown - dt);
+    f.weaponPickupCooldown = Math.max(0, f.weaponPickupCooldown - dt);
     f.wallImpactCooldown = Math.max(0, f.wallImpactCooldown - dt);
     f.propImpactCooldown = Math.max(0, f.propImpactCooldown - dt);
     f.stunTimer = Math.max(0, f.stunTimer - dt);
@@ -1160,7 +1559,7 @@ export function stepDuel(duel, rawDt, env = {}) {
         const vz = plan.dirZ * speed;
         const vy = plan.loftY;
 
-        launchFighter(target, f, vx, vy, vz, 1.15);
+        launchFighter(target, f, vx, vy, vz, 1.15, duel, events);
         // Transfer fire if grappler was burning!
         if (f.burnTimer > 0.5) {
           target.burnTimer = Math.max(target.burnTimer, 3.5);
@@ -1223,6 +1622,228 @@ export function stepDuel(duel, rawDt, env = {}) {
         f.stateTimer = 0;
         f.tumbleX = 0;
         f.tumbleZ = 0;
+      }
+    } else if (f.state === 'pickup_weapon') {
+      const w = f.targetWeapon;
+      if (!w || w.heldBy != null || w.ammo <= 0 || f.weapon || f.stateTimer > 3.0) {
+        f.targetWeapon = null;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const wdx = w.x - f.x;
+        const wdz = w.z - f.z;
+        const wd = Math.hypot(wdx, wdz) || 1e-4;
+        f.yaw = lerpAngle(f.yaw, Math.atan2(wdx, wdz), dt * 12);
+        f.actionLabel = `GRAB ${w.type === WEAPON_TYPES.FLAMETHROWER ? 'FLAMER' : 'WATERGUN'}`;
+        if (wd < 1.25 && Math.abs((w.y ?? f.y) - f.y) < 1.8) {
+          w.heldBy = f.id;
+          w.grounded = false;
+          w.vx = 0;
+          w.vy = 0;
+          w.vz = 0;
+          f.weapon = w;
+          f.targetWeapon = null;
+          f.weaponCooldown = 0.16;
+          f.state = 'approach';
+          f.stateTimer = 0;
+          f.vx *= 0.4;
+          f.vz *= 0.4;
+          duel.stats.totalWeaponPickups++;
+          events.push({
+            type: 'weapon_pickup',
+            fighterId: f.id,
+            weaponId: w.id,
+            weaponType: w.type,
+            name: w.name,
+            x: w.x,
+            y: f.y + 0.9,
+            z: w.z
+          });
+          if (w.type === WEAPON_TYPES.WATERGUN && f.burnTimer > 0) {
+            f.burnTimer = 0;
+            f.wetTimer = Math.max(f.wetTimer, 4.2);
+            w.ammo = Math.max(0, w.ammo - 8);
+            events.push({ type: 'water_extinguish', fighterId: f.id, x: f.x, y: f.y + 0.9, z: f.z });
+            setCommentary(duel, events, `💦 ${f.name} grabbed the Watergun and doused the flames!`, f.id, 'weapon');
+          } else {
+            const icon = w.type === WEAPON_TYPES.FLAMETHROWER ? '🔥' : '💦';
+            setCommentary(duel, events, `${icon} ${f.name} picked up the ${w.name}!`, f.id, 'weapon');
+          }
+        } else {
+          const runSpd = 6.5;
+          f.vx += ((wdx / wd) * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
+          f.vz += ((wdz / wd) * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
+          f.animPhase += dt * 13;
+        }
+      }
+    } else if (f.state === 'firing_weapon') {
+      const w = f.weapon;
+      if (!w || w.ammo <= 0 || opp.state === 'ko') {
+        if (w && w.ammo <= 0) {
+          const emptyName = w.name;
+          dropFighterWeapon(duel, f, events, 0.75);
+          setCommentary(duel, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+        }
+        f.firingWeapon = false;
+        f.weaponFireTimer = 0;
+        f.hydroPressureTime = 0;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const spec = WEAPON_SPECS[w.type];
+        f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 11);
+        f.weaponFireTimer += dt;
+        w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
+
+        // Mobile strafing & kiting while blasting
+        const perpX = -dirToOppZ * f.strafeSign;
+        const perpZ = dirToOppX * f.strafeSign;
+        const idealDist = w.type === WEAPON_TYPES.FLAMETHROWER ? 4.2 : 5.0;
+        const radial = horizDist < idealDist - 0.9 ? -0.65 : (horizDist > idealDist + 1.0 ? 0.55 : 0);
+        const moveX = dirToOppX * radial + perpX * 0.55;
+        const moveZ = dirToOppZ * radial + perpZ * 0.55;
+        const ml = Math.hypot(moveX, moveZ) || 1;
+        f.vx += ((moveX / ml) * 3.1 - f.vx) * clamp(dt * 7.5, 0, 1);
+        f.vz += ((moveZ / ml) * 3.1 - f.vz) * clamp(dt * 7.5, 0, 1);
+        f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 1.9);
+
+        // Compute nozzle origin and stream vector
+        const fwdX = Math.sin(f.yaw);
+        const fwdZ = Math.cos(f.yaw);
+        const rightX = Math.cos(f.yaw);
+        const rightZ = -Math.sin(f.yaw);
+        const nx = f.x + fwdX * 0.72 + rightX * 0.22;
+        const ny = f.y + 1.18;
+        const nz = f.z + fwdZ * 0.72 + rightZ * 0.22;
+
+        const aimDx = opp.x - nx;
+        const aimDy = (opp.y + 1.0) - ny;
+        const aimDz = opp.z - nz;
+        const aimLen = Math.hypot(aimDx, aimDy, aimDz) || 1;
+        let sdx = aimDx / aimLen;
+        let sdy = clamp(aimDy / aimLen, -0.45, 0.45);
+        let sdz = aimDz / aimLen;
+        // Blend with facing direction so rapid flanking can evade stream briefly
+        sdx = sdx * 0.72 + fwdX * 0.28;
+        sdz = sdz * 0.72 + fwdZ * 0.28;
+        const slen = Math.hypot(sdx, sdy, sdz) || 1;
+        sdx /= slen;
+        sdy /= slen;
+        sdz /= slen;
+
+        const rayRes = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, spec.range, env);
+        let streamDist = rayRes.dist;
+
+        // Check cone hit against opponent
+        const toOppX = opp.x - nx;
+        const toOppY = (opp.y + 0.95) - ny;
+        const toOppZ = opp.z - nz;
+        const proj = toOppX * sdx + toOppY * sdy + toOppZ * sdz;
+        let hitOpp = false;
+        if (opp.state !== 'ko' && opp.state !== 'grabbed' && proj > 0.15 && proj <= rayRes.dist + 0.35) {
+          const cx = nx + sdx * proj;
+          const cy = ny + sdy * proj;
+          const cz = nz + sdz * proj;
+          const perpD = Math.hypot(opp.x - cx, opp.z - cz);
+          if (perpD <= spec.coneRadius && Math.abs((opp.y + 0.95) - cy) <= 1.35) {
+            hitOpp = true;
+            streamDist = Math.min(streamDist, proj);
+          }
+        }
+
+        const endX = nx + sdx * streamDist;
+        const endY = ny + sdy * streamDist;
+        const endZ = nz + sdz * streamDist;
+
+        f.firingWeapon = true;
+        f.weaponNozzleX = nx;
+        f.weaponNozzleY = ny;
+        f.weaponNozzleZ = nz;
+        f.weaponAimX = endX;
+        f.weaponAimY = endY;
+        f.weaponAimZ = endZ;
+        f.actionLabel = w.type === WEAPON_TYPES.FLAMETHROWER ? '🔥 FLAMETHROWER' : '💦 WATERGUN';
+
+        if (hitOpp) {
+          if (!f._burstHitCounted) {
+            f._burstHitCounted = true;
+            f.weaponHitsLanded++;
+            if (w.type === WEAPON_TYPES.FLAMETHROWER) duel.stats.totalFlamethrowerHits++;
+            else duel.stats.totalWatergunHits++;
+          }
+
+          if (w.type === WEAPON_TYPES.FLAMETHROWER) {
+            applyDamage(duel, opp, f, spec.dps * dt, events, 'Flamethrower');
+            if (opp.wetTimer > 0) {
+              opp.wetTimer = Math.max(0, opp.wetTimer - dt * 4.5);
+            } else {
+              const wasBurning = opp.burnTimer > 0;
+              opp.burnTimer = Math.max(opp.burnTimer, 4.8);
+              if (!wasBurning) {
+                duel.stats.totalEnvHits++;
+                f.envHitsLanded++;
+                events.push({ type: 'fire_ignite', fighterId: opp.id, x: opp.x, y: opp.y + 0.9, z: opp.z });
+                setCommentary(duel, events, `🔥 ${f.name} roasted ${opp.name} with the Flamethrower!`, f.id, 'fire');
+              }
+            }
+            opp.vx += sdx * spec.knockback * dt;
+            opp.vz += sdz * spec.knockback * dt;
+          } else {
+            applyDamage(duel, opp, f, spec.dps * dt, events, 'Watergun Blast');
+            opp.wetTimer = Math.max(opp.wetTimer, 5.5);
+            if (opp.burnTimer > 0) {
+              opp.burnTimer = 0;
+              events.push({ type: 'water_extinguish', fighterId: opp.id, x: opp.x, y: opp.y + 0.9, z: opp.z });
+              setCommentary(duel, events, `💦 ${f.name} extinguished ${opp.name} with the Watergun!`, f.id, 'weapon');
+            }
+            opp.vx += sdx * spec.knockback * dt;
+            opp.vz += sdz * spec.knockback * dt;
+            f.hydroPressureTime += dt;
+            if (f.hydroPressureTime >= 0.48 && opp.state !== 'airborne' && opp.state !== 'grabbed' && opp.state !== 'ko') {
+              f.hydroPressureTime = 0;
+              duel.stats.totalEnvHits++;
+              f.envHitsLanded++;
+              launchFighter(opp, f, sdx * 10.2, 3.8, sdz * 10.2, 0.85, duel, events);
+              setCommentary(duel, events, `💦💥 ${f.name} hydro-blasted ${opp.name} off their feet!`, f.id, 'weapon');
+            }
+          }
+        } else {
+          f.hydroPressureTime = Math.max(0, f.hydroPressureTime - dt * 0.5);
+        }
+
+        events.push({
+          type: 'weapon_stream',
+          fighterId: f.id,
+          targetId: hitOpp ? opp.id : null,
+          weaponId: w.id,
+          weaponType: w.type,
+          x: nx,
+          y: ny,
+          z: nz,
+          endX,
+          endY,
+          endZ,
+          dirX: sdx,
+          dirY: sdy,
+          dirZ: sdz,
+          hitFighter: hitOpp,
+          hitWall: rayRes.hitWall,
+          dt
+        });
+
+        if (w.ammo <= 0) {
+          const emptyName = w.name;
+          dropFighterWeapon(duel, f, events, 0.75);
+          setCommentary(duel, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+          f.state = 'approach';
+          f.stateTimer = 0;
+        } else if (f.weaponFireTimer >= spec.burstDuration || horizDist > spec.range + 1.8) {
+          f.weaponCooldown = spec.fireCooldown;
+          f.weaponFireTimer = 0;
+          f.hydroPressureTime = 0;
+          f.state = 'approach';
+          f.stateTimer = 0;
+        }
       }
     } else if (f.state === 'pickup_prop') {
       const p = f.targetProp;
@@ -1355,10 +1976,13 @@ export function stepDuel(duel, rawDt, env = {}) {
           f.stateTimer = 0;
           f.grapplingTarget = opp.id;
           f.plannedThrow = evaluateEnvironmentalThrowTarget(f, opp, env);
+          if (opp.weapon) dropFighterWeapon(duel, opp, events, 0.85);
           opp.state = 'grabbed';
           opp.stateTimer = 0;
           opp.grabbedBy = f.id;
           opp.heldProp = null;
+          opp.targetWeapon = null;
+          opp.firingWeapon = false;
           events.push({ type: 'grapple_start', attackerId: f.id, targetId: opp.id, x: f.x, y: f.y + 1.1, z: f.z });
         } else {
           // Heavy launching shoulder tackle toward best env target!
@@ -1368,7 +1992,7 @@ export function stepDuel(duel, rawDt, env = {}) {
           const len = Math.hypot(launchDirX, launchDirZ) || 1;
           const dmg = 9.5 + (f.rage > 55 ? 3.5 : 0);
           applyDamage(duel, opp, f, dmg, events, 'Shoulder Ram');
-          launchFighter(opp, f, (launchDirX / len) * 12.2, 5.2, (launchDirZ / len) * 12.2, 1.0);
+          launchFighter(opp, f, (launchDirX / len) * 12.2, 5.2, (launchDirZ / len) * 12.2, 1.0, duel, events);
           events.push({
             type: 'strike_hit',
             attackerId: f.id,
@@ -1409,7 +2033,7 @@ export function stepDuel(duel, rawDt, env = {}) {
           applyDamage(duel, opp, f, dmg, events, heavy ? 'Power Uppercut' : 'Strike');
           if (heavy) {
             f.rage = Math.max(0, f.rage - 35);
-            launchFighter(opp, f, (bx / bl) * 11.8, 6.6, (bz / bl) * 11.8, 1.15);
+            launchFighter(opp, f, (bx / bl) * 11.8, 6.6, (bz / bl) * 11.8, 1.15, duel, events);
             setCommentary(duel, events, `⚡ ${f.name} launched ${opp.name} sky-high!`, f.id, 'strike');
           } else {
             opp.vx += (bx / bl) * 6.5;
@@ -1443,8 +2067,52 @@ export function stepDuel(duel, rawDt, env = {}) {
         f.strafeTimer = 1.1 + ((f.id * 0.47 + duel.elapsed * 0.31) % 1.2);
       }
 
+      // Priority 0: Fire held Flamethrower / Watergun when in effective range!
+      let decidedAction = false;
+      if (f.weapon && f.weapon.ammo > 0) {
+        const spec = WEAPON_SPECS[f.weapon.type];
+        if (
+          f.weaponCooldown <= 0 &&
+          horizDist <= spec.range + 0.4 &&
+          Math.abs(f.y - opp.y) < 2.5 &&
+          opp.state !== 'grabbed' &&
+          opp.state !== 'ko'
+        ) {
+          f.state = 'firing_weapon';
+          f.stateTimer = 0;
+          f.weaponFireTimer = 0;
+          f.hydroPressureTime = 0;
+          f._burstHitCounted = false;
+          decidedAction = true;
+        }
+      } else if (f.weapon && f.weapon.ammo <= 0) {
+        dropFighterWeapon(duel, f, events, 0.7);
+      }
+
+      // Priority 0.5: Race to pick up a ground Flamethrower or Watergun!
+      if (
+        !decidedAction &&
+        !f.weapon &&
+        f.weaponPickupCooldown <= 0 &&
+        f.actionCooldown <= 0 &&
+        opp.state !== 'grabbed'
+      ) {
+        const weaponChoice = chooseBestGroundWeapon(f, opp, duel, env);
+        if (
+          weaponChoice &&
+          weaponChoice.score > 28 &&
+          (horizDist > 1.85 || (f.burnTimer > 0.5 && weaponChoice.weapon.type === WEAPON_TYPES.WATERGUN))
+        ) {
+          f.targetWeapon = weaponChoice.weapon;
+          f.state = 'pickup_weapon';
+          f.stateTimer = 0;
+          f.actionLabel = `GRAB ${weaponChoice.weapon.type === WEAPON_TYPES.FLAMETHROWER ? 'FLAMER' : 'WATERGUN'}`;
+          decidedAction = true;
+        }
+      }
+
       // Priority 1: If burning and water is right nearby, dive into water to extinguish!
-      if (f.burnTimer > 1.5 && horizDist > 2.2) {
+      if (!decidedAction && f.burnTimer > 1.5 && horizDist > 2.2) {
         const waterSpot = findNearestWaterPoint(f, env);
         if (waterSpot && waterSpot.dist < 5.5) {
           const wx = waterSpot.x - f.x;
@@ -1460,6 +2128,7 @@ export function stepDuel(duel, rawDt, env = {}) {
 
       // Priority 2: Close range grapple & environmental throw!
       if (
+        !decidedAction &&
         f.actionCooldown <= 0 &&
         horizDist < 1.65 &&
         Math.abs(f.y - opp.y) < 1.4 &&
@@ -1473,17 +2142,22 @@ export function stepDuel(duel, rawDt, env = {}) {
           f.stateTimer = 0;
           f.grapplingTarget = opp.id;
           f.plannedThrow = evaluateEnvironmentalThrowTarget(f, opp, env);
+          if (opp.weapon) dropFighterWeapon(duel, opp, events, 0.85);
           opp.state = 'grabbed';
           opp.stateTimer = 0;
           opp.grabbedBy = f.id;
           opp.heldProp = null;
+          opp.targetWeapon = null;
+          opp.firingWeapon = false;
           events.push({ type: 'grapple_start', attackerId: f.id, targetId: opp.id, x: f.x, y: f.y + 1.1, z: f.z });
         } else if (f.strikeCooldown <= 0) {
           f.state = 'attack_strike';
           f.stateTimer = 0;
         }
       } else if (
-        // Priority 3: Mid-range environmental prop pickup!
+        // Priority 3: Mid-range environmental prop pickup (when unarmed)!
+        !decidedAction &&
+        !f.weapon &&
         f.propCooldown <= 0 &&
         f.actionCooldown <= 0 &&
         horizDist > 2.3 &&
@@ -1507,6 +2181,8 @@ export function stepDuel(duel, rawDt, env = {}) {
           f.grounded = false;
         }
       } else if (
+        !decidedAction &&
+        !f.weapon &&
         f.actionCooldown <= 0 &&
         horizDist > 2.5 &&
         horizDist < 6.2 &&
@@ -1527,8 +2203,11 @@ export function stepDuel(duel, rawDt, env = {}) {
       if (f.state === 'approach' || f.state === 'circle' || f.state === 'idle') {
         const perpX = -dirToOppZ * f.strafeSign;
         const perpZ = dirToOppX * f.strafeSign;
-        const closeFactor = horizDist < 2.2 ? 0.35 : 0.92;
-        const strafeFactor = horizDist < 3.4 ? 0.52 : 0.18;
+        const armed = Boolean(f.weapon && f.weapon.ammo > 0);
+        const closeFactor = armed
+          ? (horizDist < 3.0 ? -0.35 : (horizDist > 5.6 ? 0.92 : 0.25))
+          : (horizDist < 2.2 ? 0.35 : 0.92);
+        const strafeFactor = armed ? 0.62 : (horizDist < 3.4 ? 0.52 : 0.18);
         const desiredSpeed = horizDist > 4.5 ? 5.8 : 4.6;
         const moveX = dirToOppX * closeFactor + perpX * strafeFactor;
         const moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
@@ -1537,7 +2216,11 @@ export function stepDuel(duel, rawDt, env = {}) {
         f.vz += ((moveZ / ml) * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
         f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 2.1);
         if (f.actionLabel !== 'SEEKING WATER') {
-          f.actionLabel = horizDist > 3.5 ? 'CLOSING IN' : 'STALKING';
+          if (armed) {
+            f.actionLabel = f.weapon.type === WEAPON_TYPES.FLAMETHROWER ? 'AIMING FLAMER' : 'AIMING WATERGUN';
+          } else {
+            f.actionLabel = horizDist > 3.5 ? 'CLOSING IN' : 'STALKING';
+          }
         }
       }
     }
