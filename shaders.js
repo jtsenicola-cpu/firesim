@@ -173,13 +173,15 @@ export function applySurfacePhysicsShader(material, options = {}) {
         `#include <normal_fragment_maps>
          // Flatten micro-bump under pooled water film for glossy puddle reflections
          if (surfWet > 0.05) {
-           normal = normalize(mix(normal, geometryNormal, surfWet * 0.65));
+           normal = normalize(mix(normal, nonPerturbedNormal, surfWet * 0.65));
          }
          // Screen-space beveled normal perturbation along deep structural cracks
-         if (surfCrack > 0.03) {
+         if (uDamage > 0.04 || uStress > 0.055) {
            float cDx = dFdx(surfCrack);
            float cDy = dFdy(surfCrack);
-           normal = normalize(normal + vec3(cDx, cDy, 0.0) * 1.85);
+           if (surfCrack > 0.03) {
+             normal = normalize(normal + vec3(cDx, cDy, 0.0) * 1.85);
+           }
          }`
       )
       .replace(

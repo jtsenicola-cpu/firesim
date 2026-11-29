@@ -1586,6 +1586,28 @@ test('earthquake skips airborne flying debris and boosted flash flood damages Fl
   assert.ok(dmgF1.damage > 0, `Boosted flood crest above 2.8m should damage Floor 1 walls, got ${dmgF1.damage}`);
 });
 
+test('surface physics shader uses valid Three.js r160 normal chunk identifiers and textures.js uploads async clones', () => {
+  const shadersSrc = fs.readFileSync(new URL('../shaders.js', import.meta.url), 'utf8');
+  const normalChunkIdx = shadersSrc.indexOf("'#include <normal_fragment_maps>'");
+  assert.ok(normalChunkIdx !== -1, 'applySurfacePhysicsShader should patch #include <normal_fragment_maps>');
+  const normalChunkSlice = shadersSrc.slice(normalChunkIdx, normalChunkIdx + 600);
+  assert.ok(
+    !normalChunkSlice.includes('geometryNormal'),
+    'normal_fragment_maps patch must not reference geometryNormal (undeclared until lights_fragment_begin in Three.js r160)'
+  );
+  assert.ok(
+    normalChunkSlice.includes('nonPerturbedNormal'),
+    'normal_fragment_maps patch should blend toward nonPerturbedNormal declared in normal_fragment_begin'
+  );
+
+  const texturesSrc = fs.readFileSync(new URL('../textures.js', import.meta.url), 'utf8');
+  assert.ok(
+    texturesSrc.includes('clone.needsUpdate = true'),
+    'loadExternalTexture must mark cloned textures needsUpdate = true when async base image finishes loading'
+  );
+});
+
+
 
 
 

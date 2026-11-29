@@ -23,15 +23,28 @@ function loadExternalTexture(path, repeat = [1, 1], srgb = true) {
   if (derivedTextureCache.has(key)) {
     return derivedTextureCache.get(key);
   }
-  let base = baseTextureCache.get(path);
-  if (!base) {
-    base = loader.load(path);
-    baseTextureCache.set(path, base);
+  let entry = baseTextureCache.get(path);
+  if (!entry) {
+    entry = { tex: null, loaded: false, clones: [] };
+    entry.tex = loader.load(path, () => {
+      entry.loaded = true;
+      for (const clone of entry.clones) {
+        clone.needsUpdate = true;
+      }
+      entry.clones.length = 0;
+    });
+    baseTextureCache.set(path, entry);
   }
-  const tex = (repeat[0] === 1 && repeat[1] === 1 && srgb && !derivedTextureCache.has(`${path}|1x1|srgb`))
-    ? base
-    : base.clone();
+  const canReuseBase = repeat[0] === 1 && repeat[1] === 1 && srgb && !derivedTextureCache.has(`${path}|1x1|srgb`);
+  const tex = canReuseBase ? entry.tex : entry.tex.clone();
   configureTexture(tex, repeat, srgb);
+  if (tex !== entry.tex) {
+    if (entry.loaded) {
+      tex.needsUpdate = true;
+    } else {
+      entry.clones.push(tex);
+    }
+  }
   derivedTextureCache.set(key, tex);
   return tex;
 }
