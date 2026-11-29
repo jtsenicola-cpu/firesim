@@ -108,7 +108,7 @@
     button.house-btn.active { background: #0f766e; border-color: #2dd4bf; }
     button.util-btn { padding: 7px 10px; min-height: 36px; font-size: 13px; }
 
-    /* Game Mode Switcher (Sandbox vs Duel) */
+    /* Game Mode Switcher (Sandbox vs Deathmatch) */
     #mode-bar {
       padding: 4px;
       gap: 4px;
@@ -131,76 +131,124 @@
       color: #f8fafc;
       box-shadow: 0 0 12px rgba(45, 212, 191, 0.32);
     }
-    button.mode-btn.duel.active {
+    button.mode-btn.deathmatch.active {
       background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
       border-color: #f87171;
       color: #fff;
       box-shadow: 0 0 14px rgba(248, 113, 113, 0.45);
     }
 
-    /* Duel Mode Arena HUD */
-    #duel-hud {
+    /* Deathmatch Mode Arena HUD */
+    #dm-hud {
       position: fixed;
-      top: max(68px, calc(env(safe-area-inset-top) + 64px));
+      top: max(64px, calc(env(safe-area-inset-top) + 60px));
       left: 50%;
       transform: translateX(-50%);
-      width: min(740px, calc(100vw - 24px));
+      width: min(860px, calc(100vw - 24px));
       display: none;
       flex-direction: column;
       gap: 6px;
       pointer-events: none;
       z-index: 11;
     }
-    #duel-hud.visible { display: flex; }
-    .duel-scoreboard {
+    #dm-hud.visible { display: flex; }
+    .dm-shell {
       background: rgba(10, 15, 28, 0.88);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border: 1px solid rgba(148, 163, 184, 0.28);
       border-radius: 14px;
-      padding: 8px 12px;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-      gap: 10px;
-      align-items: center;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
       pointer-events: auto;
     }
-    .fighter-card {
+    .dm-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .dm-objective {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      color: #f8fafc;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dm-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+    .dm-controls button {
+      min-height: 26px;
+      padding: 3px 7px;
+      font-size: 11px;
+      border-radius: 7px;
+    }
+    .dm-controls button.follow.active {
+      background: #4f46e5;
+      border-color: #818cf8;
+    }
+    .dm-controls button.drop-flamer { background: #7c2d12; border-color: #fb923c; }
+    .dm-controls button.drop-rpg { background: #7f1d1d; border-color: #f87171; }
+    .dm-controls button.drop-watergun { background: #075985; border-color: #38bdf8; }
+    .dm-controls button.drop-pistol { background: #334155; border-color: #cbd5e1; }
+    .dm-controls button.drop-rifle { background: #14532d; border-color: #4ade80; }
+    .dm-controls button.drop-grenade { background: #365314; border-color: #a3e635; }
+    .dm-controls button.drop-sniper { background: #581c87; border-color: #c084fc; }
+    .dm-fighters {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 7px;
+    }
+    .dm-card {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
+      padding: 6px 8px;
       display: flex;
       flex-direction: column;
       gap: 4px;
       min-width: 0;
+      transition: border-color 0.2s, box-shadow 0.2s, opacity 0.2s;
     }
-    .fighter-card.right { text-align: right; }
-    .fighter-header {
+    .dm-card.leader {
+      border-color: rgba(250, 204, 21, 0.7);
+      box-shadow: 0 0 12px rgba(250, 204, 21, 0.18);
+    }
+    .dm-card.dead {
+      opacity: 0.62;
+    }
+    .dm-card-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 700;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 800;
     }
-    .fighter-card.right .fighter-header { flex-direction: row-reverse; }
-    .fighter-name { letter-spacing: 0.3px; }
-    .fighter-name.p1 { color: #fb923c; }
-    .fighter-name.p2 { color: #38bdf8; }
-    .fighter-action {
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: rgba(30, 41, 59, 0.9);
-      color: #e2e8f0;
-      border: 1px solid rgba(148, 163, 184, 0.25);
+    .dm-name { letter-spacing: 0.3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dm-name.f0 { color: #fb923c; }
+    .dm-name.f1 { color: #38bdf8; }
+    .dm-name.f2 { color: #34d399; }
+    .dm-name.f3 { color: #e879f9; }
+    .dm-kills {
+      font-size: 11px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 145px;
     }
     .hp-track {
-      height: 11px;
+      height: 8px;
       background: rgba(15, 23, 42, 0.95);
       border-radius: 999px;
       overflow: hidden;
@@ -213,53 +261,25 @@
       transition: width 0.12s ease-out;
       border-radius: 999px;
     }
-    .hp-fill.p1 { background: linear-gradient(90deg, #b91c1c 0%, #ef4444 55%, #fb923c 100%); }
-    .hp-fill.p2 { background: linear-gradient(90deg, #38bdf8 0%, #0ea5e9 45%, #1d4ed8 100%); margin-left: auto; }
-    .fighter-meta {
+    .hp-fill.f0 { background: linear-gradient(90deg, #b91c1c 0%, #ef4444 60%, #fb923c 100%); }
+    .hp-fill.f1 { background: linear-gradient(90deg, #1d4ed8 0%, #0ea5e9 60%, #38bdf8 100%); }
+    .hp-fill.f2 { background: linear-gradient(90deg, #047857 0%, #10b981 60%, #34d399 100%); }
+    .hp-fill.f3 { background: linear-gradient(90deg, #7e22ce 0%, #a855f7 60%, #e879f9 100%); }
+    .dm-meta {
       display: flex;
       justify-content: space-between;
+      align-items: center;
+      gap: 4px;
       font-size: 10px;
       color: #94a3b8;
       font-variant-numeric: tabular-nums;
     }
-    .fighter-card.right .fighter-meta { flex-direction: row-reverse; }
-    .duel-center {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 4px;
+    .dm-meta span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .duel-score {
-      font-size: 16px;
-      font-weight: 800;
-      letter-spacing: 1px;
-      color: #f8fafc;
-      font-variant-numeric: tabular-nums;
-      line-height: 1;
-    }
-    .duel-controls {
-      display: flex;
-      gap: 4px;
-    }
-    .duel-controls button {
-      min-height: 26px;
-      padding: 3px 7px;
-      font-size: 11px;
-      border-radius: 7px;
-    }
-    .duel-controls button.follow.active {
-      background: #4f46e5;
-      border-color: #818cf8;
-    }
-    .duel-controls button.drop-flamer {
-      background: linear-gradient(180deg, #9a3412 0%, #7c2d12 100%);
-      border-color: #fb923c;
-    }
-    .duel-controls button.drop-watergun {
-      background: linear-gradient(180deg, #0369a1 0%, #075985 100%);
-      border-color: #38bdf8;
-    }
-    .duel-ticker {
+    .dm-ticker {
       align-self: center;
       background: rgba(15, 23, 42, 0.86);
       border: 1px solid rgba(148, 163, 184, 0.24);
@@ -430,16 +450,21 @@
         padding: 4px 6px;
         font-size: 11px;
       }
-      #duel-hud {
-        top: max(132px, calc(env(safe-area-inset-top) + 126px));
+      #dm-hud {
+        top: max(128px, calc(env(safe-area-inset-top) + 122px));
         width: calc(100vw - 16px);
       }
-      .duel-scoreboard {
-        padding: 6px 8px;
-        gap: 6px;
+      .dm-shell {
+        padding: 5px 7px;
+        gap: 5px;
       }
-      .fighter-action { max-width: 96px; font-size: 9px; }
-      .duel-score { font-size: 13px; }
+      .dm-fighters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 5px;
+      }
+      .dm-card { padding: 4px 6px; }
+      .dm-objective { font-size: 10px; }
+      .dm-controls button { min-height: 24px; padding: 2px 5px; font-size: 10px; }
     }
 
     /* Mobile Landscape Compact Mode */
@@ -505,8 +530,8 @@
         <button id="btn-mode-sandbox" class="mode-btn sandbox active" role="tab" aria-selected="true" title="Sandbox Mode: Free natural disaster & fire physics playground">
           <span class="btn-icon">🧱</span><span class="btn-label">Sandbox</span>
         </button>
-        <button id="btn-mode-duel" class="mode-btn duel" role="tab" aria-selected="false" title="Duel Mode: Spawn 2 fighters who throw each other and use the environment">
-          <span class="btn-icon">⚔️</span><span class="btn-label">Duel</span>
+        <button id="btn-mode-deathmatch" class="mode-btn deathmatch" role="tab" aria-selected="false" title="Deathmatch Mode: 4-fighter free-for-all to 30 kills with 7 ground weapons">
+          <span class="btn-icon">☠️</span><span class="btn-label">Deathmatch</span>
         </button>
       </div>
       <div class="hud-top-row">
@@ -565,43 +590,70 @@
     </div>
   </div>
 
-  <div id="duel-hud" aria-label="Duel Scoreboard">
-    <div class="duel-scoreboard">
-      <div class="fighter-card left">
-        <div class="fighter-header">
-          <span class="fighter-name p1" id="duel-p1-name">VANGUARD</span>
-          <span class="fighter-action" id="duel-p1-action">ENGAGING</span>
-        </div>
-        <div class="hp-track"><div class="hp-fill p1" id="duel-p1-hp"></div></div>
-        <div class="fighter-meta">
-          <span id="duel-p1-hp-text">100 HP</span>
-          <span id="duel-p1-status">Throws: 0</span>
-        </div>
-      </div>
-
-      <div class="duel-center">
-        <div class="duel-score" id="duel-score">0 - 0</div>
-        <div class="duel-controls">
-          <button id="btn-duel-follow" class="follow active" title="Auto-follow the fighters with camera">🎥</button>
-          <button id="btn-duel-drop-flamer" class="drop-flamer" title="Drop a Flamethrower on the ground">🔥+</button>
-          <button id="btn-duel-drop-watergun" class="drop-watergun" title="Drop a Watergun on the ground">💦+</button>
-          <button id="btn-duel-rematch" title="Spawn fresh fighters for a new round">⚔️ Rematch</button>
+  <div id="dm-hud" aria-label="Deathmatch Scoreboard">
+    <div class="dm-shell">
+      <div class="dm-topbar">
+        <span class="dm-objective" id="dm-objective">☠️ DEATHMATCH · FIRST TO 30 KILLS</span>
+        <div class="dm-controls">
+          <button id="btn-dm-follow" class="follow active" title="Auto-follow the Deathmatch fighters with camera">🎥</button>
+          <button id="btn-dm-drop-flamer" class="drop-flamer" title="Drop a Flamethrower on the ground">🔥</button>
+          <button id="btn-dm-drop-rpg" class="drop-rpg" title="Drop an RPG on the ground">🚀</button>
+          <button id="btn-dm-drop-watergun" class="drop-watergun" title="Drop a Watergun on the ground">💦</button>
+          <button id="btn-dm-drop-pistol" class="drop-pistol" title="Drop a Pistol on the ground">🔫</button>
+          <button id="btn-dm-drop-rifle" class="drop-rifle" title="Drop an Assault Rifle on the ground">🪖</button>
+          <button id="btn-dm-drop-grenade" class="drop-grenade" title="Drop Frag Grenades on the ground">💣</button>
+          <button id="btn-dm-drop-sniper" class="drop-sniper" title="Drop a Sniper Rifle on the ground">🎯</button>
+          <button id="btn-dm-restart" title="Start a fresh 30-kill Deathmatch">🔄 New Match</button>
         </div>
       </div>
-
-      <div class="fighter-card right">
-        <div class="fighter-header">
-          <span class="fighter-name p2" id="duel-p2-name">APEX</span>
-          <span class="fighter-action" id="duel-p2-action">ENGAGING</span>
+      <div class="dm-fighters">
+        <div class="dm-card" id="dm-card-0">
+          <div class="dm-card-head">
+            <span class="dm-name f0" id="dm-f0-name">VANGUARD</span>
+            <span class="dm-kills" id="dm-f0-kills">0/30</span>
+          </div>
+          <div class="hp-track"><div class="hp-fill f0" id="dm-f0-hp"></div></div>
+          <div class="dm-meta">
+            <span id="dm-f0-weapon">UNARMED</span>
+            <span id="dm-f0-hp-text">100 HP</span>
+          </div>
         </div>
-        <div class="hp-track"><div class="hp-fill p2" id="duel-p2-hp"></div></div>
-        <div class="fighter-meta">
-          <span id="duel-p2-hp-text">100 HP</span>
-          <span id="duel-p2-status">Throws: 0</span>
+        <div class="dm-card" id="dm-card-1">
+          <div class="dm-card-head">
+            <span class="dm-name f1" id="dm-f1-name">APEX</span>
+            <span class="dm-kills" id="dm-f1-kills">0/30</span>
+          </div>
+          <div class="hp-track"><div class="hp-fill f1" id="dm-f1-hp"></div></div>
+          <div class="dm-meta">
+            <span id="dm-f1-weapon">UNARMED</span>
+            <span id="dm-f1-hp-text">100 HP</span>
+          </div>
+        </div>
+        <div class="dm-card" id="dm-card-2">
+          <div class="dm-card-head">
+            <span class="dm-name f2" id="dm-f2-name">VIPER</span>
+            <span class="dm-kills" id="dm-f2-kills">0/30</span>
+          </div>
+          <div class="hp-track"><div class="hp-fill f2" id="dm-f2-hp"></div></div>
+          <div class="dm-meta">
+            <span id="dm-f2-weapon">UNARMED</span>
+            <span id="dm-f2-hp-text">100 HP</span>
+          </div>
+        </div>
+        <div class="dm-card" id="dm-card-3">
+          <div class="dm-card-head">
+            <span class="dm-name f3" id="dm-f3-name">NOVA</span>
+            <span class="dm-kills" id="dm-f3-kills">0/30</span>
+          </div>
+          <div class="hp-track"><div class="hp-fill f3" id="dm-f3-hp"></div></div>
+          <div class="dm-meta">
+            <span id="dm-f3-weapon">UNARMED</span>
+            <span id="dm-f3-hp-text">100 HP</span>
+          </div>
         </div>
       </div>
     </div>
-    <div class="duel-ticker" id="duel-ticker">⚔️ DUEL MODE — Two fighters clash across the destructible neighborhood!</div>
+    <div class="dm-ticker" id="dm-ticker">☠️ DEATHMATCH — First to 30 kills! Grab ground weapons &amp; dominate the neighborhood!</div>
   </div>
 
   <div id="disaster-hint" role="status" aria-live="polite"></div>

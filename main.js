@@ -76,13 +76,14 @@ import {
 import {
   GAME_MODES,
   WEAPON_TYPES,
+  WEAPON_SPECS,
   normalizeGameMode,
-  createDuelState,
-  spawnDuelWeapon,
-  stepDuel,
-  rematchDuel
-} from './duel.js';
-import { DuelVisualManager } from './duel-renderer.js';
+  createDeathmatchState,
+  spawnDeathmatchWeapon,
+  stepDeathmatch,
+  restartDeathmatch
+} from './deathmatch.js';
+import { DeathmatchVisualManager } from './deathmatch-renderer.js';
 
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -2493,8 +2494,8 @@ document.getElementById('btn-orbit').onclick = () => setTool('orbit');
 document.getElementById('btn-cutaway').onclick = () => setCutaway(!cutawayEnabled);
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
-  if (gameMode === GAME_MODES.DUEL) {
-    setDuelFollowCam(false);
+  if (gameMode === GAME_MODES.DEATHMATCH) {
+    setDeathmatchFollowCam(false);
   }
   document.querySelectorAll('.house-btn').forEach((btn) => {
     const val = btn.dataset.house;
@@ -2532,87 +2533,115 @@ document.getElementById('btn-audio').onclick = () => {
   document.getElementById('btn-audio').textContent = muted ? '🔇' : '🔊';
 };
 
-// --- Game Modes (Sandbox vs Duel) ---
+// --- Game Modes (Sandbox vs Deathmatch) ---
 let gameMode = GAME_MODES.SANDBOX;
-let activeDuel = null;
-let duelFollowCam = true;
-const duelVisuals = new DuelVisualManager(scene);
+let activeDeathmatch = null;
+let dmFollowCam = true;
+const dmVisuals = new DeathmatchVisualManager(scene);
 const structuralBlockById = new Map(structuralBlocks.map((b) => [b.id, b]));
 
-const _duelHudEl = document.getElementById('duel-hud');
-const _duelP1NameEl = document.getElementById('duel-p1-name');
-const _duelP2NameEl = document.getElementById('duel-p2-name');
-const _duelP1ActionEl = document.getElementById('duel-p1-action');
-const _duelP2ActionEl = document.getElementById('duel-p2-action');
-const _duelP1HpEl = document.getElementById('duel-p1-hp');
-const _duelP2HpEl = document.getElementById('duel-p2-hp');
-const _duelP1HpTextEl = document.getElementById('duel-p1-hp-text');
-const _duelP2HpTextEl = document.getElementById('duel-p2-hp-text');
-const _duelP1StatusEl = document.getElementById('duel-p1-status');
-const _duelP2StatusEl = document.getElementById('duel-p2-status');
-const _duelScoreEl = document.getElementById('duel-score');
-const _duelTickerEl = document.getElementById('duel-ticker');
-const _duelFollowBtn = document.getElementById('btn-duel-follow');
-let _lastDuelHudSig = '';
+const _dmHudEl = document.getElementById('dm-hud');
+const _dmObjectiveEl = document.getElementById('dm-objective');
+const _dmTickerEl = document.getElementById('dm-ticker');
+const _dmFollowBtn = document.getElementById('btn-dm-follow');
+const _dmCards = [0, 1, 2, 3].map((idx) => ({
+  card: document.getElementById(`dm-card-${idx}`),
+  name: document.getElementById(`dm-f${idx}-name`),
+  kills: document.getElementById(`dm-f${idx}-kills`),
+  hpBar: document.getElementById(`dm-f${idx}-hp`),
+  weapon: document.getElementById(`dm-f${idx}-weapon`),
+  hpText: document.getElementById(`dm-f${idx}-hp-text`)
+}));
+let _lastDmHudSig = '';
 
-const _duelCamDesiredPos = new THREE.Vector3();
-const _duelCamDesiredTarget = new THREE.Vector3();
-const _duelLampPosts = lampPostPositions.map((lx) => ({ x: lx, z: 4.88 }));
-const _duelTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
+const _dmCamDesiredPos = new THREE.Vector3();
+const _dmCamDesiredTarget = new THREE.Vector3();
+const _dmLampPosts = lampPostPositions.map((lx) => ({ x: lx, z: 4.88 }));
+const _dmTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
 
-function getDuelSpawnAnchor(options = {}) {
+function getDeathmatchSpawnAnchor(options = {}) {
   if (Number.isFinite(options.anchorX) && Number.isFinite(options.anchorZ)) {
     return { anchorX: options.anchorX, anchorZ: options.anchorZ };
   }
   if (focusedHouseIndex !== null) {
     const cfg = HOUSE_CONFIGS[focusedHouseIndex] ?? HOUSE_CONFIGS[0];
-    return { anchorX: cfg.offsetX, anchorZ: cfg.offsetZ + 5.2 };
+    return { anchorX: cfg.offsetX, anchorZ: cfg.offsetZ + 5.6 };
   }
-  return { anchorX: 5.3, anchorZ: 5.5 };
+  return { anchorX: 15.9, anchorZ: 5.8 };
 }
 
-function setDuelFollowCam(enabled) {
-  duelFollowCam = Boolean(enabled);
-  if (_duelFollowBtn) _duelFollowBtn.classList.toggle('active', duelFollowCam);
+function setDeathmatchFollowCam(enabled) {
+  dmFollowCam = Boolean(enabled);
+  if (_dmFollowBtn) _dmFollowBtn.classList.toggle('active', dmFollowCam);
 }
 
-function syncDuelHud(force = false) {
-  if (!_duelHudEl) return;
-  if (gameMode !== GAME_MODES.DUEL || !activeDuel) {
-    _duelHudEl.classList.remove('visible');
+function formatFighterWeaponBadge(f) {
+  if (f.state === 'ko') return f.actionLabel || 'ELIMINATED';
+  if (!f.weapon || f.weapon.ammo <= 0) return f.actionLabel || 'UNARMED';
+  const spec = WEAPON_SPECS[f.weapon.type];
+  if (!spec) return 'ARMED';
+  const ammoText = spec.ammoUnit === '%'
+    ? `${Math.ceil((f.weapon.ammo / (f.weapon.maxAmmo || 100)) * 100)}%`
+    : `${Math.ceil(f.weapon.ammo)}`;
+  return `${spec.icon} ${spec.shortName} ${ammoText}`;
+}
+
+function syncDeathmatchHud(force = false) {
+  if (!_dmHudEl) return;
+  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) {
+    _dmHudEl.classList.remove('visible');
     return;
   }
-  _duelHudEl.classList.add('visible');
-  const f0 = activeDuel.fighters[0];
-  const f1 = activeDuel.fighters[1];
-  const hp0 = Math.ceil(f0.hp);
-  const hp1 = Math.ceil(f1.hp);
-  const fmtWeapon = (f) => {
-    if (!f.weapon || f.weapon.ammo <= 0) return '';
-    const pct = Math.ceil((f.weapon.ammo / (f.weapon.maxAmmo || 100)) * 100);
-    return f.weapon.type === WEAPON_TYPES.FLAMETHROWER
-      ? `🔥 Flamer ${pct}% · `
-      : `💦 Watergun ${pct}% · `;
-  };
-  const st0 = `${fmtWeapon(f0)}${f0.burnTimer > 0 ? '🔥 ' : (f0.wetTimer > 0 ? '💧 ' : '')}Throws: ${f0.throwsLanded} · Env: ${f0.envHitsLanded}`;
-  const st1 = `${fmtWeapon(f1)}${f1.burnTimer > 0 ? '🔥 ' : (f1.wetTimer > 0 ? '💧 ' : '')}Throws: ${f1.throwsLanded} · Env: ${f1.envHitsLanded}`;
-  const scoreText = `${activeDuel.scores[0]} - ${activeDuel.scores[1]}`;
-  const sig = `${hp0}|${hp1}|${f0.actionLabel}|${f1.actionLabel}|${st0}|${st1}|${scoreText}|${activeDuel.lastCommentary}`;
-  if (!force && sig === _lastDuelHudSig) return;
-  _lastDuelHudSig = sig;
+  _dmHudEl.classList.add('visible');
 
-  if (_duelP1NameEl) _duelP1NameEl.textContent = f0.name.toUpperCase();
-  if (_duelP2NameEl) _duelP2NameEl.textContent = f1.name.toUpperCase();
-  if (_duelP1ActionEl) _duelP1ActionEl.textContent = f0.actionLabel;
-  if (_duelP2ActionEl) _duelP2ActionEl.textContent = f1.actionLabel;
-  if (_duelP1HpEl) _duelP1HpEl.style.width = `${Math.max(0, Math.min(100, (f0.hp / f0.maxHp) * 100))}%`;
-  if (_duelP2HpEl) _duelP2HpEl.style.width = `${Math.max(0, Math.min(100, (f1.hp / f1.maxHp) * 100))}%`;
-  if (_duelP1HpTextEl) _duelP1HpTextEl.textContent = `${hp0} HP`;
-  if (_duelP2HpTextEl) _duelP2HpTextEl.textContent = `${hp1} HP`;
-  if (_duelP1StatusEl) _duelP1StatusEl.textContent = st0;
-  if (_duelP2StatusEl) _duelP2StatusEl.textContent = st1;
-  if (_duelScoreEl) _duelScoreEl.textContent = scoreText;
-  if (_duelTickerEl) _duelTickerEl.textContent = activeDuel.lastCommentary;
+  const fighters = activeDeathmatch.fighters;
+  const killLimit = activeDeathmatch.killLimit;
+  let maxKills = 0;
+  let leader = fighters[0];
+  for (let i = 0; i < fighters.length; i++) {
+    if (fighters[i].kills > maxKills) {
+      maxKills = fighters[i].kills;
+      leader = fighters[i];
+    }
+  }
+
+  const objText = activeDeathmatch.matchOver
+    ? `🏆 ${activeDeathmatch.matchOver.winnerName.toUpperCase()} WINS (${activeDeathmatch.matchOver.kills}/${killLimit})`
+    : `☠️ DEATHMATCH · FIRST TO ${killLimit} KILLS${maxKills > 0 ? ` · 👑 ${leader.name.toUpperCase()} ${maxKills}/${killLimit}` : ''}`;
+
+  const parts = [objText, activeDeathmatch.lastCommentary];
+  for (let i = 0; i < fighters.length; i++) {
+    const f = fighters[i];
+    parts.push(`${Math.ceil(f.hp)}|${f.kills}|${f.state}|${formatFighterWeaponBadge(f)}`);
+  }
+  const sig = parts.join('||');
+  if (!force && sig === _lastDmHudSig) return;
+  _lastDmHudSig = sig;
+
+  if (_dmObjectiveEl) _dmObjectiveEl.textContent = objText;
+  if (_dmTickerEl) _dmTickerEl.textContent = activeDeathmatch.lastCommentary;
+
+  for (let i = 0; i < _dmCards.length; i++) {
+    const ui = _dmCards[i];
+    const f = fighters[i];
+    if (!ui.card) continue;
+    if (!f) {
+      ui.card.style.display = 'none';
+      continue;
+    }
+    ui.card.style.display = '';
+    const isLeader = maxKills > 0 && f.kills === maxKills;
+    ui.card.classList.toggle('leader', isLeader);
+    ui.card.classList.toggle('dead', f.state === 'ko');
+    if (ui.name) ui.name.textContent = `${isLeader ? '👑 ' : ''}${f.name.toUpperCase()}`;
+    if (ui.kills) ui.kills.textContent = `${f.kills}/${killLimit}`;
+    if (ui.hpBar) ui.hpBar.style.width = `${Math.max(0, Math.min(100, (f.hp / f.maxHp) * 100))}%`;
+    if (ui.weapon) ui.weapon.textContent = formatFighterWeaponBadge(f);
+    if (ui.hpText) {
+      const fxIcon = f.burnTimer > 0 ? '🔥 ' : (f.wetTimer > 0 ? '💧 ' : '');
+      ui.hpText.textContent = f.state === 'ko' ? 'DEAD' : `${fxIcon}${Math.ceil(f.hp)} HP`;
+    }
+  }
 }
 
 function setGameMode(nextMode, options = {}) {
@@ -2621,39 +2650,41 @@ function setGameMode(nextMode, options = {}) {
   gameMode = normalized;
 
   const btnSandbox = document.getElementById('btn-mode-sandbox');
-  const btnDuel = document.getElementById('btn-mode-duel');
+  const btnDm = document.getElementById('btn-mode-deathmatch');
   if (btnSandbox) {
     btnSandbox.classList.toggle('active', gameMode === GAME_MODES.SANDBOX);
     btnSandbox.setAttribute('aria-selected', String(gameMode === GAME_MODES.SANDBOX));
   }
-  if (btnDuel) {
-    btnDuel.classList.toggle('active', gameMode === GAME_MODES.DUEL);
-    btnDuel.setAttribute('aria-selected', String(gameMode === GAME_MODES.DUEL));
+  if (btnDm) {
+    btnDm.classList.toggle('active', gameMode === GAME_MODES.DEATHMATCH);
+    btnDm.setAttribute('aria-selected', String(gameMode === GAME_MODES.DEATHMATCH));
   }
 
-  if (gameMode === GAME_MODES.DUEL) {
-    const anchor = getDuelSpawnAnchor(options);
-    activeDuel = createDuelState({
+  if (gameMode === GAME_MODES.DEATHMATCH) {
+    const anchor = getDeathmatchSpawnAnchor(options);
+    activeDeathmatch = createDeathmatchState({
       anchorX: anchor.anchorX,
       anchorZ: anchor.anchorZ,
-      groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ)
+      groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ),
+      fighterCount: options.fighterCount,
+      killLimit: options.killLimit
     });
-    duelVisuals.attachDuel(activeDuel);
-    setDuelFollowCam(options.followCam !== false);
+    dmVisuals.attachMatch(activeDeathmatch);
+    setDeathmatchFollowCam(options.followCam !== false);
     if (options.frameNow !== false) {
-      camera.position.set(anchor.anchorX - 1.5, 6.2, anchor.anchorZ + 11.8);
-      controls.target.set(anchor.anchorX, 1.4, anchor.anchorZ - 1.6);
+      camera.position.set(anchor.anchorX - 1.5, 8.2, anchor.anchorZ + 15.2);
+      controls.target.set(anchor.anchorX, 1.4, anchor.anchorZ - 1.2);
       camera.updateProjectionMatrix();
       controls.update();
     }
-    syncDuelHud(true);
+    syncDeathmatchHud(true);
     if (changed) {
-      showDisasterHint('⚔️ Duel Mode: Two fighters clash & weaponize the neighborhood!', 2600);
+      showDisasterHint(`☠️ Deathmatch: First to ${activeDeathmatch.killLimit} kills! 7 weapons spawned on the ground!`, 2800);
     }
   } else {
-    activeDuel = null;
-    duelVisuals.clear();
-    syncDuelHud(true);
+    activeDeathmatch = null;
+    dmVisuals.clear();
+    syncDeathmatchHud(true);
     if (changed) {
       updateCameraFraming();
       controls.update();
@@ -2663,23 +2694,25 @@ function setGameMode(nextMode, options = {}) {
   return gameMode;
 }
 
-function startDuelRematch(options = {}) {
-  if (gameMode !== GAME_MODES.DUEL) {
-    setGameMode(GAME_MODES.DUEL, options);
+function startDeathmatchRestart(options = {}) {
+  if (gameMode !== GAME_MODES.DEATHMATCH) {
+    setGameMode(GAME_MODES.DEATHMATCH, options);
     return;
   }
-  const anchor = getDuelSpawnAnchor(options);
-  activeDuel = rematchDuel(activeDuel, {
+  const anchor = getDeathmatchSpawnAnchor(options);
+  activeDeathmatch = restartDeathmatch(activeDeathmatch, {
     anchorX: anchor.anchorX,
     anchorZ: anchor.anchorZ,
-    groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ)
+    groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ),
+    fighterCount: options.fighterCount,
+    killLimit: options.killLimit
   });
-  duelVisuals.attachDuel(activeDuel);
-  syncDuelHud(true);
-  showDisasterHint(`⚔️ Round ${activeDuel.round} — FIGHT!`, 1800);
+  dmVisuals.attachMatch(activeDeathmatch);
+  syncDeathmatchHud(true);
+  showDisasterHint(`☠️ Deathmatch #${activeDeathmatch.matchNumber} — First to ${activeDeathmatch.killLimit} kills!`, 2000);
 }
 
-function buildDuelEnvSnapshot() {
+function buildDeathmatchEnvSnapshot() {
   const blocks = [];
   for (let i = 0; i < structuralBlocks.length; i++) {
     const b = structuralBlocks[i];
@@ -2743,16 +2776,24 @@ function buildDuelEnvSnapshot() {
     });
   }
 
-  // Include loose broken masonry rubble & timber splinters fighters can pick up and hurl!
-  const f0 = activeDuel?.fighters[0];
-  const f1 = activeDuel?.fighters[1];
+  const fighters = activeDeathmatch?.fighters || [];
+  const minDistToFighters = (x, z) => {
+    if (fighters.length === 0) return 0;
+    let best = 999;
+    for (let fi = 0; fi < fighters.length; fi++) {
+      const f = fighters[fi];
+      if (!f || f.state === 'ko') continue;
+      const d = Math.hypot(x - f.x, z - f.z);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
   let rubbleAdded = 0;
   for (let i = rubbleChunks.length - 1; i >= 0 && rubbleAdded < 18; i--) {
     const r = rubbleChunks[i];
     if (!r || r.pickedUp) continue;
-    const d0 = f0 ? Math.hypot(r.pos.x - f0.x, r.pos.z - f0.z) : 0;
-    const d1 = f1 ? Math.hypot(r.pos.x - f1.x, r.pos.z - f1.z) : 0;
-    if (Math.min(d0, d1) > 7.5) continue;
+    if (minDistToFighters(r.pos.x, r.pos.z) > 7.5) continue;
     props.push({
       id: `rub_${i}`,
       kind: 'rubble',
@@ -2772,9 +2813,7 @@ function buildDuelEnvSnapshot() {
   for (let i = timberChunks.length - 1; i >= 0 && timberAdded < 12; i--) {
     const t = timberChunks[i];
     if (!t || t.pickedUp) continue;
-    const d0 = f0 ? Math.hypot(t.pos.x - f0.x, t.pos.z - f0.z) : 0;
-    const d1 = f1 ? Math.hypot(t.pos.x - f1.x, t.pos.z - f1.z) : 0;
-    if (Math.min(d0, d1) > 7.5) continue;
+    if (minDistToFighters(t.pos.x, t.pos.z) > 7.5) continue;
     props.push({
       id: `tim_${i}`,
       kind: 'timber',
@@ -2814,8 +2853,8 @@ function buildDuelEnvSnapshot() {
     windows: wins,
     props,
     hazards: {
-      lampPosts: _duelLampPosts,
-      trees: _duelTrees,
+      lampPosts: _dmLampPosts,
+      trees: _dmTrees,
       fires,
       tornadoes: activeTornadoes,
       flashFlood: activeFlashFlood,
@@ -2824,7 +2863,7 @@ function buildDuelEnvSnapshot() {
   };
 }
 
-function handleDuelEvents(events) {
+function handleDeathmatchEvents(events) {
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (ev.type === 'wall_smash') {
@@ -2836,20 +2875,24 @@ function handleDuelEvents(events) {
         if (fractured) {
           spawnBlockFracture(b, pt, dir, 'breach');
         } else {
-          spawnDustBurst(pt, b.floor, 6, 0.9, 2.2);
-          spawnRubbleChunks(pt, b.rubbleColor ?? 0xcbd5e1, 4, 0.5, 1.9, 'masonry');
+          spawnDustBurst(pt, b.floor, ev.subtle ? 3 : 6, ev.subtle ? 0.45 : 0.9, ev.subtle ? 1.4 : 2.2);
+          if (!ev.subtle) {
+            spawnRubbleChunks(pt, b.rubbleColor ?? 0xcbd5e1, 4, 0.5, 1.9, 'masonry');
+          }
         }
       }
-      physics.applyDirectionalImpulse(pt, dir, 2.4, 1.4);
-      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.6), ev.z, 0xfb923c, 2.6);
-      audio.playImpactCrunch();
-      addCameraShake(0.42);
+      if (!ev.subtle) {
+        physics.applyDirectionalImpulse(pt, dir, 2.4, 1.4);
+        dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.6), ev.z, 0xfb923c, 2.6);
+        audio.playImpactCrunch();
+        addCameraShake(0.36);
+      }
     } else if (ev.type === 'window_smash') {
       const win = windows[ev.windowId];
       if (win && !win.broken) {
         shatterWindow(win, new THREE.Vector3(ev.dirX || 0, 0.15, ev.dirZ || 1).normalize(), 'breach');
       }
-      addCameraShake(0.24);
+      addCameraShake(0.18);
     } else if (ev.type === 'furniture_smash') {
       const item = ev.ref;
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
@@ -2860,7 +2903,7 @@ function handleDuelEvents(events) {
           triggerSolventExplosion(item, pt);
         } else {
           shatterFurnitureItem(item, pt, dir);
-          addCameraShake(0.3);
+          addCameraShake(0.24);
         }
       }
     } else if (ev.type === 'prop_pickup') {
@@ -2875,7 +2918,6 @@ function handleDuelEvents(events) {
         const idx = arr.indexOf(ref.chunk);
         if (idx >= 0) arr.splice(idx, 1);
       } else if (ref && ref.group && !ref.shattered) {
-        // Physically lift the furniture/canister off the floor
         ref.shattered = true;
         ref.burning = false;
         ref.group.visible = false;
@@ -2898,21 +2940,20 @@ function handleDuelEvents(events) {
       const hIdx = h ? h.index : -1;
 
       if (ev.explosive) {
-        // Full BLEVE detonation on impact!
         if (ev.ref && ev.ref.group) {
           ev.ref.ruptured = true;
           triggerSolventExplosion(ev.ref, pt);
         } else {
           audio.playExplosion();
-          addCameraShake(0.85);
+          addCameraShake(0.75);
           physics.applyImpulseAtPoint(pt, 4.2, 3.6, 0.55);
-          for (let k = 0; k < 22; k++) {
+          for (let k = 0; k < 20; k++) {
             const ang = Math.random() * Math.PI * 2;
             const spd = 1.6 + Math.random() * 3.2;
             spawnParticle(k % 4 === 0 ? 'smoke' : 'fire', pt.clone(), new THREE.Vector3(Math.cos(ang) * spd, 1.0 + Math.random() * 2.2, Math.sin(ang) * spd), f, 1.2, 1.4, hIdx);
           }
         }
-        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0xf97316, 4.2);
+        dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0xf97316, 4.2);
       } else {
         if (ev.propKind === 'furniture' || ev.propKind === 'timber') {
           spawnTimberSplinters(pt, 6, 0.7, 0x7c5332, dir, 1.15);
@@ -2923,12 +2964,11 @@ function handleDuelEvents(events) {
         }
         spawnDustBurst(pt, f, 5, 0.85, 2.0);
         physics.applyImpulseAtPoint(pt, 2.0, 1.4, 0.35);
-        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, ev.hitFighter ? 0x38bdf8 : 0x94a3b8, 2.1);
-        addCameraShake(ev.hitFighter ? 0.35 : 0.18);
+        dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, ev.hitFighter ? 0x38bdf8 : 0x94a3b8, 2.1);
+        addCameraShake(ev.hitFighter ? 0.3 : 0.15);
       }
 
       if (ev.burning || ev.explosive) {
-        // Ignite nearby combustibles!
         for (let fi = 0; fi < flammables.length; fi++) {
           const item = flammables[fi];
           if (item.shattered || item.burning || item.wetness >= 0.55) continue;
@@ -2941,9 +2981,9 @@ function handleDuelEvents(events) {
     } else if (ev.type === 'throw_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       spawnDustBurst(pt, 0, 5, 0.8, 2.2);
-      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 1.1), ev.z, ev.attackerId === 0 ? 0xfb923c : 0x38bdf8, 2.4);
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 1.1), ev.z, 0xfb923c, 2.4);
       audio.playImpactCrunch();
-      addCameraShake(0.24);
+      addCameraShake(0.2);
     } else if (ev.type === 'strike_hit') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       for (let k = 0; k < (ev.heavy ? 12 : 6); k++) {
@@ -2958,39 +2998,31 @@ function handleDuelEvents(events) {
         );
       }
       if (ev.heavy) {
-        duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.9), ev.z, ev.attackerId === 0 ? 0xfb923c : 0x38bdf8, 2.2);
+        dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.9), ev.z, 0xfb923c, 2.2);
       }
       audio.playImpactCrunch();
-      addCameraShake(ev.heavy ? 0.34 : 0.12);
+      addCameraShake(ev.heavy ? 0.28 : 0.1);
     } else if (ev.type === 'lamp_slam') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
-      for (let k = 0; k < 18; k++) {
-        spawnParticle(
-          'spark',
-          pt.clone(),
-          new THREE.Vector3((Math.random() - 0.5) * 5.2, 1.4 + Math.random() * 3.0, (Math.random() - 0.5) * 5.2),
-          0,
-          0.14,
-          1.2,
-          -1
-        );
+      for (let k = 0; k < 16; k++) {
+        spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 5.2, 1.4 + Math.random() * 3.0, (Math.random() - 0.5) * 5.2), 0, 0.14, 1.2, -1);
       }
-      duelVisuals.spawnShockwave(ev.x, -0.1, ev.z, 0xfacc15, 2.5);
+      dmVisuals.spawnShockwave(ev.x, -0.1, ev.z, 0xfacc15, 2.5);
       audio.playDebrisImpact(0.95, 'metal');
-      addCameraShake(0.38);
+      addCameraShake(0.32);
     } else if (ev.type === 'tree_slam') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       spawnTimberSplinters(pt, 6, 0.8, 0x5c3d24, null, 1.1);
       spawnDustBurst(pt, 0, 5, 0.8, 1.8);
       audio.playWoodSnap();
-      addCameraShake(0.32);
+      addCameraShake(0.26);
     } else if (ev.type === 'ground_slam') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       spawnDustBurst(pt, 0, 7, 1.0, 2.5);
-      duelVisuals.spawnShockwave(ev.x, ev.y, ev.z, 0xe2e8f0, 2.6);
+      dmVisuals.spawnShockwave(ev.x, ev.y, ev.z, 0xe2e8f0, 2.6);
       physics.applyImpulseAtPoint(pt, 2.6, 1.5, 0.4);
       audio.playImpactCrunch();
-      addCameraShake(0.34);
+      addCameraShake(0.28);
     } else if (ev.type === 'fire_ignite') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       for (let k = 0; k < 10; k++) {
@@ -3003,15 +3035,94 @@ function handleDuelEvents(events) {
       }
       audio.playSteamHiss();
     } else if (ev.type === 'weapon_pickup') {
-      const col = ev.weaponType === WEAPON_TYPES.FLAMETHROWER ? 0xf97316 : 0x38bdf8;
-      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.8), ev.z, col, 1.9);
+      const col = WEAPON_SPECS[ev.weaponType]?.colorHex ?? 0x38bdf8;
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.8), ev.z, col, 1.9);
       audio.playWeaponPickup(ev.weaponType);
     } else if (ev.type === 'weapon_drop') {
       audio.playDebrisImpact(0.45, 'metal');
     } else if (ev.type === 'weapon_spawn') {
-      const col = ev.weaponType === WEAPON_TYPES.FLAMETHROWER ? 0xf97316 : 0x38bdf8;
-      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, col, 2.2);
+      const col = WEAPON_SPECS[ev.weaponType]?.colorHex ?? 0x38bdf8;
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, col, 2.2);
       audio.playWeaponPickup(ev.weaponType);
+    } else if (ev.type === 'weapon_shot') {
+      // Ballistic tracer beam + muzzle flash sparks + bullet impact sparks!
+      const isSniper = ev.weaponType === WEAPON_TYPES.SNIPER_RIFLE;
+      dmVisuals.spawnTracer(
+        ev.x, ev.y, ev.z,
+        ev.endX, ev.endY, ev.endZ,
+        ev.tracerColor ?? 0xfde047,
+        ev.tracerThickness ?? 0.032,
+        isSniper ? 0.28 : 0.12
+      );
+      audio.playGunshot(ev.weaponType);
+      const muzPt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const hitPt = new THREE.Vector3(ev.endX, ev.endY, ev.endZ);
+      const dir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0, ev.dirZ || 1).normalize();
+      // Muzzle sparks
+      for (let k = 0; k < (isSniper ? 5 : 2); k++) {
+        spawnParticle('spark', muzPt.clone(), dir.clone().multiplyScalar(5.5 + Math.random() * 3.5).add(new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.8)), 0, 0.11, 1.1, -1);
+      }
+      // Impact sparks / dust
+      if (ev.hitFighter || ev.hitWall) {
+        for (let k = 0; k < (isSniper ? 10 : 5); k++) {
+          spawnParticle('spark', hitPt.clone(), new THREE.Vector3((Math.random() - 0.5) * 4.2, 0.8 + Math.random() * 2.2, (Math.random() - 0.5) * 4.2), 0, 0.12, 1.0, -1);
+        }
+        if (isSniper) {
+          dmVisuals.spawnShockwave(ev.endX, Math.max(-0.15, ev.endY - 0.5), ev.endZ, 0xe879f9, 2.0);
+          addCameraShake(0.24);
+        }
+      }
+    } else if (ev.type === 'weapon_projectile_launch') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      if (ev.weaponType === WEAPON_TYPES.RPG) {
+        audio.playRocketLaunch();
+        addCameraShake(0.22);
+        // Backblast smoke & fire plume!
+        const back = new THREE.Vector3(-(ev.dirX || 0), 0.25, -(ev.dirZ || 1)).normalize();
+        for (let k = 0; k < 10; k++) {
+          spawnParticle(k % 2 === 0 ? 'fire' : 'smoke', pt.clone(), back.clone().multiplyScalar(3.5 + Math.random() * 3.0).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, Math.random() * 1.4, (Math.random() - 0.5) * 1.4)), 0, 0.65, 1.1, -1);
+        }
+      } else {
+        audio.playWoodSnap();
+      }
+    } else if (ev.type === 'grenade_bounce') {
+      audio.playGrenadeBounce();
+    } else if (ev.type === 'weapon_explosion') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const h = getHouseAt(ev.x, ev.z);
+      const f = h ? Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((ev.y + 0.2) / FLOOR_HEIGHT))) : 0;
+      const hIdx = h ? h.index : -1;
+      const isRpg = ev.weaponType === WEAPON_TYPES.RPG;
+
+      audio.playExplosion();
+      addCameraShake(isRpg ? 0.92 : 0.72);
+      physics.applyImpulseAtPoint(pt, ev.radius ?? 4.4, isRpg ? 4.8 : 3.8, 0.65);
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.2), ev.z, isRpg ? 0xef4444 : 0xfacc15, (ev.radius ?? 4.2) * 1.15);
+
+      for (let k = 0; k < (isRpg ? 28 : 22); k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2.0 + Math.random() * 4.5;
+        const kind = k % 5 === 0 ? 'smoke' : (k % 3 === 0 ? 'spark' : 'fire');
+        spawnParticle(kind, pt.clone(), new THREE.Vector3(Math.cos(ang) * spd, 1.4 + Math.random() * 3.6, Math.sin(ang) * spd), f, kind === 'spark' ? 0.16 : 1.15, 1.45, hIdx);
+      }
+      spawnDustBurst(pt, f, 9, 1.2, 3.0);
+
+      // Ignite nearby dry flammables & stamp localized blast scorch!
+      for (let fi = 0; fi < flammables.length; fi++) {
+        const item = flammables[fi];
+        if (item.shattered || item.wetness >= 0.55) continue;
+        if (item.group.position.distanceTo(pt) < (ev.radius ?? 4.2) * 0.78) {
+          item.burning = true;
+          item.temp = Math.max(item.temp, 420);
+        }
+      }
+      if (h) {
+        h.floorTemps[f] = Math.min(780, h.floorTemps[f] + (isRpg ? 110 : 75));
+        const cf = h.charFields?.[f]?.field;
+        if (cf) {
+          cf.stampBlastScorch(ev.x - h.offsetX, ev.z - h.offsetZ, isRpg ? 2.6 : 2.1, isRpg ? 0.95 : 0.8);
+        }
+      }
     } else if (ev.type === 'weapon_stream') {
       const nozzlePt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const endPt = new THREE.Vector3(ev.endX, ev.endY, ev.endZ);
@@ -3023,7 +3134,6 @@ function handleDuelEvents(events) {
 
       if (ev.weaponType === WEAPON_TYPES.FLAMETHROWER) {
         audio.playFlamethrowerWhoosh();
-        // Roaring flame jet particles + hot sparks along stream
         for (let k = 0; k < 3; k++) {
           const frac = 0.08 + Math.random() * 0.85;
           const pPos = nozzlePt.clone().lerp(endPt, frac).add(
@@ -3035,47 +3145,25 @@ function handleDuelEvents(events) {
           spawnParticle('fire', pPos, pVel, endFloor, 0.42 + frac * 0.52, 1.35, endHouseIdx);
         }
         if (Math.random() < 0.65) {
-          spawnParticle(
-            'spark',
-            nozzlePt.clone().lerp(endPt, 0.2 + Math.random() * 0.7),
-            streamDir.clone().multiplyScalar(6.0 + Math.random() * 4.0).add(new THREE.Vector3((Math.random() - 0.5) * 2.5, 1.2 + Math.random() * 2.0, (Math.random() - 0.5) * 2.5)),
-            endFloor,
-            0.13,
-            1.2,
-            endHouseIdx
-          );
+          spawnParticle('spark', nozzlePt.clone().lerp(endPt, 0.2 + Math.random() * 0.7), streamDir.clone().multiplyScalar(6.0 + Math.random() * 4.0).add(new THREE.Vector3((Math.random() - 0.5) * 2.5, 1.2 + Math.random() * 2.0, (Math.random() - 0.5) * 2.5)), endFloor, 0.13, 1.2, endHouseIdx);
         }
         if (Math.random() < 0.35) {
-          spawnParticle(
-            'smoke',
-            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25, (Math.random() - 0.5) * 0.4)),
-            new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.5 + Math.random() * 0.9, (Math.random() - 0.5) * 0.9),
-            endFloor,
-            0.65,
-            0.9,
-            endHouseIdx
-          );
+          spawnParticle('smoke', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.5 + Math.random() * 0.9, (Math.random() - 0.5) * 0.9), endFloor, 0.65, 0.9, endHouseIdx);
         }
-        // Heat & ignite nearby dry combustibles along the flamethrower jet!
         const midPt = nozzlePt.clone().lerp(endPt, 0.6);
         for (let fi = 0; fi < flammables.length; fi++) {
           const item = flammables[fi];
           if (item.shattered) continue;
           const ip = item.group.position;
-          const dEnd = ip.distanceTo(endPt);
-          const dMid = ip.distanceTo(midPt);
-          if (Math.min(dEnd, dMid) < 1.85) {
+          if (Math.min(ip.distanceTo(endPt), ip.distanceTo(midPt)) < 1.85) {
             if (item.wetness > 0) {
               item.wetness = Math.max(0, item.wetness - 0.65 * stepDt);
             } else {
               item.temp = Math.min(720, item.temp + 360 * stepDt);
-              if (item.temp >= (item.ignitionTemp ?? 260)) {
-                item.burning = true;
-              }
+              if (item.temp >= (item.ignitionTemp ?? 260)) item.burning = true;
             }
           }
         }
-        // Stamp localized char & warm room gas if firing inside a house
         if (endHouse) {
           endHouse.floorTemps[endFloor] = Math.min(760, endHouse.floorTemps[endFloor] + 24 * stepDt);
           const cf = endHouse.charFields?.[endFloor]?.field;
@@ -3084,51 +3172,23 @@ function handleDuelEvents(events) {
           }
         }
       } else {
-        // High-pressure Watergun hydro-jet particles + real water physics & fire suppression!
         for (let k = 0; k < 2; k++) {
           const frac = 0.1 + Math.random() * 0.8;
-          const pPos = nozzlePt.clone().lerp(endPt, frac).add(
-            new THREE.Vector3((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1)
-          );
-          const pVel = streamDir.clone().multiplyScalar(8.5 + Math.random() * 3.0).add(
-            new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8)
-          );
+          const pPos = nozzlePt.clone().lerp(endPt, frac).add(new THREE.Vector3((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1));
+          const pVel = streamDir.clone().multiplyScalar(8.5 + Math.random() * 3.0).add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8));
           spawnParticle('water', pPos, pVel, endFloor, 0.18, 1.0, endHouseIdx);
         }
-        // Splash crown & aerated mist at stream impact
         for (let k = 0; k < 2; k++) {
           const ang = Math.random() * Math.PI * 2;
           const rSpd = 0.9 + Math.random() * 1.9;
-          spawnParticle(
-            'water',
-            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.06, (Math.random() - 0.5) * 0.25)),
-            new THREE.Vector3(Math.cos(ang) * rSpd, 1.1 + Math.random() * 1.5, Math.sin(ang) * rSpd),
-            endFloor,
-            0.17,
-            1.0,
-            endHouseIdx
-          );
+          spawnParticle('water', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.06, (Math.random() - 0.5) * 0.25)), new THREE.Vector3(Math.cos(ang) * rSpd, 1.1 + Math.random() * 1.5, Math.sin(ang) * rSpd), endFloor, 0.17, 1.0, endHouseIdx);
         }
         if (Math.random() < 0.45) {
-          spawnParticle(
-            'mist',
-            endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.15, (Math.random() - 0.5) * 0.3)),
-            new THREE.Vector3((Math.random() - 0.5) * 1.0, 0.55 + Math.random() * 0.4, (Math.random() - 0.5) * 1.0),
-            endFloor,
-            0.44,
-            0.8,
-            endHouseIdx
-          );
+          spawnParticle('mist', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.15, (Math.random() - 0.5) * 0.3)), new THREE.Vector3((Math.random() - 0.5) * 1.0, 0.55 + Math.random() * 0.4, (Math.random() - 0.5) * 1.0), endFloor, 0.44, 0.8, endHouseIdx);
         }
-        // Deposit actual physical water onto indoor WaterGrid or outdoorWater!
         const waterAmt = 0.11 * (stepDt / 0.016);
         if (endHouse) {
-          endHouse.waterFloors[endFloor].addWaterAt(ev.endX, ev.endZ, waterAmt * 0.7, {
-            impulse: 0.75,
-            radius: 0.6,
-            dirX: streamDir.x,
-            dirZ: streamDir.z
-          });
+          endHouse.waterFloors[endFloor].addWaterAt(ev.endX, ev.endZ, waterAmt * 0.7, { impulse: 0.75, radius: 0.6, dirX: streamDir.x, dirZ: streamDir.z });
           if (endHouse.floorTemps[endFloor] > 105) {
             coolCompartmentGas(endHouse.floorTemps, endFloor, 0.28 * (stepDt / 0.016));
           }
@@ -3137,20 +3197,13 @@ function handleDuelEvents(events) {
             spawnParticle('ripple', new THREE.Vector3(ev.endX, endFloor * FLOOR_HEIGHT + wd + 0.015, ev.endZ), new THREE.Vector3(), endFloor, 0.48, 1.0, endHouseIdx);
           }
         } else {
-          outdoorWater.addWaterAt(ev.endX, ev.endZ, waterAmt, {
-            impulse: 0.8,
-            radius: 0.85,
-            dirX: streamDir.x,
-            dirZ: streamDir.z
-          });
+          outdoorWater.addWaterAt(ev.endX, ev.endZ, waterAmt, { impulse: 0.8, radius: 0.85, dirX: streamDir.x, dirZ: streamDir.z });
           if (Math.random() < 0.3) {
             const surfY = outdoorWater.getSurfaceYAt(ev.endX, ev.endZ);
             spawnParticle('ripple', new THREE.Vector3(ev.endX, surfY + 0.015, ev.endZ), new THREE.Vector3(), -1, 0.55, 1.0, -1);
           }
         }
         physics.applyDirectionalImpulse(endPt, streamDir, 1.8, 0.95 * (stepDt / 0.016));
-
-        // Wet, cool, and extinguish burning furniture along the watergun stream!
         for (let fi = 0; fi < flammables.length; fi++) {
           const item = flammables[fi];
           if (item.shattered) continue;
@@ -3159,15 +3212,7 @@ function handleDuelEvents(events) {
             if (item.burning || item.temp > 120) {
               item.temp = Math.max(22, item.temp - 260 * stepDt);
               if (Math.random() < 0.45) {
-                spawnParticle(
-                  'steam',
-                  item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)),
-                  new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7),
-                  item.floor,
-                  0.68,
-                  1.0,
-                  item.houseIndex
-                );
+                spawnParticle('steam', item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7), item.floor, 0.68, 1.0, item.houseIndex);
                 audio.playSteamHiss();
               }
               if (item.temp < 145) item.burning = false;
@@ -3175,29 +3220,40 @@ function handleDuelEvents(events) {
           }
         }
       }
-    } else if (ev.type === 'ko') {
+    } else if (ev.type === 'kill') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
-      duelVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfef08a, 4.5);
-      for (let k = 0; k < 20; k++) {
-        spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 6.0, 1.5 + Math.random() * 3.5, (Math.random() - 0.5) * 6.0), 0, 0.15, 1.3, -1);
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfef08a, 3.4);
+      for (let k = 0; k < 14; k++) {
+        spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 5.2, 1.4 + Math.random() * 3.0, (Math.random() - 0.5) * 5.2), 0, 0.14, 1.2, -1);
+      }
+      addCameraShake(0.32);
+    } else if (ev.type === 'fighter_respawn') {
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, 0x38bdf8, 2.5);
+    } else if (ev.type === 'match_over') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfacc15, 5.4);
+      for (let k = 0; k < 26; k++) {
+        spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 6.5, 2.0 + Math.random() * 4.0, (Math.random() - 0.5) * 6.5), 0, 0.16, 1.4, -1);
       }
       audio.playExplosion();
-      addCameraShake(0.62);
+      addCameraShake(0.65);
+      showDisasterHint(ev.message, 4500);
     }
   }
 }
 
-function stepDuelMode(dt, elapsed) {
-  if (gameMode !== GAME_MODES.DUEL || !activeDuel) return;
-  const env = buildDuelEnvSnapshot();
-  const events = stepDuel(activeDuel, dt, env);
+function stepDeathmatchMode(dt, elapsed) {
+  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return;
+  const env = buildDeathmatchEnvSnapshot();
+  const events = stepDeathmatch(activeDeathmatch, dt, env);
   if (events.length > 0) {
-    handleDuelEvents(events);
+    handleDeathmatchEvents(events);
   }
 
   // Emit live burning / wet particles from fighters
-  for (let i = 0; i < activeDuel.fighters.length; i++) {
-    const f = activeDuel.fighters[i];
+  for (let i = 0; i < activeDeathmatch.fighters.length; i++) {
+    const f = activeDeathmatch.fighters[i];
+    if (f.state === 'ko') continue;
     if (f.burnTimer > 0 && Math.random() < Math.min(0.65, dt * 28)) {
       spawnParticle(
         Math.random() < 0.75 ? 'fire' : 'smoke',
@@ -3221,60 +3277,94 @@ function stepDuelMode(dt, elapsed) {
     }
   }
 
-  // Auto-rematch shortly after a KO
-  if (activeDuel.koState && activeDuel.koState.timer >= activeDuel.koState.rematchDelay) {
-    startDuelRematch();
+  // Emit smoke/fire trails behind flying RPG rockets & sparks from live grenades!
+  for (let i = 0; i < activeDeathmatch.projectiles.length; i++) {
+    const p = activeDeathmatch.projectiles[i];
+    if (p.kind === 'rocket') {
+      spawnParticle('smoke', new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.5 + Math.random() * 0.5, (Math.random() - 0.5) * 0.6), 0, 0.55, 0.9, -1);
+      if (Math.random() < 0.7) {
+        spawnParticle('fire', new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3(-p.vx * 0.12, 0.3, -p.vz * 0.12), 0, 0.32, 1.2, -1);
+      }
+    } else if (p.kind === 'grenade' && Math.random() < 0.45) {
+      spawnParticle('spark', new THREE.Vector3(p.x, p.y + 0.12, p.z), new THREE.Vector3((Math.random() - 0.5) * 1.4, 1.2 + Math.random() * 1.0, (Math.random() - 0.5) * 1.4), 0, 0.09, 1.0, -1);
+    }
+  }
+
+  // Auto-restart a new 30-kill Deathmatch after victory celebration
+  if (activeDeathmatch.matchOver && activeDeathmatch.matchOver.timer >= activeDeathmatch.matchOver.rematchDelay) {
+    startDeathmatchRestart();
     return;
   }
 
-  duelVisuals.sync(activeDuel, elapsed, dt);
-  syncDuelHud(false);
+  dmVisuals.sync(activeDeathmatch, elapsed, dt);
+  syncDeathmatchHud(false);
 
-  // Smooth cinematic follow camera framing both fighters + destructible backdrop
-  if (duelFollowCam && !(tool === 'orbit' && isPointerDown)) {
-    const f0 = activeDuel.fighters[0];
-    const f1 = activeDuel.fighters[1];
-    const midX = (f0.x + f1.x) * 0.5;
-    const midY = (f0.y + f1.y) * 0.5 + 1.05;
-    const midZ = (f0.z + f1.z) * 0.5;
-    const sep = Math.hypot(f1.x - f0.x, f1.z - f0.z);
-    const camDist = Math.max(9.5, Math.min(20.0, 8.8 + sep * 0.92));
-    const camHeight = Math.max(4.6, Math.min(9.5, 4.4 + sep * 0.28 + Math.max(0, midY - 1.0) * 0.55));
-    _duelCamDesiredTarget.set(midX, midY, midZ - 0.6);
-    _duelCamDesiredPos.set(midX - 1.6, camHeight, midZ + camDist);
-    const alpha = 1 - Math.exp(-3.4 * dt);
-    controls.target.lerp(_duelCamDesiredTarget, alpha);
-    camera.position.lerp(_duelCamDesiredPos, alpha);
+  // Smooth cinematic follow camera framing living Deathmatch combatants
+  if (dmFollowCam && !(tool === 'orbit' && isPointerDown)) {
+    const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
+    const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let sumX = 0, sumY = 0, sumZ = 0;
+    for (let i = 0; i < pool.length; i++) {
+      const f = pool[i];
+      sumX += f.x;
+      sumY += f.y;
+      sumZ += f.z;
+      if (f.x < minX) minX = f.x;
+      if (f.x > maxX) maxX = f.x;
+      if (f.z < minZ) minZ = f.z;
+      if (f.z > maxZ) maxZ = f.z;
+    }
+    const midX = sumX / pool.length;
+    const midY = sumY / pool.length + 1.05;
+    const midZ = sumZ / pool.length;
+    const spread = Math.hypot(maxX - minX, maxZ - minZ);
+    const camDist = Math.max(11.0, Math.min(24.0, 9.6 + spread * 0.72));
+    const camHeight = Math.max(5.4, Math.min(11.5, 4.8 + spread * 0.24 + Math.max(0, midY - 1.0) * 0.55));
+    _dmCamDesiredTarget.set(midX, midY, midZ - 0.6);
+    _dmCamDesiredPos.set(midX - 1.6, camHeight, midZ + camDist);
+    const alpha = 1 - Math.exp(-3.2 * dt);
+    controls.target.lerp(_dmCamDesiredTarget, alpha);
+    camera.position.lerp(_dmCamDesiredPos, alpha);
   }
 }
 
-function dropDuelWeaponOnGround(weaponType, x = null, z = null) {
-  if (gameMode !== GAME_MODES.DUEL || !activeDuel) return null;
-  const f0 = activeDuel.fighters[0];
-  const f1 = activeDuel.fighters[1];
-  const midX = (f0.x + f1.x) * 0.5;
-  const midZ = Math.max(4.0, (f0.z + f1.z) * 0.5);
-  const wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 3.6;
-  const wz = Number.isFinite(z) ? z : Math.max(3.6, midZ + (Math.random() - 0.5) * 2.8);
+function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
+  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return null;
+  const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
+  const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
+  let midX = activeDeathmatch.anchorX;
+  let midZ = activeDeathmatch.anchorZ;
+  if (pool.length > 0) {
+    midX = pool.reduce((s, f) => s + f.x, 0) / pool.length;
+    midZ = Math.max(4.0, pool.reduce((s, f) => s + f.z, 0) / pool.length);
+  }
+  const wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 5.2;
+  const wz = Number.isFinite(z) ? z : Math.max(3.6, midZ + (Math.random() - 0.5) * 3.4);
   const wy = getSupportingFloorY(wx, 1.0, wz);
-  const w = spawnDuelWeapon(activeDuel, weaponType, wx, wy + 1.1, wz);
+  const w = spawnDeathmatchWeapon(activeDeathmatch, weaponType, wx, wy + 1.1, wz);
   if (w) {
     w.grounded = false;
-    const isFlame = w.type === WEAPON_TYPES.FLAMETHROWER;
-    duelVisuals.spawnShockwave(w.x, Math.max(-0.15, wy), w.z, isFlame ? 0xf97316 : 0x38bdf8, 2.2);
+    const spec = WEAPON_SPECS[w.type];
+    dmVisuals.spawnShockwave(w.x, Math.max(-0.15, wy), w.z, spec?.colorHex ?? 0x38bdf8, 2.2);
     audio.playWeaponPickup(w.type);
-    duelVisuals.sync(activeDuel, simTime, 0);
-    showDisasterHint(isFlame ? '🔥 Dropped Flamethrower on the ground!' : '💦 Dropped Watergun on the ground!', 1500);
+    dmVisuals.sync(activeDeathmatch, simTime, 0);
+    showDisasterHint(`${spec?.icon || '🔫'} Dropped ${spec?.name || w.name} on the ground!`, 1500);
   }
   return w;
 }
 
 document.getElementById('btn-mode-sandbox')?.addEventListener('click', () => setGameMode(GAME_MODES.SANDBOX));
-document.getElementById('btn-mode-duel')?.addEventListener('click', () => setGameMode(GAME_MODES.DUEL));
-_duelFollowBtn?.addEventListener('click', () => setDuelFollowCam(!duelFollowCam));
-document.getElementById('btn-duel-drop-flamer')?.addEventListener('click', () => dropDuelWeaponOnGround(WEAPON_TYPES.FLAMETHROWER));
-document.getElementById('btn-duel-drop-watergun')?.addEventListener('click', () => dropDuelWeaponOnGround(WEAPON_TYPES.WATERGUN));
-document.getElementById('btn-duel-rematch')?.addEventListener('click', () => startDuelRematch());
+document.getElementById('btn-mode-deathmatch')?.addEventListener('click', () => setGameMode(GAME_MODES.DEATHMATCH));
+_dmFollowBtn?.addEventListener('click', () => setDeathmatchFollowCam(!dmFollowCam));
+document.getElementById('btn-dm-drop-flamer')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.FLAMETHROWER));
+document.getElementById('btn-dm-drop-rpg')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.RPG));
+document.getElementById('btn-dm-drop-watergun')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.WATERGUN));
+document.getElementById('btn-dm-drop-pistol')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.PISTOL));
+document.getElementById('btn-dm-drop-rifle')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.ASSAULT_RIFLE));
+document.getElementById('btn-dm-drop-grenade')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.GRENADE));
+document.getElementById('btn-dm-drop-sniper')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.SNIPER_RIFLE));
+document.getElementById('btn-dm-restart')?.addEventListener('click', () => startDeathmatchRestart());
 
 function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = false) {
   if (tool === 'orbit') return;
@@ -4980,7 +5070,7 @@ function stepSimulation(dt, elapsed) {
   const quakeIntensity = stepEarthquakeDisaster(dt, elapsed);
   const meteorFlash = stepMeteors(dt, elapsed);
   const totalTornadoIntensity = stepTornadoes(dt, elapsed, { floodIntensity, meteorFlash });
-  stepDuelMode(dt, elapsed);
+  stepDeathmatchMode(dt, elapsed);
 
   // 1. Step 3D shallow-water wave grids, stairwell cascades, exterior spilloffs & outdoor neighborhood water
   if ((waterSyncFrame++ & 7) === 0) {
@@ -5992,18 +6082,18 @@ function stepSimulation(dt, elapsed) {
     particlePools.dust.material.uniforms.uFireGlow.value = normalizedFireGlow;
   }
 
-  let duelFlamerAudioBoost = 0;
-  let duelWatergunSpraying = false;
-  if (gameMode === GAME_MODES.DUEL && activeDuel) {
-    for (let i = 0; i < activeDuel.fighters.length; i++) {
-      const f = activeDuel.fighters[i];
+  let dmFlamerAudioBoost = 0;
+  let dmWatergunSpraying = false;
+  if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+    for (let i = 0; i < activeDeathmatch.fighters.length; i++) {
+      const f = activeDeathmatch.fighters[i];
       if (f.firingWeapon && f.weapon) {
-        if (f.weapon.type === WEAPON_TYPES.FLAMETHROWER) duelFlamerAudioBoost += 2.2;
-        else duelWatergunSpraying = true;
+        if (f.weapon.type === WEAPON_TYPES.FLAMETHROWER) dmFlamerAudioBoost += 2.2;
+        else if (f.weapon.type === WEAPON_TYPES.WATERGUN) dmWatergunSpraying = true;
       }
     }
   }
-  audio.update(totalActiveFires + duelFlamerAudioBoost, (isPointerDown && tool === 'water') || duelWatergunSpraying, totalWaterfallFlow * 18.0, totalTornadoIntensity, floodIntensity, quakeIntensity);
+  audio.update(totalActiveFires + dmFlamerAudioBoost, (isPointerDown && tool === 'water') || dmWatergunSpraying, totalWaterfallFlow * 18.0, totalTornadoIntensity, floodIntensity, quakeIntensity);
 
   // Step GPU-instanced tumbling jagged glass shards (1 draw call, swap-remove on expiry)
   for (let i = debrisShards.length - 1; i >= 0; i--) {
@@ -6730,15 +6820,23 @@ window.__firesim = {
     return {
       simTime: Number(simTime.toFixed(3)),
       gameMode,
-      duel: activeDuel ? {
-        active: activeDuel.active,
-        round: activeDuel.round,
-        scores: [...activeDuel.scores],
-        elapsed: Number(activeDuel.elapsed.toFixed(2)),
-        ko: activeDuel.koState ? { winnerId: activeDuel.koState.winnerId, loserId: activeDuel.koState.loserId, message: activeDuel.koState.message } : null,
-        commentary: activeDuel.lastCommentary,
-        projectileCount: activeDuel.projectiles.length,
-        weapons: (activeDuel.weapons || []).map((w) => ({
+      deathmatch: activeDeathmatch ? {
+        active: activeDeathmatch.active,
+        matchNumber: activeDeathmatch.matchNumber,
+        killLimit: activeDeathmatch.killLimit,
+        kills: [...activeDeathmatch.kills],
+        totalKills: activeDeathmatch.totalKills,
+        elapsed: Number(activeDeathmatch.elapsed.toFixed(2)),
+        matchOver: activeDeathmatch.matchOver ? {
+          winnerId: activeDeathmatch.matchOver.winnerId,
+          winnerName: activeDeathmatch.matchOver.winnerName,
+          kills: activeDeathmatch.matchOver.kills,
+          killLimit: activeDeathmatch.matchOver.killLimit,
+          message: activeDeathmatch.matchOver.message
+        } : null,
+        commentary: activeDeathmatch.lastCommentary,
+        projectileCount: activeDeathmatch.projectiles.length,
+        weapons: (activeDeathmatch.weapons || []).map((w) => ({
           id: w.id,
           type: w.type,
           name: w.name,
@@ -6748,11 +6846,14 @@ window.__firesim = {
           ammo: Number(w.ammo.toFixed(1)),
           heldBy: w.heldBy
         })),
-        stats: { ...activeDuel.stats },
-        fighters: activeDuel.fighters.map((f) => ({
+        stats: { ...activeDeathmatch.stats, weaponHits: { ...activeDeathmatch.stats.weaponHits } },
+        fighters: activeDeathmatch.fighters.map((f) => ({
           id: f.id,
           name: f.name,
           hp: Number(f.hp.toFixed(1)),
+          kills: f.kills,
+          deaths: f.deaths,
+          streak: f.streak,
           stamina: Number(f.stamina.toFixed(1)),
           state: f.state,
           actionLabel: f.actionLabel,
@@ -6978,19 +7079,19 @@ window.__firesim = {
     composer.render();
     return res;
   },
-  rematchDuel(options = {}) {
-    startDuelRematch(options);
+  restartDeathmatch(options = {}) {
+    startDeathmatchRestart(options);
     composer.render();
-    return this.getMetrics().duel;
+    return this.getMetrics().deathmatch;
   },
-  spawnDuelWeapon(type = WEAPON_TYPES.FLAMETHROWER, x = null, z = null) {
-    const w = dropDuelWeaponOnGround(type, x, z);
+  spawnDeathmatchWeapon(type = WEAPON_TYPES.ASSAULT_RIFLE, x = null, z = null) {
+    const w = dropDeathmatchWeaponOnGround(type, x, z);
     composer.render();
     return w ? { id: w.id, type: w.type, x: w.x, y: w.y, z: w.z, ammo: w.ammo } : null;
   },
-  setDuelFollowCam(enabled = true) {
-    setDuelFollowCam(enabled);
-    return duelFollowCam;
+  setDeathmatchFollowCam(enabled = true) {
+    setDeathmatchFollowCam(enabled);
+    return dmFollowCam;
   },
   step(dt = 0.016, steps = 1) {
     for (let i = 0; i < steps; i++) {

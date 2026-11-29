@@ -29,6 +29,7 @@ export class FireAudioEngine {
     this.lastCeramicTime = 0;
     this.lastCollapseTime = 0;
     this.lastFlamerTime = 0;
+    this.lastGunshotTime = 0;
     this._mutedApplied = false;
     this._prev = {
       fire: -1,
@@ -642,15 +643,18 @@ export class FireAudioEngine {
     if (!this.initialized || !this.ctx || this.muted) return;
     const now = this.ctx.currentTime;
     const isWater = weaponType === 'watergun';
+    const isHeavy = weaponType === 'rpg' || weaponType === 'sniper_rifle';
 
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    osc.type = isWater ? 'triangle' : 'sawtooth';
-    osc.frequency.setValueAtTime(isWater ? 520 : 280, now);
-    osc.frequency.exponentialRampToValueAtTime(isWater ? 880 : 480, now + 0.11);
+    osc.type = isWater ? 'triangle' : (isHeavy ? 'square' : 'sawtooth');
+    const startFreq = isWater ? 520 : (isHeavy ? 185 : 310);
+    const endFreq = isWater ? 880 : (isHeavy ? 360 : 560);
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.11);
     const filt = this.ctx.createBiquadFilter();
     filt.type = 'lowpass';
-    filt.frequency.value = isWater ? 2400 : 1200;
+    filt.frequency.value = isWater ? 2400 : 1400;
     g.gain.setValueAtTime(0.11, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
     osc.connect(filt).connect(g);
@@ -682,5 +686,100 @@ export class FireAudioEngine {
     const p = this._connectOutput(g, pan);
     this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
     src.start(now, Math.random() * 2.8, 0.30);
+  }
+
+  playGunshot(weaponType = 'pistol', pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const minGap = weaponType === 'assault_rifle' ? 0.05 : 0.09;
+    if (now - this.lastGunshotTime < minGap) return;
+    this.lastGunshotTime = now;
+
+    const isSniper = weaponType === 'sniper_rifle';
+    const isRifle = weaponType === 'assault_rifle';
+    const dur = isSniper ? 0.36 : (isRifle ? 0.14 : 0.16);
+
+    // Filtered noise crack
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isSniper ? 1650 : (isRifle ? 1200 : 1900), now);
+    bp.frequency.exponentialRampToValueAtTime(isSniper ? 260 : 480, now + dur);
+    bp.Q.value = isSniper ? 0.7 : 1.1;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(isSniper ? 0.34 : (isRifle ? 0.18 : 0.2), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp).connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
+    src.start(now, Math.random() * 2.5, dur + 0.02);
+
+    // Low punchy chamber thump
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isSniper ? 180 : 145, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + (isSniper ? 0.22 : 0.09));
+    og.gain.setValueAtTime(isSniper ? 0.32 : 0.14, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + (isSniper ? 0.24 : 0.1));
+    osc.connect(og);
+    const op = this._connectOutput(og, pan);
+    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
+    osc.start(now);
+    osc.stop(now + (isSniper ? 0.25 : 0.11));
+  }
+
+  playRocketLaunch(pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(280, now);
+    bp.frequency.exponentialRampToValueAtTime(980, now + 0.14);
+    bp.frequency.exponentialRampToValueAtTime(240, now + 0.44);
+    bp.Q.value = 0.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.04, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    src.connect(bp).connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
+    src.start(now, Math.random() * 2.2, 0.48);
+
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.24);
+    og.gain.setValueAtTime(0.22, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(og);
+    const op = this._connectOutput(og, pan);
+    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
+  playGrenadeBounce(pan = 0) {
+    if (!this.initialized || !this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1480 + Math.random() * 240, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.07);
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(osc, p ? [osc, g, p] : [osc, g]);
+    osc.start(now);
+    osc.stop(now + 0.09);
   }
 }

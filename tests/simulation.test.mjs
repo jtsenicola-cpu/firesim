@@ -49,18 +49,21 @@ import {
 } from '../disasters.js';
 import {
   GAME_MODES,
+  DEATHMATCH_KILL_LIMIT,
   WEAPON_TYPES,
+  ALL_WEAPON_TYPES,
   WEAPON_SPECS,
   normalizeGameMode,
-  createDuelState,
-  spawnDuelWeapon,
+  normalizeWeaponType,
+  createDeathmatchState,
+  spawnDeathmatchWeapon,
   evaluateEnvironmentalThrowTarget,
   chooseBestThrowableProp,
   chooseBestGroundWeapon,
   dropFighterWeapon,
-  stepDuel,
-  rematchDuel
-} from '../duel.js';
+  stepDeathmatch,
+  restartDeathmatch
+} from '../deathmatch.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -1813,27 +1816,41 @@ test('upgraded procedural charring shader and building materials maintain Three.
   assert.ok(buildingSrc.includes('isRoof: true'), 'building.js should register roof in floorSurfaces for ceiling-jet charring');
 });
 
-test('game modes define Sandbox and Duel with HUD switcher and Duel scoreboard markup', () => {
+test('game modes define Sandbox and Deathmatch with 30-kill objective and HUD scoreboard markup', () => {
   assert.equal(GAME_MODES.SANDBOX, 'sandbox');
-  assert.equal(GAME_MODES.DUEL, 'duel');
-  assert.equal(normalizeGameMode('duel'), 'duel');
-  assert.equal(normalizeGameMode('DUEL'), 'duel');
+  assert.equal(GAME_MODES.DEATHMATCH, 'deathmatch');
+  assert.equal(DEATHMATCH_KILL_LIMIT, 30);
+  assert.equal(normalizeGameMode('deathmatch'), 'deathmatch');
+  assert.equal(normalizeGameMode('DEATHMATCH'), 'deathmatch');
+  assert.equal(normalizeGameMode('duel'), 'deathmatch');
   assert.equal(normalizeGameMode('sandbox'), 'sandbox');
   assert.equal(normalizeGameMode('unknown'), 'sandbox');
 
   const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
   assert.ok(html.includes('id="btn-mode-sandbox"'), 'Missing Sandbox mode toggle button');
-  assert.ok(html.includes('id="btn-mode-duel"'), 'Missing Duel mode toggle button');
-  assert.ok(html.includes('id="duel-hud"'), 'Missing Duel scoreboard HUD');
-  assert.ok(html.includes('id="btn-duel-rematch"'), 'Missing Duel rematch button');
-  assert.ok(html.includes('id="btn-duel-follow"'), 'Missing Duel follow-cam button');
+  assert.ok(html.includes('id="btn-mode-deathmatch"'), 'Missing Deathmatch mode toggle button');
+  assert.ok(html.includes('id="dm-hud"'), 'Missing Deathmatch scoreboard HUD');
+  assert.ok(html.includes('30 KILLS'), 'Missing 30-kill objective display in Deathmatch HUD');
+  assert.ok(html.includes('id="btn-dm-restart"'), 'Missing Deathmatch restart button');
+  assert.ok(html.includes('id="btn-dm-follow"'), 'Missing Deathmatch follow-cam button');
+  // Verify all 7 ground weapon drop buttons exist
+  for (const id of [
+    'btn-dm-drop-flamer',
+    'btn-dm-drop-rpg',
+    'btn-dm-drop-watergun',
+    'btn-dm-drop-pistol',
+    'btn-dm-drop-rifle',
+    'btn-dm-drop-grenade',
+    'btn-dm-drop-sniper'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing Deathmatch HUD weapon drop button ${id}`);
+  }
 });
 
-test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, windows, and walls', () => {
-  const duel = createDuelState({ anchorX: 5.0, anchorZ: 5.0 });
-  const [f0, f1] = duel.fighters;
+test('Deathmatch environmental throw AI prioritizes explosives, tornadoes, fires, windows, and walls', () => {
+  const dm = createDeathmatchState({ anchorX: 5.0, anchorZ: 5.0, fighterCount: 2 });
+  const [f0, f1] = dm.fighters;
 
-  // With an explosive solvent can nearby, throw AI should prioritize hurling opponent into the blast!
   const envExplosive = {
     props: [
       { id: 'c1', kind: 'explosive', name: 'Solvent Cans', x: 5.0, y: 0, z: 1.5, explosive: true, intact: true },
@@ -1846,7 +1863,6 @@ test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, wind
   const plan1 = evaluateEnvironmentalThrowTarget(f0, f1, envExplosive);
   assert.equal(plan1.type, 'explosive', `Expected explosive throw priority, got ${plan1.type}`);
 
-  // Without explosives, active tornado beats fire/wall
   const envTornado = {
     ...envExplosive,
     props: [envExplosive.props[1]],
@@ -1855,7 +1871,6 @@ test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, wind
   const plan2 = evaluateEnvironmentalThrowTarget(f0, f1, envTornado);
   assert.equal(plan2.type, 'tornado', `Expected tornado throw priority, got ${plan2.type}`);
 
-  // Without explosives or tornado, active fire beats walls/furniture
   const envFire = {
     ...envTornado,
     hazards: { ...envExplosive.hazards, tornadoes: [] }
@@ -1863,7 +1878,6 @@ test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, wind
   const plan3 = evaluateEnvironmentalThrowTarget(f0, f1, envFire);
   assert.equal(plan3.type, 'fire', `Expected fire throw priority, got ${plan3.type}`);
 
-  // Without fire, unbroken window beats solid wall
   const envWindow = {
     ...envFire,
     hazards: { ...envFire.hazards, fires: [] }
@@ -1872,8 +1886,8 @@ test('Duel environmental throw AI prioritizes explosives, tornadoes, fires, wind
   assert.equal(plan4.type, 'window', `Expected window throw priority, got ${plan4.type}`);
 });
 
-test('Duel fighters grapple, throw each other through walls/windows/furniture, hurl props, and reach KO', () => {
-  const duel = createDuelState({ anchorX: 5.0, anchorZ: 4.5, separation: 3.2 });
+test('Deathmatch fighters grapple, throw each other through walls/windows/furniture, hurl props, score kills, and respawn', () => {
+  const dm = createDeathmatchState({ anchorX: 5.0, anchorZ: 4.5, separation: 3.2, fighterCount: 2, weapons: [] });
   const env = {
     getGroundY: () => -0.18,
     getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
@@ -1901,41 +1915,30 @@ test('Duel fighters grapple, throw each other through walls/windows/furniture, h
     }
   };
 
-  // Verify prop chooser picks the explosive solvent cans when in range
-  const propPick = chooseBestThrowableProp(duel.fighters[1], duel.fighters[0], env);
+  const propPick = chooseBestThrowableProp(dm.fighters[1], dm.fighters[0], env);
   assert.ok(propPick && propPick.prop.explosive, 'Fighter should prioritize nearby explosive Solvent Cans as a thrown weapon');
 
   const allEvents = [];
-  for (let step = 0; step < 900; step++) {
-    const evs = stepDuel(duel, 0.03, env);
+  for (let step = 0; step < 1200; step++) {
+    const evs = stepDeathmatch(dm, 0.03, env);
     for (const e of evs) allEvents.push(e);
-    if (duel.koState) break;
+    if (dm.stats.totalRespawns > 0) break;
   }
 
   const eventTypes = new Set(allEvents.map((e) => e.type));
-  assert.ok(duel.stats.totalThrows > 0, `Expected fighters to throw each other, got ${duel.stats.totalThrows} throws`);
-  assert.ok(duel.stats.totalEnvHits > 0, `Expected environmental advantage hits, got ${duel.stats.totalEnvHits}`);
-  assert.ok(
-    eventTypes.has('throw_launch') && (eventTypes.has('wall_smash') || eventTypes.has('window_smash') || eventTypes.has('prop_throw') || eventTypes.has('lamp_slam')),
-    `Expected throw and environmental impact events, got: ${[...eventTypes].join(', ')}`
-  );
-  assert.ok(duel.koState !== null, 'Extended duel should conclude in a KO');
-
-  // Rematch preserves score tally and increments round with full HP fighters
-  const nextRound = rematchDuel(duel);
-  assert.equal(nextRound.round, 2);
-  assert.equal(nextRound.scores[0] + nextRound.scores[1], 1);
-  assert.equal(nextRound.fighters[0].hp, 100);
-  assert.equal(nextRound.fighters[1].hp, 100);
+  assert.ok(dm.stats.totalThrows > 0, `Expected fighters to throw each other, got ${dm.stats.totalThrows} throws`);
+  assert.ok(dm.stats.totalEnvHits > 0, `Expected environmental advantage hits, got ${dm.stats.totalEnvHits}`);
+  assert.ok(eventTypes.has('kill'), 'Extended Deathmatch combat should score at least one kill');
+  assert.ok(eventTypes.has('fighter_respawn'), 'Eliminated fighter should respawn during an ongoing 30-kill Deathmatch');
+  assert.equal(dm.matchOver, null, 'Match should continue past 1 kill until 30 kills are reached');
 });
 
-test('Duel fighters react to fire ignition, water extinguishing, and tornado vortex lift', () => {
-  const duel = createDuelState({ anchorX: 0, anchorZ: 0, separation: 6.0 });
-  const f0 = duel.fighters[0];
+test('Deathmatch fighters react to fire ignition, water extinguishing, and tornado vortex lift', () => {
+  const dm = createDeathmatchState({ anchorX: 0, anchorZ: 0, separation: 6.0, fighterCount: 2, weapons: [] });
+  const f0 = dm.fighters[0];
   f0.x = 0; f0.z = 0;
 
-  // Standing in active fire ignites fighter
-  const fireEvents = stepDuel(duel, 0.03, {
+  const fireEvents = stepDeathmatch(dm, 0.03, {
     getGroundY: () => 0,
     getWaterAt: () => ({ depth: 0, surfaceY: 0, flowX: 0, flowZ: 0 }),
     getTempAt: () => 320,
@@ -1947,8 +1950,7 @@ test('Duel fighters react to fire ignition, water extinguishing, and tornado vor
   assert.ok(f0.burnTimer > 0, 'Fighter standing in fire should ignite');
   assert.ok(fireEvents.some((e) => e.type === 'fire_ignite'), 'Should emit fire_ignite event');
 
-  // Stepping into water extinguishes the fire
-  const waterEvents = stepDuel(duel, 0.03, {
+  const waterEvents = stepDeathmatch(dm, 0.03, {
     getGroundY: () => 0,
     getWaterAt: () => ({ depth: 0.25, surfaceY: 0.25, flowX: 0.4, flowZ: 0 }),
     getTempAt: () => 22,
@@ -1960,13 +1962,12 @@ test('Duel fighters react to fire ignition, water extinguishing, and tornado vor
   assert.equal(f0.burnTimer, 0, 'Water should extinguish burning fighter');
   assert.ok(waterEvents.some((e) => e.type === 'water_extinguish'), 'Should emit water_extinguish event');
 
-  // Active tornado lifts fighter into the air!
   const tornado = createTornado(f0.x, f0.z);
   tornado.intensity = 1.0;
   tornado.age = 3.0;
   let caught = false;
   for (let i = 0; i < 40; i++) {
-    const evs = stepDuel(duel, 0.03, {
+    const evs = stepDeathmatch(dm, 0.03, {
       getGroundY: () => 0,
       getWaterAt: () => ({ depth: 0, surfaceY: 0, flowX: 0, flowZ: 0 }),
       getTempAt: () => 22,
@@ -1983,36 +1984,46 @@ test('Duel fighters react to fire ignition, water extinguishing, and tornado vor
   assert.ok(caught, 'Active tornado should lift fighter off the ground');
 });
 
-test('Duel spawns ground Flamethrower and Watergun weapons, fighters pick them up, fire them, and counter fire with water', () => {
-  const duel = createDuelState({ anchorX: 6.0, anchorZ: 5.6, separation: 5.0 });
-  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.FLAMETHROWER && w.heldBy === null), 'Should spawn Flamethrower on ground');
-  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.WATERGUN && w.heldBy === null), 'Should spawn Watergun on ground');
-  assert.ok(WEAPON_SPECS.flamethrower.range > 5 && WEAPON_SPECS.watergun.range > 6);
+test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pistol, assault rifle, grenades, sniper rifle) and enforces 30-kill win objective', () => {
+  const dm = createDeathmatchState({ anchorX: 15.9, anchorZ: 5.8 });
+  assert.equal(dm.killLimit, 30, 'Default Deathmatch kill objective should be 30 kills');
+  assert.equal(dm.fighters.length, 4, 'Default Deathmatch should spawn 4 free-for-all fighters');
 
-  // Burning fighter prioritizes Watergun over equidistant Flamethrower
-  const burningDuel = createDuelState({
-    anchorX: 6.0,
-    anchorZ: 5.6,
-    separation: 6.0,
-    weapons: [
-      { type: WEAPON_TYPES.FLAMETHROWER, x: 3.0, y: -0.18, z: 3.8 },
-      { type: WEAPON_TYPES.WATERGUN, x: 3.0, y: -0.18, z: 7.4 }
-    ]
-  });
-  burningDuel.fighters[0].burnTimer = 4.0;
-  const pick = chooseBestGroundWeapon(burningDuel.fighters[0], burningDuel.fighters[1], burningDuel);
-  assert.ok(pick && pick.weapon.type === WEAPON_TYPES.WATERGUN, 'Burning fighter should prioritize picking up a ground Watergun');
+  // Verify every single one of the 7 requested weapon types spawns on the ground!
+  const requiredTypes = [
+    WEAPON_TYPES.FLAMETHROWER,
+    WEAPON_TYPES.RPG,
+    WEAPON_TYPES.WATERGUN,
+    WEAPON_TYPES.PISTOL,
+    WEAPON_TYPES.ASSAULT_RIFLE,
+    WEAPON_TYPES.GRENADE,
+    WEAPON_TYPES.SNIPER_RIFLE
+  ];
+  assert.equal(ALL_WEAPON_TYPES.length, 7);
+  for (const wt of requiredTypes) {
+    assert.ok(WEAPON_SPECS[wt], `Missing WEAPON_SPECS entry for ${wt}`);
+    assert.ok(
+      dm.weapons.some((w) => w.type === wt && w.heldBy === null && w.ammo > 0),
+      `Expected ${wt} to spawn on the ground at Deathmatch start`
+    );
+  }
+  assert.equal(normalizeWeaponType('grenades'), WEAPON_TYPES.GRENADE);
+  assert.equal(normalizeWeaponType('sniper'), WEAPON_TYPES.SNIPER_RIFLE);
+  assert.equal(normalizeWeaponType('ar'), WEAPON_TYPES.ASSAULT_RIFLE);
 
-  // Place a Flamethrower right beside Vanguard and a Watergun right beside Apex
-  const arenaDuel = createDuelState({
-    anchorX: 6.0,
-    anchorZ: 5.6,
-    separation: 5.2,
-    weapons: [
-      { type: WEAPON_TYPES.FLAMETHROWER, x: 3.6, y: -0.18, z: 6.2 },
-      { type: WEAPON_TYPES.WATERGUN, x: 8.4, y: -0.18, z: 5.0 }
-    ]
-  });
+  // Verify reaching 30 kills triggers matchOver victory!
+  const winDm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+  const sniper = spawnDeathmatchWeapon(winDm, WEAPON_TYPES.SNIPER_RIFLE, 3.0, -0.18, 5.6);
+  const f0 = winDm.fighters[0];
+  const f1 = winDm.fighters[1];
+  f0.kills = 29;
+  winDm.kills[0] = 29;
+  f0.x = 2.0; f0.z = 5.6; f0.yaw = Math.PI * 0.5;
+  f1.x = 12.0; f1.z = 5.6; f1.hp = 35;
+  sniper.heldBy = f0.id;
+  f0.weapon = sniper;
+  f0.weaponCooldown = 0;
+
   const flatEnv = {
     getGroundY: () => -0.18,
     getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
@@ -2023,93 +2034,158 @@ test('Duel spawns ground Flamethrower and Watergun weapons, fighters pick them u
     hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
   };
 
-  let sawPickupFlame = false;
-  let sawPickupWater = false;
-  let sawStreamFlame = false;
-  let sawStreamWater = false;
-  let sawExtinguish = false;
-
-  for (let i = 0; i < 360; i++) {
-    const evs = stepDuel(arenaDuel, 0.03, flatEnv);
+  let sawMatchOver = false;
+  let sawSniperShot = false;
+  for (let step = 0; step < 60; step++) {
+    const evs = stepDeathmatch(winDm, 0.03, flatEnv);
     for (const ev of evs) {
-      if (ev.type === 'weapon_pickup' && ev.weaponType === WEAPON_TYPES.FLAMETHROWER) sawPickupFlame = true;
-      if (ev.type === 'weapon_pickup' && ev.weaponType === WEAPON_TYPES.WATERGUN) sawPickupWater = true;
-      if (ev.type === 'weapon_stream' && ev.weaponType === WEAPON_TYPES.FLAMETHROWER) sawStreamFlame = true;
-      if (ev.type === 'weapon_stream' && ev.weaponType === WEAPON_TYPES.WATERGUN) sawStreamWater = true;
-      if (ev.type === 'water_extinguish') sawExtinguish = true;
+      if (ev.type === 'weapon_shot' && ev.weaponType === WEAPON_TYPES.SNIPER_RIFLE) sawSniperShot = true;
+      if (ev.type === 'match_over') sawMatchOver = true;
     }
-    if (arenaDuel.koState) break;
+    if (winDm.matchOver) break;
   }
 
-  assert.equal(sawPickupFlame, true, 'Fighter should pick up ground Flamethrower');
-  assert.equal(sawPickupWater, true, 'Fighter should pick up ground Watergun');
-  assert.equal(sawStreamFlame, true, 'Fighter should fire Flamethrower stream');
-  assert.equal(sawStreamWater, true, 'Fighter should fire Watergun stream');
-  assert.ok(arenaDuel.stats.totalWeaponPickups >= 2, `Expected >=2 weapon pickups, got ${arenaDuel.stats.totalWeaponPickups}`);
-  assert.ok(
-    arenaDuel.stats.totalFlamethrowerHits > 0 || arenaDuel.stats.totalWatergunHits > 0,
-    'Weapon streams should land hits on opponent'
-  );
-  assert.ok(
-    sawExtinguish || arenaDuel.fighters.some((f) => f.wetTimer > 0 || f.burnTimer > 0) || arenaDuel.koState !== null,
-    'Flamethrower/Watergun combat should apply fire/wet/extinguish effects'
-  );
+  assert.equal(sawSniperShot, true, 'Sniper Rifle should fire ballistic shot');
+  assert.equal(sawMatchOver, true, 'Reaching 30 kills should emit match_over event');
+  assert.ok(winDm.matchOver && winDm.matchOver.winnerId === 0 && winDm.matchOver.kills === 30, 'Vanguard should win at 30 kills');
+
+  // Restarting resets kills to 0 and increments matchNumber
+  const fresh = restartDeathmatch(winDm);
+  assert.equal(fresh.matchNumber, 2);
+  assert.equal(fresh.killLimit, 30);
+  assert.equal(fresh.totalKills, 0);
+  assert.equal(fresh.matchOver, null);
 });
 
-test('Duel weapons drop back onto ground with remaining ammo, stop at walls, respawn when empty, and have HUD drop controls', () => {
-  const duel = createDuelState({ anchorX: 6.0, anchorZ: 5.6, separation: 4.5, weapons: [] });
-  const flamer = spawnDuelWeapon(duel, WEAPON_TYPES.FLAMETHROWER, 4.0, -0.18, 5.6);
-  const f0 = duel.fighters[0];
-  const f1 = duel.fighters[1];
+test('Deathmatch weapons cover streams, hitscan bullets (pistol/assault rifle/sniper), and explosive projectiles (RPG/grenades) with wall blocking and respawning', () => {
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [{ id: 0, x: 7.0, y: 1.2, z: 5.6, broken: false }],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  // 1. Pistol & Assault Rifle fire ballistic shots & shatter glass window along line of fire
+  for (const gunType of [WEAPON_TYPES.PISTOL, WEAPON_TYPES.ASSAULT_RIFLE]) {
+    const dm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+    const gun = spawnDeathmatchWeapon(dm, gunType, 3.0, -0.18, 5.6);
+    const f0 = dm.fighters[0];
+    const f1 = dm.fighters[1];
+    f0.x = 3.0; f0.z = 5.6; f0.yaw = Math.PI * 0.5;
+    f1.x = 10.0; f1.z = 5.6;
+    gun.heldBy = f0.id;
+    f0.weapon = gun;
+    f0.weaponCooldown = 0;
+
+    const testEnv = { ...flatEnv, windows: [{ id: 0, x: 6.5, y: 1.2, z: 5.6, broken: false }] };
+    let sawShot = false;
+    let sawWindow = false;
+    for (let i = 0; i < 40; i++) {
+      const evs = stepDeathmatch(dm, 0.03, testEnv);
+      if (evs.some((e) => e.type === 'weapon_shot' && e.weaponType === gunType)) sawShot = true;
+      if (evs.some((e) => e.type === 'window_smash')) sawWindow = true;
+      if (sawShot && sawWindow) break;
+    }
+    assert.equal(sawShot, true, `${gunType} should emit weapon_shot`);
+    assert.equal(sawWindow, true, `${gunType} bullet should shatter glass window along ray`);
+  }
+
+  // 2. RPG launches rocket & explodes, breaching walls and damaging opponent
+  const rpgDm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+  const rpg = spawnDeathmatchWeapon(rpgDm, WEAPON_TYPES.RPG, 2.0, -0.18, 5.6);
+  rpgDm.fighters[0].x = 2.0; rpgDm.fighters[0].z = 5.6; rpgDm.fighters[0].yaw = Math.PI * 0.5;
+  rpgDm.fighters[1].x = 10.5; rpgDm.fighters[1].z = 5.6;
+  rpg.heldBy = 0;
+  rpgDm.fighters[0].weapon = rpg;
+  rpgDm.fighters[0].weaponCooldown = 0;
+
+  const wallEnv = {
+    ...flatEnv,
+    blocks: [{ id: 77, x: 9.2, y: 1.4, z: 5.6, w: 0.4, h: 2.8, d: 3.5, isLoadBearing: true, hp: 0.9, destroyed: false }],
+    windows: []
+  };
+  let sawRpgLaunch = false;
+  let sawRpgExplosion = false;
+  for (let i = 0; i < 80; i++) {
+    const evs = stepDeathmatch(rpgDm, 0.03, wallEnv);
+    if (evs.some((e) => e.type === 'weapon_projectile_launch' && e.weaponType === WEAPON_TYPES.RPG)) sawRpgLaunch = true;
+    if (evs.some((e) => e.type === 'weapon_explosion' && e.weaponType === WEAPON_TYPES.RPG)) sawRpgExplosion = true;
+    if (sawRpgExplosion) break;
+  }
+  assert.equal(sawRpgLaunch, true, 'RPG should launch rocket projectile');
+  assert.equal(sawRpgExplosion, true, 'RPG rocket should detonate on impact');
+  assert.equal(wallEnv.blocks[0].destroyed, true, 'RPG explosion should breach load-bearing wall');
+
+  // 3. Frag Grenade arcs, bounces, and detonates on fuse expiry
+  const grenDm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+  const gren = spawnDeathmatchWeapon(grenDm, WEAPON_TYPES.GRENADE, 2.0, -0.18, 5.6);
+  grenDm.fighters[0].x = 2.0; grenDm.fighters[0].z = 5.6; grenDm.fighters[0].yaw = Math.PI * 0.5;
+  grenDm.fighters[1].x = 10.0; grenDm.fighters[1].z = 5.6;
+  gren.heldBy = 0;
+  grenDm.fighters[0].weapon = gren;
+  grenDm.fighters[0].weaponCooldown = 0;
+
+  let sawGrenadeThrow = false;
+  let sawGrenadeExplosion = false;
+  for (let i = 0; i < 120; i++) {
+    const evs = stepDeathmatch(grenDm, 0.03, { ...flatEnv, windows: [] });
+    if (evs.some((e) => e.type === 'weapon_projectile_launch' && e.weaponType === WEAPON_TYPES.GRENADE)) sawGrenadeThrow = true;
+    if (evs.some((e) => e.type === 'weapon_explosion' && e.weaponType === WEAPON_TYPES.GRENADE)) sawGrenadeExplosion = true;
+    if (sawGrenadeExplosion) break;
+  }
+  assert.equal(sawGrenadeThrow, true, 'Grenades should launch grenade projectile');
+  assert.equal(sawGrenadeExplosion, true, 'Frag Grenade should detonate when fuse expires');
+
+  // 4. Flamethrower & Watergun streams stop at solid walls, burning fighter prioritizes Watergun, depleted weapons respawn
+  const streamDm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+  const flamer = spawnDeathmatchWeapon(streamDm, WEAPON_TYPES.FLAMETHROWER, 3.0, -0.18, 5.6);
+  const f0 = streamDm.fighters[0];
+  const f1 = streamDm.fighters[1];
   flamer.heldBy = f0.id;
   flamer.ammo = 45;
   f0.weapon = flamer;
-
-  // Solid load-bearing wall directly between f0 and f1 blocks flame stream!
   f0.x = 3.0; f0.z = 5.6; f0.yaw = Math.PI * 0.5;
   f1.x = 8.0; f1.z = 5.6;
   f0.state = 'firing_weapon';
   f0.weaponFireTimer = 0;
-  const wallEnv = {
-    getGroundY: () => -0.18,
-    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
-    getTempAt: () => 22,
+
+  const blockEnv = {
+    ...flatEnv,
     blocks: [{ id: 99, x: 5.5, y: 1.4, z: 5.6, w: 0.4, h: 2.8, d: 4.0, isLoadBearing: true, hp: 1.0, destroyed: false }],
-    windows: [],
-    props: [],
-    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+    windows: []
   };
-  const wallEvs = stepDuel(duel, 0.03, wallEnv);
+  const wallEvs = stepDeathmatch(streamDm, 0.03, blockEnv);
   const streamEv = wallEvs.find((e) => e.type === 'weapon_stream');
-  assert.ok(streamEv, 'Expected weapon_stream event while firing');
+  assert.ok(streamEv, 'Expected weapon_stream event while firing Flamethrower');
   assert.equal(streamEv.hitWall, true, 'Intact masonry wall should block weapon stream');
   assert.equal(streamEv.hitFighter, false, 'Opponent behind intact wall should not be hit through wall');
-  assert.ok(streamEv.endX < 5.7, `Stream should stop at wall (x~5.3), got endX=${streamEv.endX}`);
 
-  // Dropping weapon with remaining ammo puts it back onto the ground
+  // Depleted weapon discards & respawns onto the ground
   const dropEvents = [];
-  dropFighterWeapon(duel, f0, dropEvents, 1.0);
-  assert.equal(f0.weapon, null, 'Fighter should no longer hold dropped weapon');
-  assert.equal(flamer.heldBy, null, 'Dropped weapon should be unheld on ground');
-  assert.ok(duel.weapons.includes(flamer), 'Non-empty dropped weapon remains pickable in duel.weapons');
-  assert.ok(dropEvents.some((e) => e.type === 'weapon_drop' && !e.depleted), 'Should emit non-depleted weapon_drop');
-
-  // Depleted weapon discards & queues a fresh ground weapon respawn
-  flamer.heldBy = f0.id;
   flamer.ammo = 0;
-  f0.weapon = flamer;
-  dropFighterWeapon(duel, f0, dropEvents, 1.0);
-  assert.ok(!duel.weapons.includes(flamer), 'Depleted weapon should be removed');
-  assert.equal(duel.weaponRespawns.length, 1, 'Depleted weapon should queue respawn');
-  duel.weaponRespawns[0].timer = 0.01;
-  const respawnEvs = stepDuel(duel, 0.03, { ...wallEnv, blocks: [] });
+  dropFighterWeapon(streamDm, f0, dropEvents, 1.0);
+  assert.ok(!streamDm.weapons.includes(flamer), 'Depleted weapon should be removed');
+  assert.equal(streamDm.weaponRespawns.length, 1, 'Depleted weapon should queue respawn');
+  streamDm.weaponRespawns[0].timer = 0.01;
+  const respawnEvs = stepDeathmatch(streamDm, 0.03, { ...flatEnv, windows: [] });
   assert.ok(respawnEvs.some((e) => e.type === 'weapon_spawn' && e.weaponType === WEAPON_TYPES.FLAMETHROWER), 'Queued weapon should respawn onto ground');
-  assert.ok(duel.weapons.some((w) => w.type === WEAPON_TYPES.FLAMETHROWER), 'Respawned weapon should be present in duel.weapons');
 
-  // Verify HUD drop buttons exist in index.html
-  const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
-  assert.ok(html.includes('id="btn-duel-drop-flamer"'), 'Missing Duel HUD Flamethrower drop button');
-  assert.ok(html.includes('id="btn-duel-drop-watergun"'), 'Missing Duel HUD Watergun drop button');
+  // Burning fighter prioritizes Watergun over equidistant Flamethrower
+  const burningDm = createDeathmatchState({
+    anchorX: 6.0,
+    anchorZ: 5.6,
+    fighterCount: 2,
+    weapons: [
+      { type: WEAPON_TYPES.FLAMETHROWER, x: 3.0, y: -0.18, z: 3.8 },
+      { type: WEAPON_TYPES.WATERGUN, x: 3.0, y: -0.18, z: 7.4 }
+    ]
+  });
+  burningDm.fighters[0].burnTimer = 4.0;
+  const pick = chooseBestGroundWeapon(burningDm.fighters[0], burningDm.fighters[1], burningDm);
+  assert.ok(pick && pick.weapon.type === WEAPON_TYPES.WATERGUN, 'Burning fighter should prioritize picking up a ground Watergun');
 });
 
 

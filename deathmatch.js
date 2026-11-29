@@ -1,0 +1,3417 @@
+/**
+ * Pure Deathmatch Mode state machine, multi-fighter free-for-all AI,
+ * 30-kill objective, respawn loop, grappling/throwing, and 7 ground weapons
+ * (Flamethrower, RPG, Watergun, Pistol, Assault Rifle, Grenades, Sniper Rifle).
+ * Zero Three.js, Rapier, or DOM dependencies so it can be unit-tested in Node.js.
+ */
+
+import { computeTornadoBodyForce } from './tornado.js';
+import { computeFloodBodyForce } from './disasters.js';
+
+export const GAME_MODES = Object.freeze({
+  SANDBOX: 'sandbox',
+  DEATHMATCH: 'deathmatch'
+});
+
+export function normalizeGameMode(mode) {
+  const m = String(mode || '').toLowerCase();
+  if (m === GAME_MODES.DEATHMATCH || m === 'dm' || m === 'duel') {
+    return GAME_MODES.DEATHMATCH;
+  }
+  return GAME_MODES.SANDBOX;
+}
+
+export const DEATHMATCH_KILL_LIMIT = 30;
+export const FIGHTER_HEIGHT = 1.82;
+export const FIGHTER_RADIUS = 0.42;
+export const FIGHTER_MASS = 82.0;
+export const GRAVITY = 19.5;
+export const ARENA_BOUNDS = Object.freeze({
+  minX: -9.5,
+  maxX: 41.5,
+  minZ: -9.5,
+  maxZ: 13.5
+});
+
+export const WEAPON_TYPES = Object.freeze({
+  FLAMETHROWER: 'flamethrower',
+  RPG: 'rpg',
+  WATERGUN: 'watergun',
+  PISTOL: 'pistol',
+  ASSAULT_RIFLE: 'assault_rifle',
+  GRENADE: 'grenade',
+  SNIPER_RIFLE: 'sniper_rifle'
+});
+
+export const ALL_WEAPON_TYPES = Object.freeze([
+  WEAPON_TYPES.FLAMETHROWER,
+  WEAPON_TYPES.RPG,
+  WEAPON_TYPES.WATERGUN,
+  WEAPON_TYPES.PISTOL,
+  WEAPON_TYPES.ASSAULT_RIFLE,
+  WEAPON_TYPES.GRENADE,
+  WEAPON_TYPES.SNIPER_RIFLE
+]);
+
+export function normalizeWeaponType(type) {
+  const raw = String(type || '').toLowerCase().trim();
+  if (raw === 'flamethrower' || raw === 'flamer') return WEAPON_TYPES.FLAMETHROWER;
+  if (raw === 'rpg' || raw === 'rocket' || raw === 'rocket_launcher') return WEAPON_TYPES.RPG;
+  if (raw === 'watergun' || raw === 'water' || raw === 'soaker') return WEAPON_TYPES.WATERGUN;
+  if (raw === 'pistol' || raw === 'handgun') return WEAPON_TYPES.PISTOL;
+  if (raw === 'assault_rifle' || raw === 'assault' || raw === 'rifle' || raw === 'ar') return WEAPON_TYPES.ASSAULT_RIFLE;
+  if (raw === 'grenade' || raw === 'grenades' || raw === 'frag') return WEAPON_TYPES.GRENADE;
+  if (raw === 'sniper_rifle' || raw === 'sniper') return WEAPON_TYPES.SNIPER_RIFLE;
+  return WEAPON_TYPES.ASSAULT_RIFLE;
+}
+
+export const WEAPON_SPECS = Object.freeze({
+  [WEAPON_TYPES.FLAMETHROWER]: Object.freeze({
+    type: WEAPON_TYPES.FLAMETHROWER,
+    kind: 'stream',
+    name: 'Flamethrower',
+    shortName: 'FLAMER',
+    icon: '🔥',
+    range: 7.0,
+    minRange: 1.2,
+    idealRange: 4.2,
+    coneRadius: 1.1,
+    maxAmmo: 100,
+    ammoUnit: '%',
+    drainRate: 25,
+    dps: 17.5,
+    knockback: 3.4,
+    burstDuration: 1.35,
+    fireCooldown: 0.72,
+    priorityBonus: 22,
+    colorHex: 0xf97316,
+    accentHex: 0xfacc15
+  }),
+  [WEAPON_TYPES.RPG]: Object.freeze({
+    type: WEAPON_TYPES.RPG,
+    kind: 'projectile',
+    projectileKind: 'rocket',
+    name: 'RPG',
+    shortName: 'RPG',
+    icon: '🚀',
+    range: 24.0,
+    minRange: 4.4,
+    idealRange: 11.0,
+    maxAmmo: 4,
+    ammoUnit: '',
+    damage: 74,
+    splashDamage: 54,
+    blastRadius: 4.6,
+    wallDamage: 1.15,
+    knockback: 14.0,
+    projectileSpeed: 21.5,
+    aimDelay: 0.22,
+    fireCooldown: 1.45,
+    priorityBonus: 32,
+    colorHex: 0xef4444,
+    accentHex: 0xfb923c
+  }),
+  [WEAPON_TYPES.WATERGUN]: Object.freeze({
+    type: WEAPON_TYPES.WATERGUN,
+    kind: 'stream',
+    name: 'Watergun',
+    shortName: 'WATERGUN',
+    icon: '💦',
+    range: 8.6,
+    minRange: 1.2,
+    idealRange: 5.0,
+    coneRadius: 0.98,
+    maxAmmo: 100,
+    ammoUnit: '%',
+    drainRate: 22,
+    dps: 11.5,
+    knockback: 13.0,
+    burstDuration: 1.3,
+    fireCooldown: 0.72,
+    priorityBonus: 14,
+    colorHex: 0x0ea5e9,
+    accentHex: 0x38bdf8
+  }),
+  [WEAPON_TYPES.PISTOL]: Object.freeze({
+    type: WEAPON_TYPES.PISTOL,
+    kind: 'hitscan',
+    name: 'Pistol',
+    shortName: 'PISTOL',
+    icon: '🔫',
+    range: 16.0,
+    minRange: 1.4,
+    idealRange: 7.5,
+    maxAmmo: 18,
+    ammoUnit: '',
+    damage: 19,
+    wallDamage: 0.05,
+    knockback: 2.8,
+    spread: 0.042,
+    aimDelay: 0.08,
+    fireInterval: 0.30,
+    burstShots: 3,
+    fireCooldown: 0.55,
+    tracerColor: 0xfef08a,
+    tracerThickness: 0.028,
+    priorityBonus: 12,
+    colorHex: 0x94a3b8,
+    accentHex: 0xe2e8f0
+  }),
+  [WEAPON_TYPES.ASSAULT_RIFLE]: Object.freeze({
+    type: WEAPON_TYPES.ASSAULT_RIFLE,
+    kind: 'hitscan',
+    name: 'Assault Rifle',
+    shortName: 'RIFLE',
+    icon: '🪖',
+    range: 20.0,
+    minRange: 2.0,
+    idealRange: 9.5,
+    maxAmmo: 36,
+    ammoUnit: '',
+    damage: 12.5,
+    wallDamage: 0.09,
+    knockback: 2.4,
+    spread: 0.058,
+    aimDelay: 0.08,
+    fireInterval: 0.11,
+    burstShots: 6,
+    fireCooldown: 0.52,
+    tracerColor: 0xfde047,
+    tracerThickness: 0.032,
+    priorityBonus: 24,
+    colorHex: 0x22c55e,
+    accentHex: 0x86efac
+  }),
+  [WEAPON_TYPES.GRENADE]: Object.freeze({
+    type: WEAPON_TYPES.GRENADE,
+    kind: 'projectile',
+    projectileKind: 'grenade',
+    name: 'Grenades',
+    shortName: 'GRENADES',
+    icon: '💣',
+    range: 15.5,
+    minRange: 3.6,
+    idealRange: 8.5,
+    maxAmmo: 4,
+    ammoUnit: '',
+    damage: 12,
+    splashDamage: 62,
+    blastRadius: 4.3,
+    wallDamage: 0.85,
+    knockback: 12.5,
+    projectileSpeed: 13.5,
+    fuse: 1.4,
+    aimDelay: 0.24,
+    fireCooldown: 1.25,
+    priorityBonus: 20,
+    colorHex: 0x84cc16,
+    accentHex: 0xfacc15
+  }),
+  [WEAPON_TYPES.SNIPER_RIFLE]: Object.freeze({
+    type: WEAPON_TYPES.SNIPER_RIFLE,
+    kind: 'hitscan',
+    name: 'Sniper Rifle',
+    shortName: 'SNIPER',
+    icon: '🎯',
+    range: 34.0,
+    minRange: 4.2,
+    idealRange: 15.0,
+    maxAmmo: 6,
+    ammoUnit: '',
+    damage: 68,
+    wallDamage: 0.28,
+    knockback: 8.5,
+    spread: 0.012,
+    aimDelay: 0.34,
+    fireInterval: 1.15,
+    burstShots: 1,
+    fireCooldown: 1.05,
+    tracerColor: 0xe879f9,
+    tracerThickness: 0.055,
+    hasLaserSight: true,
+    priorityBonus: 30,
+    colorHex: 0xa855f7,
+    accentHex: 0xe879f9
+  })
+});
+
+const DEFAULT_FIGHTER_CONFIGS = [
+  {
+    id: 0,
+    name: 'Vanguard',
+    team: 'crimson',
+    colorHex: 0xef4444,
+    accentHex: 0xfb923c,
+    visorHex: 0xfef08a,
+    aggression: 1.06,
+    throwBias: 1.08,
+    propBias: 1.0,
+    weaponBias: WEAPON_TYPES.ASSAULT_RIFLE
+  },
+  {
+    id: 1,
+    name: 'Apex',
+    team: 'cobalt',
+    colorHex: 0x0ea5e9,
+    accentHex: 0x38bdf8,
+    visorHex: 0xe0f2fe,
+    aggression: 1.02,
+    throwBias: 1.04,
+    propBias: 1.05,
+    weaponBias: WEAPON_TYPES.RPG
+  },
+  {
+    id: 2,
+    name: 'Viper',
+    team: 'emerald',
+    colorHex: 0x10b981,
+    accentHex: 0x34d399,
+    visorHex: 0xd1fae5,
+    aggression: 0.98,
+    throwBias: 0.96,
+    propBias: 1.02,
+    weaponBias: WEAPON_TYPES.SNIPER_RIFLE
+  },
+  {
+    id: 3,
+    name: 'Nova',
+    team: 'violet',
+    colorHex: 0xa855f7,
+    accentHex: 0xe879f9,
+    visorHex: 0xf5d0fe,
+    aggression: 1.08,
+    throwBias: 1.02,
+    propBias: 1.1,
+    weaponBias: WEAPON_TYPES.FLAMETHROWER
+  }
+];
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function dist2D(ax, az, bx, bz) {
+  return Math.hypot(bx - ax, bz - az);
+}
+
+function normalizeAngle(a) {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+function lerpAngle(current, target, alpha) {
+  const diff = normalizeAngle(target - current);
+  return normalizeAngle(current + diff * clamp(alpha, 0, 1));
+}
+
+function pseudoSigned(seed) {
+  const s = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return (s - Math.floor(s)) * 2 - 1;
+}
+
+export function createGroundWeapon(id, type, x, y, z) {
+  const normalizedType = normalizeWeaponType(type);
+  const spec = WEAPON_SPECS[normalizedType];
+  return {
+    id,
+    type: spec.type,
+    name: spec.name,
+    shortName: spec.shortName,
+    icon: spec.icon,
+    x: clamp(x, ARENA_BOUNDS.minX + 1.2, ARENA_BOUNDS.maxX - 1.2),
+    y: Number.isFinite(y) ? y : -0.18,
+    z: clamp(z, ARENA_BOUNDS.minZ + 1.2, ARENA_BOUNDS.maxZ - 1.2),
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: (id * 1.37) % (Math.PI * 2),
+    ammo: spec.maxAmmo,
+    maxAmmo: spec.maxAmmo,
+    heldBy: null,
+    pickupCooldown: 0,
+    grounded: true,
+    bobPhase: id * 1.15
+  };
+}
+
+export function spawnDeathmatchWeapon(match, type, x, y = -0.18, z = 5.6) {
+  if (!match || !Array.isArray(match.weapons)) return null;
+  const w = createGroundWeapon(match.nextWeaponId++, type, x, y, z);
+  match.weapons.push(w);
+  return w;
+}
+
+function createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextIdRef) {
+  const zFront = clamp(Math.max(3.6, anchorZ - 1.45), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const zMid = clamp(Math.max(4.1, anchorZ + 0.35), ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const zStreet = clamp(anchorZ + 2.1, ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+  const zFarStreet = clamp(anchorZ + 3.6, ARENA_BOUNDS.minZ + 1.5, ARENA_BOUNDS.maxZ - 1.5);
+
+  // Guaranteed spawn of all 7 weapons right on the ground across the battle zone + extra tactical pickups
+  const specs = [
+    [WEAPON_TYPES.FLAMETHROWER, anchorX - 2.6, groundY, zStreet],
+    [WEAPON_TYPES.WATERGUN, anchorX + 2.6, groundY, zFront],
+    [WEAPON_TYPES.RPG, anchorX, groundY, zFarStreet],
+    [WEAPON_TYPES.PISTOL, anchorX - 5.4, groundY, zFront],
+    [WEAPON_TYPES.ASSAULT_RIFLE, anchorX + 5.4, groundY, zStreet],
+    [WEAPON_TYPES.GRENADE, anchorX - 1.2, groundY, zMid],
+    [WEAPON_TYPES.SNIPER_RIFLE, anchorX + 8.6, groundY, zMid],
+    // Extra flanking pickups so all 4 fighters stay heavily armed across the neighborhood
+    [WEAPON_TYPES.ASSAULT_RIFLE, anchorX - 8.6, groundY, zMid],
+    [WEAPON_TYPES.GRENADE, anchorX + 1.6, groundY, zFarStreet],
+    [WEAPON_TYPES.PISTOL, anchorX + 6.4, groundY, zFront],
+    [WEAPON_TYPES.FLAMETHROWER, anchorX + 11.2, groundY, zStreet],
+    [WEAPON_TYPES.WATERGUN, anchorX - 11.2, groundY, zStreet]
+  ];
+  return specs.map(([type, wx, wy, wz]) => createGroundWeapon(nextIdRef.id++, type, wx, wy, wz));
+}
+
+export function createFighter(config, spawn = {}) {
+  const x = spawn.x ?? 0;
+  const y = spawn.y ?? -0.18;
+  const z = spawn.z ?? 5.8;
+  const yaw = spawn.yaw ?? 0;
+  return {
+    id: config.id,
+    name: config.name,
+    team: config.team,
+    colorHex: config.colorHex,
+    accentHex: config.accentHex,
+    visorHex: config.visorHex,
+    aggression: config.aggression ?? 1.0,
+    throwBias: config.throwBias ?? 1.0,
+    propBias: config.propBias ?? 1.0,
+    weaponBias: config.weaponBias ?? WEAPON_TYPES.ASSAULT_RIFLE,
+
+    x,
+    y,
+    z,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw,
+    tumbleX: 0,
+    tumbleY: 0,
+    tumbleZ: 0,
+    tumbleVx: 0,
+    tumbleVz: 0,
+
+    hp: 100,
+    maxHp: 100,
+    stamina: 100,
+    maxStamina: 100,
+    rage: 0,
+
+    state: 'approach',
+    stateTimer: 0,
+    actionCooldown: 0.25 + config.id * 0.14,
+    throwCooldown: 0.45,
+    propCooldown: 1.2 + config.id * 0.35,
+    strikeCooldown: 0.25,
+    weaponCooldown: 0.25,
+    weaponPickupCooldown: 0.12 + config.id * 0.14,
+    wallImpactCooldown: 0,
+    propImpactCooldown: 0,
+    stunTimer: 0,
+    hitFlash: 0,
+    burnTimer: 0,
+    wetTimer: 0,
+    respawnTimer: 0,
+    spawnProtection: 0,
+    grounded: true,
+    animPhase: config.id * 1.7,
+    strafeSign: config.id % 2 === 0 ? 1 : -1,
+    strafeTimer: 1.1 + config.id * 0.2,
+
+    targetFighterId: null,
+    grabbedBy: null,
+    grapplingTarget: null,
+    plannedThrow: null,
+    targetProp: null,
+    heldProp: null,
+    weapon: null,
+    targetWeapon: null,
+    firingWeapon: false,
+    aimingLaser: false,
+    weaponFireTimer: 0,
+    weaponShotTimer: 0,
+    weaponBurstShotsFired: 0,
+    weaponNozzleX: x,
+    weaponNozzleY: y + 1.18,
+    weaponNozzleZ: z,
+    weaponAimX: x,
+    weaponAimY: y + 1.0,
+    weaponAimZ: z,
+    hydroPressureTime: 0,
+    _burstHitCounted: false,
+    lastAttackerId: null,
+    lastDamageAge: 99,
+    launchedById: null,
+
+    kills: 0,
+    deaths: 0,
+    streak: 0,
+    throwsLanded: 0,
+    envHitsLanded: 0,
+    propsThrown: 0,
+    wallsSmashed: 0,
+    weaponHitsLanded: 0,
+    actionLabel: 'ENGAGING'
+  };
+}
+
+export function createDeathmatchState(options = {}) {
+  const anchorX = Number.isFinite(options.anchorX) ? options.anchorX : 15.9;
+  const anchorZ = Number.isFinite(options.anchorZ) ? options.anchorZ : 5.6;
+  const groundY = Number.isFinite(options.groundY) ? options.groundY : -0.18;
+  const separation = Number.isFinite(options.separation) ? options.separation : 6.4;
+  const fighterCount = clamp(Math.floor(options.fighterCount ?? 4), 2, DEFAULT_FIGHTER_CONFIGS.length);
+  const killLimit = Math.max(1, Math.floor(options.killLimit ?? DEATHMATCH_KILL_LIMIT));
+
+  const spawnOffsets = fighterCount === 2
+    ? [
+        [-separation * 0.5, 0, Math.PI * 0.5],
+        [separation * 0.5, 0, -Math.PI * 0.5]
+      ]
+    : [
+        [-separation * 0.72, -1.0, Math.PI * 0.42],
+        [separation * 0.72, -1.0, -Math.PI * 0.42],
+        [-separation * 0.52, 2.6, Math.PI * 0.62],
+        [separation * 0.52, 2.6, -Math.PI * 0.62]
+      ];
+
+  const fighters = [];
+  for (let i = 0; i < fighterCount; i++) {
+    const [ox, oz, yaw] = spawnOffsets[i];
+    fighters.push(
+      createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
+        x: clamp(anchorX + ox, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2),
+        y: groundY,
+        z: clamp(anchorZ + oz, ARENA_BOUNDS.minZ + 2, ARENA_BOUNDS.maxZ - 2),
+        yaw
+      })
+    );
+  }
+
+  const nextWeaponRef = { id: 1 };
+  const weapons = Array.isArray(options.weapons)
+    ? options.weapons.map((w) => createGroundWeapon(nextWeaponRef.id++, w.type, w.x ?? anchorX, w.y ?? groundY, w.z ?? anchorZ))
+    : createDefaultGroundWeapons(anchorX, anchorZ, groundY, nextWeaponRef);
+
+  const weaponHits = {};
+  for (const wt of ALL_WEAPON_TYPES) weaponHits[wt] = 0;
+
+  return {
+    active: true,
+    mode: GAME_MODES.DEATHMATCH,
+    matchNumber: options.matchNumber ?? 1,
+    killLimit,
+    kills: fighters.map(() => 0),
+    totalKills: 0,
+    anchorX,
+    anchorZ,
+    elapsed: 0,
+    shotCounter: 0,
+    matchOver: null, // { winnerId, winnerName, kills, killLimit, timer, rematchDelay, message }
+    fighters,
+    weapons,
+    nextWeaponId: nextWeaponRef.id,
+    weaponRespawns: [],
+    projectiles: [],
+    nextProjectileId: 1,
+    lastCommentary: `☠️ DEATHMATCH — First to ${killLimit} kills! Grab ground weapons & unleash mayhem!`,
+    commentaryAge: 0,
+    stats: {
+      totalKills: 0,
+      totalRespawns: 0,
+      totalThrows: 0,
+      totalWallSmashes: 0,
+      totalWindowSmashes: 0,
+      totalPropThrows: 0,
+      totalEnvHits: 0,
+      totalWeaponPickups: 0,
+      totalShotsFired: 0,
+      totalExplosions: 0,
+      weaponHits
+    }
+  };
+}
+
+/**
+ * Selects the highest-priority living opponent for a fighter in Free-For-All Deathmatch.
+ */
+export function chooseBestOpponent(fighter, match) {
+  if (!match || !Array.isArray(match.fighters)) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  const spec = fighter.weapon ? WEAPON_SPECS[fighter.weapon.type] : null;
+
+  for (let i = 0; i < match.fighters.length; i++) {
+    const cand = match.fighters[i];
+    if (!cand || cand.id === fighter.id || cand.state === 'ko') continue;
+    const d = dist2D(fighter.x, fighter.z, cand.x, cand.z);
+    let score = 100 - d * 3.4;
+    // Finish off low-HP enemies
+    score += (100 - cand.hp) * 0.35;
+    // Slight stickiness to current target so fighters don't jitter back and forth
+    if (fighter.targetFighterId === cand.id) score += 8;
+    // Snipers & RPGs prefer targets beyond their minRange
+    if (spec && spec.minRange && d < spec.minRange) score -= 18;
+    if (cand.spawnProtection > 0.3) score -= 22;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+/**
+ * Evaluates surrounding environmental hazards, structures, fires, explosives,
+ * windows, tornadoes, streetlamps, trees, and upper-story drops to pick the
+ * highest-value direction and arc for throwing an opponent.
+ */
+export function evaluateEnvironmentalThrowTarget(thrower, target, env = {}) {
+  const ox = thrower.x;
+  const oy = thrower.y;
+  const oz = thrower.z;
+  let best = null;
+
+  const consider = (candidate) => {
+    if (!best || candidate.score > best.score) {
+      best = candidate;
+    }
+  };
+
+  // 1. Explosive solvent cans
+  const props = env.props || [];
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i];
+    if (!p || !p.intact || !p.explosive) continue;
+    const d = dist2D(ox, oz, p.x, p.z);
+    const dy = Math.abs((p.y ?? 0) - oy);
+    if (d < 1.0 || d > 13.5 || dy > 3.6) continue;
+    const score = 112 - d * 2.8;
+    consider({
+      type: 'explosive',
+      label: `BLAST THROW → ${p.name || 'Solvent Cans'}`,
+      targetX: p.x,
+      targetY: p.y ?? oy,
+      targetZ: p.z,
+      dist: d,
+      launchSpeed: clamp(9.5 + d * 0.85, 10.5, 17.5),
+      loftY: clamp(4.6 + Math.max(0, (p.y ?? oy) - oy) * 1.4, 4.4, 8.8),
+      score,
+      ref: p.ref ?? p.id
+    });
+  }
+
+  // 2. Active tornadoes
+  const tornadoes = env.hazards?.tornadoes || [];
+  for (let i = 0; i < tornadoes.length; i++) {
+    const t = tornadoes[i];
+    if (!t || !t.active || (t.intensity ?? 0) < 0.15) continue;
+    const d = dist2D(ox, oz, t.x, t.z);
+    if (d < 1.2 || d > 15.0) continue;
+    const score = 104 - d * 2.2 + (t.fireIntensity ?? 0) * 18;
+    consider({
+      type: 'tornado',
+      label: 'VORTEX LAUNCH',
+      targetX: t.x,
+      targetY: oy + 1.5,
+      targetZ: t.z,
+      dist: d,
+      launchSpeed: clamp(10.0 + d * 0.8, 11.0, 18.0),
+      loftY: 6.8,
+      score,
+      ref: t.id
+    });
+  }
+
+  // 3. Active fires & burning furniture
+  const fires = env.hazards?.fires || [];
+  for (let i = 0; i < fires.length; i++) {
+    const f = fires[i];
+    if (!f) continue;
+    const d = dist2D(ox, oz, f.x, f.z);
+    const dy = Math.abs((f.y ?? 0) - oy);
+    if (d < 0.9 || d > 12.5 || dy > 3.4) continue;
+    const wetPenalty = target.wetTimer > 0.5 ? 18 : 0;
+    const alreadyBurningPenalty = target.burnTimer > 1.5 ? 20 : 0;
+    const score = 92 + (f.intensity ?? 1) * 8 - d * 2.6 - wetPenalty - alreadyBurningPenalty;
+    consider({
+      type: 'fire',
+      label: 'INFERNO THROW',
+      targetX: f.x,
+      targetY: f.y ?? oy,
+      targetZ: f.z,
+      dist: d,
+      launchSpeed: clamp(8.8 + d * 0.8, 9.8, 16.5),
+      loftY: clamp(4.8 + Math.max(0, (f.y ?? oy) - oy) * 1.3, 4.5, 8.2),
+      score,
+      ref: f.ref ?? null
+    });
+  }
+
+  // 4. Unbroken glass windows
+  const windows = env.windows || [];
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i];
+    if (!w || w.broken) continue;
+    const d = dist2D(ox, oz, w.x, w.z);
+    const dy = Math.abs((w.y ?? 1.2) - (oy + 1.0));
+    if (d < 1.1 || d > 10.5 || dy > 2.4) continue;
+    const score = 82 - d * 2.5;
+    consider({
+      type: 'window',
+      label: 'WINDOW DEFENESTRATION',
+      targetX: w.x,
+      targetY: w.y ?? (oy + 1.1),
+      targetZ: w.z,
+      dist: d,
+      launchSpeed: clamp(11.5 + d * 0.7, 12.0, 18.0),
+      loftY: clamp(4.2 + ((w.y ?? 1.2) - oy) * 0.9, 3.8, 7.6),
+      score,
+      ref: w.id
+    });
+  }
+
+  // 5. Intact load-bearing walls
+  const blocks = env.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const d = dist2D(ox, oz, b.x, b.z);
+    const dy = Math.abs((b.y ?? 1.2) - (oy + 1.0));
+    if (d < 1.1 || d > 10.0 || dy > 2.2) continue;
+    const damageBonus = (1 - (b.hp ?? 1)) * 12;
+    const score = 76 + damageBonus - d * 2.4;
+    consider({
+      type: 'wall',
+      label: 'WALL-BREACH SLAM',
+      targetX: b.x,
+      targetY: b.y ?? (oy + 1.1),
+      targetZ: b.z,
+      dist: d,
+      launchSpeed: clamp(12.2 + d * 0.65, 12.5, 18.5),
+      loftY: clamp(4.0 + Math.max(0, (b.y ?? 1.2) - (oy + 1.0)) * 0.8, 3.6, 7.2),
+      score,
+      ref: b.id
+    });
+  }
+
+  // 6. Furniture smash targets
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i];
+    if (!p || !p.intact || p.kind !== 'furniture') continue;
+    const d = dist2D(ox, oz, p.x, p.z);
+    const dy = Math.abs((p.y ?? 0) - oy);
+    if (d < 1.2 || d > 9.5 || dy > 2.4) continue;
+    const score = 68 + (p.burning ? 22 : 0) - d * 2.5;
+    consider({
+      type: 'furniture',
+      label: `SMASH → ${p.name || 'Furniture'}`,
+      targetX: p.x,
+      targetY: p.y ?? oy,
+      targetZ: p.z,
+      dist: d,
+      launchSpeed: clamp(9.5 + d * 0.75, 10.2, 16.0),
+      loftY: 4.5,
+      score,
+      ref: p.ref ?? p.id
+    });
+  }
+
+  // 7. Street lamp posts & trees
+  const lampPosts = env.hazards?.lampPosts || [];
+  for (let i = 0; i < lampPosts.length; i++) {
+    const lp = lampPosts[i];
+    const d = dist2D(ox, oz, lp.x, lp.z);
+    if (d < 1.1 || d > 9.0 || oy > 2.2) continue;
+    const score = 65 - d * 2.4;
+    consider({
+      type: 'lamp',
+      label: 'STREETLIGHT SLAM',
+      targetX: lp.x,
+      targetY: oy + 1.1,
+      targetZ: lp.z,
+      dist: d,
+      launchSpeed: clamp(11.0 + d * 0.7, 11.5, 17.0),
+      loftY: 4.3,
+      score,
+      ref: i
+    });
+  }
+
+  const trees = env.hazards?.trees || [];
+  for (let i = 0; i < trees.length; i++) {
+    const tr = trees[i];
+    const d = dist2D(ox, oz, tr.x, tr.z);
+    if (d < 1.2 || d > 9.5 || oy > 2.5) continue;
+    const score = 60 - d * 2.3;
+    consider({
+      type: 'tree',
+      label: 'TIMBER SLAM',
+      targetX: tr.x,
+      targetY: oy + 1.0,
+      targetZ: tr.z,
+      dist: d,
+      launchSpeed: clamp(10.8 + d * 0.7, 11.2, 16.8),
+      loftY: 4.6,
+      score,
+      ref: i
+    });
+  }
+
+  // 8. High-ground drop
+  if (oy > 2.2) {
+    const dropDirZ = oz >= 0 ? 1 : -1;
+    consider({
+      type: 'high_drop',
+      label: 'HIGH-STORY DROP THROW',
+      targetX: ox + (thrower.id % 2 === 0 ? 3.5 : -3.5),
+      targetY: -0.18,
+      targetZ: oz + dropDirZ * 6.5,
+      dist: 7.0,
+      launchSpeed: 12.8,
+      loftY: 5.5,
+      score: 84,
+      ref: null
+    });
+  }
+
+  if (!best) {
+    const toCenterX = clamp(15.9 - ox, -6, 6);
+    const toHouseZ = oz > 1.5 ? -5.0 : 5.0;
+    const len = Math.hypot(toCenterX, toHouseZ) || 1;
+    best = {
+      type: 'suplex',
+      label: 'GIANT SWING THROW',
+      targetX: ox + (toCenterX / len) * 7.5,
+      targetY: oy,
+      targetZ: oz + (toHouseZ / len) * 7.5,
+      dist: 7.5,
+      launchSpeed: 12.6,
+      loftY: 6.4,
+      score: 40,
+      ref: null
+    };
+  }
+
+  const dx = best.targetX - ox;
+  const dz = best.targetZ - oz;
+  const d = Math.hypot(dx, dz) || 1;
+  return {
+    ...best,
+    dirX: dx / d,
+    dirZ: dz / d
+  };
+}
+
+/**
+ * Evaluates nearby throwable props (explosive solvent cans, furniture, rubble, timber).
+ */
+export function chooseBestThrowableProp(fighter, opponent, env = {}) {
+  const props = env.props || [];
+  const oppDist = opponent ? dist2D(fighter.x, fighter.z, opponent.x, opponent.z) : 8.0;
+  let best = null;
+
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i];
+    if (!p || !p.intact || p.heldBy != null) continue;
+    const d = dist2D(fighter.x, fighter.z, p.x, p.z);
+    const dy = Math.abs((p.y ?? 0) - fighter.y);
+    if (d > 5.4 || dy > 1.9) continue;
+    if (d > oppDist + 2.2 && !p.explosive && !p.burning) continue;
+
+    let base = 42;
+    if (p.explosive) base = 105;
+    else if (p.burning) base = 84;
+    else if (p.kind === 'furniture') base = 62;
+    else if (p.kind === 'rubble') base = 54;
+    else if (p.kind === 'timber') base = 50;
+
+    const score = base - d * 7.5;
+    if (!best || score > best.score) {
+      best = { prop: p, dist: d, score };
+    }
+  }
+  return best;
+}
+
+/**
+ * Evaluates all 7 ground weapon pickups so fighters race for power weapons,
+ * grab waterguns to extinguish fire, or pick up ranged firearms & explosives.
+ */
+export function chooseBestGroundWeapon(fighter, opponent, match, env = {}) {
+  if (!match || !Array.isArray(match.weapons) || fighter.weapon) return null;
+  let best = null;
+  const activeFires = env.hazards?.fires?.length || 0;
+  const oppDist = opponent ? dist2D(fighter.x, fighter.z, opponent.x, opponent.z) : 8.0;
+
+  for (let i = 0; i < match.weapons.length; i++) {
+    const w = match.weapons[i];
+    if (!w || w.heldBy != null || w.ammo <= 0 || w.pickupCooldown > 0) continue;
+    const d = dist2D(fighter.x, fighter.z, w.x, w.z);
+    const dy = Math.abs((w.y ?? 0) - fighter.y);
+    if (d > 14.5 || dy > 2.4) continue;
+
+    const spec = WEAPON_SPECS[w.type];
+    let score = 74 + (spec?.priorityBonus ?? 15) - d * 4.8 + (w.ammo / (w.maxAmmo || 1)) * 10;
+
+    if (fighter.weaponBias === w.type) score += 9;
+
+    if (w.type === WEAPON_TYPES.WATERGUN) {
+      if (fighter.burnTimer > 0.5) score += 54;
+      if (opponent?.weapon?.type === WEAPON_TYPES.FLAMETHROWER) score += 18;
+      if (activeFires > 0) score += 10;
+    } else if (w.type === WEAPON_TYPES.FLAMETHROWER) {
+      if (opponent && opponent.wetTimer <= 0.2 && opponent.burnTimer <= 0.5) score += 14;
+      if (opponent && opponent.wetTimer > 2.0) score -= 10;
+    } else if (w.type === WEAPON_TYPES.SNIPER_RIFLE) {
+      if (oppDist > 10.0) score += 14;
+    } else if (w.type === WEAPON_TYPES.RPG) {
+      if (oppDist > 6.0) score += 12;
+    } else if (w.type === WEAPON_TYPES.GRENADE) {
+      if (oppDist > 4.5 && oppDist < 14.0) score += 8;
+    }
+
+    if (!best || score > best.score) {
+      best = { weapon: w, dist: d, score };
+    }
+  }
+  return best;
+}
+
+/**
+ * Drops a fighter's currently held weapon onto the ground (or discards if empty
+ * and queues a fresh arena respawn).
+ */
+export function dropFighterWeapon(match, fighter, events = null, impulseScale = 1.0) {
+  if (!fighter || !fighter.weapon) return null;
+  const w = fighter.weapon;
+  fighter.weapon = null;
+  fighter.firingWeapon = false;
+  fighter.aimingLaser = false;
+  fighter.weaponFireTimer = 0;
+  fighter.weaponShotTimer = 0;
+  fighter.weaponBurstShotsFired = 0;
+  fighter.hydroPressureTime = 0;
+  fighter.weaponPickupCooldown = Math.max(fighter.weaponPickupCooldown, 0.9);
+
+  w.heldBy = null;
+  w.grounded = false;
+  w.pickupCooldown = 0.8;
+
+  const sideSign = fighter.id % 2 === 0 ? -1 : 1;
+  const sideX = Math.cos(fighter.yaw) * sideSign;
+  const sideZ = -Math.sin(fighter.yaw) * sideSign;
+  w.x = clamp(fighter.x + sideX * 0.45, ARENA_BOUNDS.minX + 1.2, ARENA_BOUNDS.maxX - 1.2);
+  w.y = fighter.y + 1.08;
+  w.z = clamp(fighter.z + sideZ * 0.45, ARENA_BOUNDS.minZ + 1.2, ARENA_BOUNDS.maxZ - 1.2);
+  w.vx = fighter.vx * 0.35 + sideX * 2.8 * impulseScale;
+  w.vy = 3.2 * impulseScale;
+  w.vz = fighter.vz * 0.35 + sideZ * 2.8 * impulseScale;
+
+  const depleted = w.ammo <= 0;
+  if (match && depleted && Array.isArray(match.weapons)) {
+    const idx = match.weapons.indexOf(w);
+    if (idx >= 0) match.weapons.splice(idx, 1);
+    if (Array.isArray(match.weaponRespawns)) {
+      match.weaponRespawns.push({ type: w.type, timer: 6.5 });
+    }
+  }
+
+  if (events) {
+    events.push({
+      type: 'weapon_drop',
+      fighterId: fighter.id,
+      weaponId: w.id,
+      weaponType: w.type,
+      name: w.name,
+      x: w.x,
+      y: w.y,
+      z: w.z,
+      depleted
+    });
+  }
+  return w;
+}
+
+/**
+ * Casts a ray against intact load-bearing walls so streams, bullets, and lasers
+ * stop realistically at solid masonry instead of shooting through buildings.
+ */
+function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
+  let bestDist = maxRange;
+  let hitWall = false;
+  let blockId = null;
+  let blockRef = null;
+
+  const blocks = env.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const minX = b.x - (b.w ?? 1.0) * 0.5;
+    const maxX = b.x + (b.w ?? 1.0) * 0.5;
+    const minY = (b.y ?? 1.4) - (b.h ?? 2.8) * 0.5;
+    const maxY = (b.y ?? 1.4) + (b.h ?? 2.8) * 0.5;
+    const minZ = b.z - (b.d ?? 0.3) * 0.5;
+    const maxZ = b.z + (b.d ?? 0.3) * 0.5;
+
+    let tmin = 0.0;
+    let tmax = bestDist;
+
+    if (Math.abs(dirX) < 1e-6) {
+      if (nx < minX || nx > maxX) continue;
+    } else {
+      let t1 = (minX - nx) / dirX;
+      let t2 = (maxX - nx) / dirX;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (Math.abs(dirY) < 1e-6) {
+      if (ny < minY || ny > maxY) continue;
+    } else {
+      let t1 = (minY - ny) / dirY;
+      let t2 = (maxY - ny) / dirY;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (Math.abs(dirZ) < 1e-6) {
+      if (nz < minZ || nz > maxZ) continue;
+    } else {
+      let t1 = (minZ - nz) / dirZ;
+      let t2 = (maxZ - nz) / dirZ;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) continue;
+    }
+
+    if (tmin > 0.15 && tmin < bestDist) {
+      bestDist = tmin;
+      hitWall = true;
+      blockId = b.id;
+      blockRef = b;
+    }
+  }
+
+  return { dist: bestDist, hitWall, blockId, blockRef };
+}
+
+function stepGroundWeapons(match, dt, env, events) {
+  if (!Array.isArray(match.weapons)) return;
+  const tornadoes = env.hazards?.tornadoes || [];
+
+  for (let i = 0; i < match.weapons.length; i++) {
+    const w = match.weapons[i];
+    if (w.heldBy != null) {
+      const holder = match.fighters[w.heldBy];
+      if (holder && holder.state !== 'ko') {
+        w.x = holder.x;
+        w.y = holder.y + 1.12;
+        w.z = holder.z;
+        w.yaw = holder.yaw;
+      }
+      continue;
+    }
+
+    w.pickupCooldown = Math.max(0, w.pickupCooldown - dt);
+    w.bobPhase += dt * 2.8;
+    w.yaw = normalizeAngle(w.yaw + dt * 0.95);
+
+    for (let ti = 0; ti < tornadoes.length; ti++) {
+      const t = tornadoes[ti];
+      if (!t || !t.active) continue;
+      const res = computeTornadoBodyForce(t, { x: w.x, y: w.y + 0.35, z: w.z }, { x: w.vx, y: w.vy, z: w.vz }, 8.0, 0.35);
+      if (res && res.inVortex) {
+        w.vx += (res.fx / 8.0) * dt * 0.6;
+        w.vy += (res.fy / 8.0) * dt * 0.5;
+        w.vz += (res.fz / 8.0) * dt * 0.6;
+        w.grounded = false;
+      }
+    }
+
+    const groundY = typeof env.getGroundY === 'function'
+      ? env.getGroundY(w.x, w.y + 0.5, w.z)
+      : -0.18;
+
+    if (!w.grounded || w.y > groundY + 0.02 || w.vy > 0.05) {
+      w.vy -= GRAVITY * dt;
+      w.x += w.vx * dt;
+      w.y += w.vy * dt;
+      w.z += w.vz * dt;
+      if (w.y <= groundY) {
+        w.y = groundY;
+        if (w.vy < -2.6) {
+          w.vy = -w.vy * 0.25;
+          w.vx *= 0.55;
+          w.vz *= 0.55;
+        } else {
+          w.vy = 0;
+          w.vx *= 0.45;
+          w.vz *= 0.45;
+          w.grounded = true;
+        }
+      }
+    } else {
+      w.vx *= Math.exp(-8 * dt);
+      w.vz *= Math.exp(-8 * dt);
+      w.x += w.vx * dt;
+      w.z += w.vz * dt;
+    }
+
+    if (w.x < ARENA_BOUNDS.minX + 1.2) {
+      w.x = ARENA_BOUNDS.minX + 1.2;
+      w.vx = Math.abs(w.vx) * 0.5;
+    } else if (w.x > ARENA_BOUNDS.maxX - 1.2) {
+      w.x = ARENA_BOUNDS.maxX - 1.2;
+      w.vx = -Math.abs(w.vx) * 0.5;
+    }
+    if (w.z < ARENA_BOUNDS.minZ + 1.2) {
+      w.z = ARENA_BOUNDS.minZ + 1.2;
+      w.vz = Math.abs(w.vz) * 0.5;
+    } else if (w.z > ARENA_BOUNDS.maxZ - 1.2) {
+      w.z = ARENA_BOUNDS.maxZ - 1.2;
+      w.vz = -Math.abs(w.vz) * 0.5;
+    }
+  }
+
+  // Respawn depleted weapons onto open ground across the arena
+  if (Array.isArray(match.weaponRespawns) && match.weaponRespawns.length > 0 && !match.matchOver) {
+    let sumX = 0;
+    let sumZ = 0;
+    let alive = 0;
+    for (let fi = 0; fi < match.fighters.length; fi++) {
+      if (match.fighters[fi].state !== 'ko') {
+        sumX += match.fighters[fi].x;
+        sumZ += match.fighters[fi].z;
+        alive++;
+      }
+    }
+    const midX = alive > 0 ? sumX / alive : match.anchorX;
+    const midZ = Math.max(4.0, alive > 0 ? sumZ / alive : match.anchorZ);
+
+    for (let i = match.weaponRespawns.length - 1; i >= 0; i--) {
+      const r = match.weaponRespawns[i];
+      r.timer -= dt;
+      if (r.timer <= 0) {
+        const typeIdx = ALL_WEAPON_TYPES.indexOf(r.type);
+        const angle = (typeIdx * 1.15 + match.nextWeaponId * 0.77) % (Math.PI * 2);
+        const rad = 2.6 + (typeIdx % 3) * 1.7;
+        const sx = clamp(midX + Math.cos(angle) * rad, ARENA_BOUNDS.minX + 1.8, ARENA_BOUNDS.maxX - 1.8);
+        const sz = clamp(Math.max(3.6, midZ + Math.sin(angle) * 2.6), ARENA_BOUNDS.minZ + 1.8, ARENA_BOUNDS.maxZ - 1.8);
+        const sy = typeof env.getGroundY === 'function' ? env.getGroundY(sx, 1.0, sz) : -0.18;
+        const spawned = spawnDeathmatchWeapon(match, r.type, sx, sy + 0.9, sz);
+        if (spawned) {
+          spawned.grounded = false;
+          events.push({
+            type: 'weapon_spawn',
+            weaponId: spawned.id,
+            weaponType: spawned.type,
+            name: spawned.name,
+            x: spawned.x,
+            y: sy,
+            z: spawned.z
+          });
+        }
+        match.weaponRespawns.splice(i, 1);
+      }
+    }
+  }
+}
+
+function findNearestWaterPoint(fighter, env) {
+  if (typeof env.getWaterAt !== 'function') return null;
+  const samples = [
+    [0, 0], [2.4, 0], [-2.4, 0], [0, 2.4], [0, -2.4],
+    [4.5, 2.0], [-4.5, 2.0], [0, 5.2], [4.5, -2.0], [-4.5, -2.0]
+  ];
+  let best = null;
+  for (let i = 0; i < samples.length; i++) {
+    const sx = fighter.x + samples[i][0];
+    const sz = fighter.z + samples[i][1];
+    const w = env.getWaterAt(sx, fighter.y, sz);
+    if (w && w.depth > 0.04) {
+      const d = Math.hypot(samples[i][0], samples[i][1]);
+      if (!best || d < best.dist) {
+        best = { x: sx, z: sz, dist: d, depth: w.depth };
+      }
+    }
+  }
+  return best;
+}
+
+function pickSafeRespawnPoint(match, fighter, env) {
+  const candidates = [
+    [match.anchorX - 8.5, 6.2],
+    [match.anchorX + 8.5, 6.2],
+    [match.anchorX - 4.2, 8.8],
+    [match.anchorX + 4.2, 8.8],
+    [match.anchorX - 11.5, 4.8],
+    [match.anchorX + 11.5, 4.8],
+    [match.anchorX, 9.5],
+    [5.3, 6.4],
+    [15.9, 6.8],
+    [26.5, 6.4]
+  ];
+  let bestPt = { x: clamp(match.anchorX, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2), z: 6.5 };
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const cx = clamp(candidates[i][0], ARENA_BOUNDS.minX + 2.2, ARENA_BOUNDS.maxX - 2.2);
+    const cz = clamp(candidates[i][1], ARENA_BOUNDS.minZ + 2.2, ARENA_BOUNDS.maxZ - 2.2);
+    let minEnemyDist = 999;
+    for (let fi = 0; fi < match.fighters.length; fi++) {
+      const other = match.fighters[fi];
+      if (!other || other.id === fighter.id || other.state === 'ko') continue;
+      const d = dist2D(cx, cz, other.x, other.z);
+      if (d < minEnemyDist) minEnemyDist = d;
+    }
+    // Prefer open spots at moderate distance (not right on top of someone, not miles away)
+    const score = Math.min(minEnemyDist, 14.0) - Math.abs(cx - match.anchorX) * 0.12 + ((fighter.id + i + match.stats.totalRespawns) % 3) * 0.3;
+    if (score > bestScore) {
+      bestScore = score;
+      bestPt = { x: cx, z: cz };
+    }
+  }
+
+  const gy = typeof env.getGroundY === 'function' ? env.getGroundY(bestPt.x, 1.0, bestPt.z) : -0.18;
+  return { x: bestPt.x, y: gy, z: bestPt.z };
+}
+
+function respawnFighter(match, fighter, env, events) {
+  const pt = pickSafeRespawnPoint(match, fighter, env);
+  fighter.x = pt.x;
+  fighter.y = pt.y;
+  fighter.z = pt.z;
+  fighter.vx = 0;
+  fighter.vy = 0;
+  fighter.vz = 0;
+  fighter.tumbleX = 0;
+  fighter.tumbleY = 0;
+  fighter.tumbleZ = 0;
+  fighter.tumbleVx = 0;
+  fighter.tumbleVz = 0;
+  fighter.hp = fighter.maxHp;
+  fighter.stamina = fighter.maxStamina;
+  fighter.rage = 0;
+  fighter.burnTimer = 0;
+  fighter.wetTimer = 0;
+  fighter.stunTimer = 0;
+  fighter.hitFlash = 0;
+  fighter.respawnTimer = 0;
+  fighter.spawnProtection = 1.1;
+  fighter.grounded = true;
+  fighter.state = 'approach';
+  fighter.stateTimer = 0;
+  fighter.actionCooldown = 0.25;
+  fighter.weaponPickupCooldown = 0.1;
+  fighter.grabbedBy = null;
+  fighter.grapplingTarget = null;
+  fighter.heldProp = null;
+  fighter.targetProp = null;
+  fighter.targetWeapon = null;
+  fighter.weapon = null;
+  fighter.firingWeapon = false;
+  fighter.aimingLaser = false;
+  fighter.lastAttackerId = null;
+  fighter.launchedById = null;
+  fighter.streak = 0;
+  fighter.actionLabel = 'RESPAWNED';
+
+  match.stats.totalRespawns++;
+  events.push({
+    type: 'fighter_respawn',
+    fighterId: fighter.id,
+    name: fighter.name,
+    x: fighter.x,
+    y: fighter.y,
+    z: fighter.z
+  });
+}
+
+function setCommentary(match, events, text, fighterId = null, kind = 'combat') {
+  match.lastCommentary = text;
+  match.commentaryAge = 0;
+  events.push({ type: 'commentary', text, fighterId, kind });
+}
+
+function applyDamage(match, victim, attacker, amount, events, reason = '', weaponType = null) {
+  if (match.matchOver || victim.state === 'ko') return;
+  let dmg = Math.max(0, amount);
+  if (dmg <= 0) return;
+  if (victim.spawnProtection > 0) {
+    dmg *= 0.3;
+  }
+
+  victim.hp = Math.max(0, victim.hp - dmg);
+  victim.hitFlash = 1.0;
+  victim.rage = Math.min(100, victim.rage + dmg * 1.1);
+  if (attacker && attacker.id !== victim.id) {
+    victim.lastAttackerId = attacker.id;
+    victim.lastDamageAge = 0;
+    attacker.rage = Math.min(100, attacker.rage + dmg * 0.45);
+  }
+
+  if (victim.hp <= 0) {
+    victim.state = 'ko';
+    victim.stateTimer = 0;
+    victim.respawnTimer = 2.6;
+    victim.actionLabel = 'ELIMINATED';
+    victim.firingWeapon = false;
+    victim.aimingLaser = false;
+    victim.grapplingTarget = null;
+    victim.grabbedBy = null;
+    victim.heldProp = null;
+    victim.targetWeapon = null;
+    victim.targetProp = null;
+    victim.deaths++;
+    victim.streak = 0;
+    dropFighterWeapon(match, victim, events, 0.9);
+
+    // Release anyone grappling or grabbed by this victim
+    for (let fi = 0; fi < match.fighters.length; fi++) {
+      const other = match.fighters[fi];
+      if (!other || other.id === victim.id) continue;
+      if (other.grapplingTarget === victim.id) {
+        other.grapplingTarget = null;
+        other.plannedThrow = null;
+        other.state = 'recover';
+        other.stateTimer = 0;
+      }
+      if (other.grabbedBy === victim.id) {
+        other.grabbedBy = null;
+        other.state = 'recover';
+        other.stateTimer = 0;
+      }
+    }
+
+    // Determine killer (never award self-kill)
+    let killer = null;
+    if (attacker && attacker.id !== victim.id) {
+      killer = attacker;
+    } else if (victim.lastAttackerId != null && victim.lastAttackerId !== victim.id && victim.lastDamageAge < 8.0) {
+      killer = match.fighters[victim.lastAttackerId] || null;
+    }
+
+    let msg;
+    if (killer) {
+      killer.kills++;
+      killer.streak++;
+      match.kills[killer.id] = killer.kills;
+      match.totalKills++;
+      match.stats.totalKills++;
+      const icon = weaponType && WEAPON_SPECS[weaponType] ? WEAPON_SPECS[weaponType].icon : '☠️';
+      const streakTag = killer.streak >= 3 ? ` 🔥${killer.streak}x STREAK` : '';
+      msg = reason
+        ? `${icon} ${killer.name} eliminated ${victim.name} (${reason}) [${killer.kills}/${match.killLimit}]${streakTag}`
+        : `${icon} ${killer.name} eliminated ${victim.name} [${killer.kills}/${match.killLimit}]${streakTag}`;
+    } else {
+      msg = reason
+        ? `💀 ${victim.name} was eliminated (${reason})!`
+        : `💀 ${victim.name} was eliminated!`;
+    }
+
+    match.lastCommentary = msg;
+    match.commentaryAge = 0;
+
+    events.push({
+      type: 'kill',
+      killerId: killer ? killer.id : null,
+      victimId: victim.id,
+      killerKills: killer ? killer.kills : 0,
+      killLimit: match.killLimit,
+      weaponType,
+      reason,
+      x: victim.x,
+      y: victim.y + 0.9,
+      z: victim.z,
+      message: msg
+    });
+
+    // Check 30-kill objective!
+    if (killer && killer.kills >= match.killLimit) {
+      const winMsg = `🏆 VICTORY! ${killer.name} reached ${killer.kills}/${match.killLimit} kills and wins the Deathmatch!`;
+      match.matchOver = {
+        winnerId: killer.id,
+        winnerName: killer.name,
+        kills: killer.kills,
+        killLimit: match.killLimit,
+        timer: 0,
+        rematchDelay: 6.0,
+        message: winMsg
+      };
+      match.lastCommentary = winMsg;
+      match.commentaryAge = 0;
+      for (let fi = 0; fi < match.fighters.length; fi++) {
+        match.fighters[fi].firingWeapon = false;
+        match.fighters[fi].aimingLaser = false;
+        if (match.fighters[fi].id === killer.id) {
+          match.fighters[fi].actionLabel = 'CHAMPION!';
+        }
+      }
+      events.push({
+        type: 'match_over',
+        winnerId: killer.id,
+        winnerName: killer.name,
+        kills: killer.kills,
+        killLimit: match.killLimit,
+        x: killer.x,
+        y: killer.y + 1.0,
+        z: killer.z,
+        message: winMsg
+      });
+    }
+  }
+}
+
+function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0, match = null, events = null) {
+  if (victim.weapon) {
+    dropFighterWeapon(match, victim, events, 1.15);
+  }
+  victim.vx = vx;
+  victim.vy = vy;
+  victim.vz = vz;
+  victim.grounded = false;
+  victim.state = 'airborne';
+  victim.stateTimer = 0;
+  victim.grabbedBy = null;
+  victim.grapplingTarget = null;
+  victim.heldProp = null;
+  victim.targetWeapon = null;
+  victim.firingWeapon = false;
+  victim.aimingLaser = false;
+  victim.launchedById = attacker ? attacker.id : victim.lastAttackerId;
+  victim.tumbleVx = (Math.abs(vz) + 3.0) * (vz >= 0 ? 1 : -1) * 1.15 * tumbleScale;
+  victim.tumbleVz = -(Math.abs(vx) + 3.0) * (vx >= 0 ? 1 : -1) * 1.15 * tumbleScale;
+  victim.actionLabel = 'LAUNCHED!';
+}
+
+function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events, directHitFighter = null) {
+  const spec = WEAPON_SPECS[weaponType] || WEAPON_SPECS[WEAPON_TYPES.GRENADE];
+  const radius = spec.blastRadius ?? 4.3;
+  const splashDmg = spec.splashDamage ?? 55;
+  const wallDmg = spec.wallDamage ?? 0.9;
+  const reason = weaponType === WEAPON_TYPES.RPG ? 'RPG Blast' : 'Frag Grenade';
+
+  match.stats.totalExplosions++;
+  events.push({
+    type: 'weapon_explosion',
+    attackerId: owner ? owner.id : null,
+    weaponType,
+    name: spec.name,
+    x,
+    y,
+    z,
+    radius,
+    wallDamage: wallDmg
+  });
+
+  // Damage & launch all living fighters in blast radius
+  let hitCount = 0;
+  for (let fi = 0; fi < match.fighters.length; fi++) {
+    const f = match.fighters[fi];
+    if (!f || f.state === 'ko') continue;
+    const d = Math.hypot(f.x - x, (f.y + 0.9) - y, f.z - z);
+    if (d > radius) continue;
+    const isDirect = directHitFighter && f.id === directHitFighter.id;
+    const falloff = isDirect ? 1.0 : clamp(1 - d / radius, 0.2, 1.0);
+    const selfScale = owner && f.id === owner.id ? 0.42 : 1.0;
+    const dmg = (isDirect && weaponType === WEAPON_TYPES.RPG ? spec.damage : splashDmg * falloff) * selfScale;
+
+    if (owner && f.id !== owner.id) {
+      hitCount++;
+      owner.weaponHitsLanded++;
+      match.stats.weaponHits[weaponType] = (match.stats.weaponHits[weaponType] || 0) + 1;
+    }
+
+    applyDamage(match, f, owner, dmg, events, reason, weaponType);
+    if (weaponType === WEAPON_TYPES.RPG && falloff > 0.45 && f.wetTimer <= 0.2) {
+      f.burnTimer = Math.max(f.burnTimer, 3.8 * falloff);
+    }
+
+    if (f.state !== 'ko') {
+      const dx = f.x - x;
+      const dz = f.z - z;
+      const hlen = Math.hypot(dx, dz) || 1;
+      const kb = (spec.knockback ?? 12.0) * (0.45 + 0.55 * falloff);
+      launchFighter(f, owner, (dx / hlen) * kb, 5.2 + 4.0 * falloff, (dz / hlen) * kb, 1.25, match, events);
+    }
+  }
+
+  // Shatter unbroken windows inside blast radius
+  if (env.windows) {
+    for (let wi = 0; wi < env.windows.length; wi++) {
+      const w = env.windows[wi];
+      if (!w || w.broken) continue;
+      const d = Math.hypot(w.x - x, (w.y ?? 1.2) - y, w.z - z);
+      if (d <= radius * 1.15) {
+        w.broken = true;
+        match.stats.totalWindowSmashes++;
+        const dx = w.x - x;
+        const dz = w.z - z;
+        const inv = 1 / (Math.hypot(dx, dz) || 1);
+        events.push({
+          type: 'window_smash',
+          fighterId: owner ? owner.id : null,
+          windowId: w.id,
+          x: w.x,
+          y: w.y ?? y,
+          z: w.z,
+          dirX: dx * inv,
+          dirZ: dz * inv,
+          speed: 14.0
+        });
+      }
+    }
+  }
+
+  // Damage / breach load-bearing walls inside blast radius
+  if (env.blocks) {
+    let wallsHit = 0;
+    for (let bi = 0; bi < env.blocks.length && wallsHit < 3; bi++) {
+      const b = env.blocks[bi];
+      if (!b || b.destroyed || !b.isLoadBearing) continue;
+      const d = Math.hypot(b.x - x, (b.y ?? 1.4) - y, b.z - z);
+      if (d <= radius * 0.78) {
+        wallsHit++;
+        const falloff = clamp(1 - d / (radius * 0.85), 0.35, 1.0);
+        const applied = wallDmg * falloff;
+        if (applied >= (b.hp ?? 1.0)) b.destroyed = true;
+        else b.hp = Math.max(0.05, (b.hp ?? 1.0) - applied);
+        match.stats.totalWallSmashes++;
+        if (owner) owner.wallsSmashed++;
+        const dx = b.x - x;
+        const dz = b.z - z;
+        const inv = 1 / (Math.hypot(dx, dz) || 1);
+        events.push({
+          type: 'wall_smash',
+          fighterId: owner ? owner.id : null,
+          blockId: b.id,
+          x: b.x,
+          y: b.y ?? y,
+          z: b.z,
+          dirX: dx * inv,
+          dirY: 0.25,
+          dirZ: dz * inv,
+          speed: 16.0,
+          damage: applied
+        });
+      }
+    }
+  }
+
+  // Smash / trigger nearby furniture & solvent cans
+  if (env.props) {
+    for (let pi = 0; pi < env.props.length; pi++) {
+      const p = env.props[pi];
+      if (!p || !p.intact || p.heldBy != null) continue;
+      const d = Math.hypot(p.x - x, (p.y ?? 0) - y, p.z - z);
+      if (d <= radius * 0.85) {
+        p.intact = false;
+        const dx = p.x - x;
+        const dz = p.z - z;
+        const inv = 1 / (Math.hypot(dx, dz) || 1);
+        events.push({
+          type: 'furniture_smash',
+          fighterId: owner ? owner.id : null,
+          propId: p.id,
+          name: p.name || 'Furniture',
+          x: p.x,
+          y: (p.y ?? y) + 0.3,
+          z: p.z,
+          dirX: dx * inv,
+          dirZ: dz * inv,
+          explosive: Boolean(p.explosive),
+          ref: p.ref ?? p.id
+        });
+      }
+    }
+  }
+
+  if (owner && hitCount > 0 && !match.matchOver) {
+    const icon = spec.icon;
+    setCommentary(
+      match,
+      events,
+      hitCount > 1
+        ? `${icon}💥 ${owner.name} blasted ${hitCount} rivals with the ${spec.name}!`
+        : `${icon}💥 ${owner.name} rocked the arena with the ${spec.name}!`,
+      owner.id,
+      'blast'
+    );
+  }
+}
+
+function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, env, events) {
+  match.shotCounter++;
+  match.stats.totalShotsFired++;
+  w.ammo = Math.max(0, w.ammo - 1);
+
+  // Apply realistic deterministic spread
+  const spread = spec.spread ?? 0.03;
+  const jitterX = pseudoSigned(match.shotCounter * 3.1 + fighter.id * 7.7) * spread;
+  const jitterY = pseudoSigned(match.shotCounter * 5.3 + fighter.id * 2.9) * spread * 0.65;
+  const jitterZ = pseudoSigned(match.shotCounter * 7.9 + fighter.id * 4.1) * spread;
+  let dx = sdx + jitterX;
+  let dy = sdy + jitterY;
+  let dz = sdz + jitterZ;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  dx /= len;
+  dy /= len;
+  dz /= len;
+
+  const rayRes = computeWeaponRayEnd(nx, ny, nz, dx, dy, dz, spec.range, env);
+  let bestDist = rayRes.dist;
+  let hitFighter = null;
+
+  // Check living opponents along the bullet ray
+  for (let fi = 0; fi < match.fighters.length; fi++) {
+    const cand = match.fighters[fi];
+    if (!cand || cand.id === fighter.id || cand.state === 'ko') continue;
+    const toX = cand.x - nx;
+    const toY = (cand.y + 0.96) - ny;
+    const toZ = cand.z - nz;
+    const proj = toX * dx + toY * dy + toZ * dz;
+    if (proj <= 0.1 || proj >= bestDist) continue;
+    const cx = nx + dx * proj;
+    const cy = ny + dy * proj;
+    const cz = nz + dz * proj;
+    const perpH = Math.hypot(cand.x - cx, cand.z - cz);
+    const hitRad = w.type === WEAPON_TYPES.SNIPER_RIFLE ? 0.68 : 0.62;
+    if (perpH <= hitRad && Math.abs((cand.y + 0.96) - cy) <= 1.08) {
+      bestDist = proj;
+      hitFighter = cand;
+    }
+  }
+
+  // Shatter unbroken glass windows pierced by the bullet along [0, bestDist]
+  if (env.windows) {
+    for (let wi = 0; wi < env.windows.length; wi++) {
+      const win = env.windows[wi];
+      if (!win || win.broken) continue;
+      const toX = win.x - nx;
+      const toY = (win.y ?? 1.2) - ny;
+      const toZ = win.z - nz;
+      const proj = toX * dx + toY * dy + toZ * dz;
+      if (proj <= 0.2 || proj >= bestDist) continue;
+      const cx = nx + dx * proj;
+      const cy = ny + dy * proj;
+      const cz = nz + dz * proj;
+      if (Math.hypot(win.x - cx, win.z - cz) < 0.9 && Math.abs((win.y ?? 1.2) - cy) < 1.1) {
+        win.broken = true;
+        match.stats.totalWindowSmashes++;
+        events.push({
+          type: 'window_smash',
+          fighterId: fighter.id,
+          windowId: win.id,
+          x: win.x,
+          y: win.y ?? cy,
+          z: win.z,
+          dirX: dx,
+          dirZ: dz,
+          speed: 18.0
+        });
+      }
+    }
+  }
+
+  const endX = nx + dx * bestDist;
+  const endY = ny + dy * bestDist;
+  const endZ = nz + dz * bestDist;
+  const hitWall = !hitFighter && rayRes.hitWall;
+
+  if (hitFighter) {
+    fighter.weaponHitsLanded++;
+    match.stats.weaponHits[w.type] = (match.stats.weaponHits[w.type] || 0) + 1;
+    applyDamage(match, hitFighter, fighter, spec.damage, events, spec.name, w.type);
+    const kb = spec.knockback ?? 3.0;
+    hitFighter.vx += dx * kb;
+    hitFighter.vz += dz * kb;
+    if (w.type === WEAPON_TYPES.SNIPER_RIFLE && hitFighter.state !== 'ko') {
+      hitFighter.vy = Math.max(hitFighter.vy, 2.8);
+      hitFighter.grounded = false;
+      hitFighter.stunTimer = Math.max(hitFighter.stunTimer, 0.25);
+    }
+  } else if (hitWall && rayRes.blockRef && (spec.wallDamage ?? 0) > 0) {
+    const b = rayRes.blockRef;
+    if (spec.wallDamage >= (b.hp ?? 1.0)) {
+      b.destroyed = true;
+      match.stats.totalWallSmashes++;
+      fighter.wallsSmashed++;
+    } else {
+      b.hp = Math.max(0.05, (b.hp ?? 1.0) - spec.wallDamage);
+    }
+    events.push({
+      type: 'wall_smash',
+      fighterId: fighter.id,
+      blockId: b.id,
+      x: endX,
+      y: endY,
+      z: endZ,
+      dirX: dx,
+      dirY: dy,
+      dirZ: dz,
+      speed: 12.0,
+      damage: spec.wallDamage,
+      subtle: spec.wallDamage < 0.3
+    });
+  }
+
+  events.push({
+    type: 'weapon_shot',
+    fighterId: fighter.id,
+    targetId: hitFighter ? hitFighter.id : null,
+    weaponId: w.id,
+    weaponType: w.type,
+    name: spec.name,
+    x: nx,
+    y: ny,
+    z: nz,
+    endX,
+    endY,
+    endZ,
+    dirX: dx,
+    dirY: dy,
+    dirZ: dz,
+    hitFighter: Boolean(hitFighter),
+    hitWall,
+    tracerColor: spec.tracerColor,
+    tracerThickness: spec.tracerThickness
+  });
+}
+
+function launchWeaponProjectile(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, events) {
+  match.shotCounter++;
+  match.stats.totalShotsFired++;
+  w.ammo = Math.max(0, w.ammo - 1);
+
+  if (w.type === WEAPON_TYPES.RPG) {
+    const spd = spec.projectileSpeed ?? 21.5;
+    const pvx = sdx * spd;
+    const pvy = sdy * spd + 0.55;
+    const pvz = sdz * spd;
+    match.projectiles.push({
+      id: match.nextProjectileId++,
+      kind: 'rocket',
+      weaponType: WEAPON_TYPES.RPG,
+      ownerId: fighter.id,
+      name: 'RPG Rocket',
+      radius: 0.24,
+      explosive: true,
+      burning: true,
+      x: nx,
+      y: ny,
+      z: nz,
+      vx: pvx,
+      vy: pvy,
+      vz: pvz,
+      spinAngle: 0,
+      spinSpeed: 8.0,
+      age: 0,
+      maxAge: 2.6
+    });
+    events.push({
+      type: 'weapon_projectile_launch',
+      fighterId: fighter.id,
+      weaponId: w.id,
+      weaponType: WEAPON_TYPES.RPG,
+      x: nx,
+      y: ny,
+      z: nz,
+      dirX: sdx,
+      dirY: sdy,
+      dirZ: sdz
+    });
+  } else {
+    // High-arc lobbed Frag Grenade with lead prediction!
+    const dist = opp ? dist2D(nx, nz, opp.x, opp.z) : 8.0;
+    const flightTime = clamp(dist / (spec.projectileSpeed ?? 13.5), 0.35, 1.05);
+    const targetX = opp ? opp.x + opp.vx * flightTime * 0.45 : nx + sdx * 8.0;
+    const targetY = opp ? opp.y + 0.55 : ny - 0.5;
+    const targetZ = opp ? opp.z + opp.vz * flightTime * 0.45 : nz + sdz * 8.0;
+    const pvx = (targetX - nx) / flightTime;
+    const pvz = (targetZ - nz) / flightTime;
+    const pvy = clamp((targetY - ny + 0.5 * GRAVITY * 0.92 * flightTime * flightTime) / flightTime, 3.8, 12.8);
+
+    match.projectiles.push({
+      id: match.nextProjectileId++,
+      kind: 'grenade',
+      weaponType: WEAPON_TYPES.GRENADE,
+      ownerId: fighter.id,
+      name: 'Frag Grenade',
+      radius: 0.16,
+      explosive: true,
+      burning: false,
+      x: nx,
+      y: ny + 0.28,
+      z: nz,
+      vx: pvx,
+      vy: pvy,
+      vz: pvz,
+      spinAngle: 0,
+      spinSpeed: 14.0,
+      age: 0,
+      fuse: spec.fuse ?? 1.4,
+      bounces: 0,
+      maxAge: 3.0
+    });
+    events.push({
+      type: 'weapon_projectile_launch',
+      fighterId: fighter.id,
+      weaponId: w.id,
+      weaponType: WEAPON_TYPES.GRENADE,
+      x: nx,
+      y: ny + 0.28,
+      z: nz,
+      dirX: sdx,
+      dirY: sdy,
+      dirZ: sdz
+    });
+  }
+}
+
+function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, events) {
+  const speed = Math.hypot(fighter.vx, fighter.vy, fighter.vz);
+  const isHighSpeed = fighter.state === 'airborne' || (fighter.state === 'dash' && speed > 6.5);
+  const attacker = fighter.launchedById != null ? match.fighters[fighter.launchedById] : fallbackOpp;
+
+  // 1. Glass window collisions
+  if (isHighSpeed && speed > 4.2 && env.windows) {
+    for (let i = 0; i < env.windows.length; i++) {
+      const w = env.windows[i];
+      if (!w || w.broken) continue;
+      const dx = fighter.x - w.x;
+      const dz = fighter.z - w.z;
+      const dy = (fighter.y + 0.95) - (w.y ?? 1.2);
+      if (dx * dx + dz * dz < 1.15 * 1.15 && Math.abs(dy) < 1.35) {
+        w.broken = true;
+        match.stats.totalWindowSmashes++;
+        match.stats.totalEnvHits++;
+        if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
+        const inv = 1 / (Math.hypot(fighter.vx, fighter.vz) || 1);
+        events.push({
+          type: 'window_smash',
+          fighterId: fighter.id,
+          windowId: w.id,
+          x: w.x,
+          y: w.y ?? (fighter.y + 1.0),
+          z: w.z,
+          dirX: fighter.vx * inv,
+          dirZ: fighter.vz * inv,
+          speed
+        });
+        applyDamage(match, fighter, attacker, clamp(6 + speed * 0.55, 6, 15), events, 'Window Crash');
+        setCommentary(match, events, `🪟 ${fighter.name} crashed straight through a window!`, fighter.id, 'env');
+        fighter.vx *= 0.82;
+        fighter.vz *= 0.82;
+        break;
+      }
+    }
+  }
+
+  // 2. Structural wall block collisions
+  const blocks = env.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const halfW = (b.w ?? 1.0) * 0.5 + FIGHTER_RADIUS;
+    const halfD = (b.d ?? 0.3) * 0.5 + FIGHTER_RADIUS;
+    const minY = (b.y ?? 1.4) - (b.h ?? 2.8) * 0.5;
+    const maxY = (b.y ?? 1.4) + (b.h ?? 2.8) * 0.5;
+
+    if (fighter.y + FIGHTER_HEIGHT < minY + 0.1 || fighter.y > maxY - 0.1) continue;
+
+    const dx = fighter.x - b.x;
+    const dz = fighter.z - b.z;
+    if (Math.abs(dx) >= halfW || Math.abs(dz) >= halfD) continue;
+
+    if (isHighSpeed && speed > 5.8 && fighter.wallImpactCooldown <= 0) {
+      fighter.wallImpactCooldown = 0.28;
+      const wallDmg = clamp(0.42 + (speed - 5.8) * 0.095, 0.45, 1.35);
+      const willBreach = wallDmg >= (b.hp ?? 1.0);
+      const inv = 1 / (speed || 1);
+      match.stats.totalWallSmashes++;
+      match.stats.totalEnvHits++;
+      if (attacker && attacker.id !== fighter.id) {
+        attacker.envHitsLanded++;
+        attacker.wallsSmashed++;
+      }
+      events.push({
+        type: 'wall_smash',
+        fighterId: fighter.id,
+        blockId: b.id,
+        x: b.x,
+        y: clamp(fighter.y + 0.9, minY + 0.3, maxY - 0.3),
+        z: b.z,
+        dirX: fighter.vx * inv,
+        dirY: fighter.vy * inv,
+        dirZ: fighter.vz * inv,
+        speed,
+        damage: wallDmg
+      });
+      applyDamage(match, fighter, attacker, clamp(7 + speed * 0.72, 8, 19), events, 'Wall Smash');
+      setCommentary(
+        match,
+        events,
+        willBreach
+          ? `🧱💥 ${fighter.name} SMASHED straight through a wall!`
+          : `🧱 ${fighter.name} slammed hard into a brick wall!`,
+        fighter.id,
+        'env'
+      );
+
+      if (willBreach) {
+        b.destroyed = true;
+        fighter.vx *= 0.62;
+        fighter.vz *= 0.62;
+        fighter.vy = Math.max(fighter.vy * 0.6, 1.6);
+      } else {
+        b.hp = Math.max(0.05, (b.hp ?? 1.0) - wallDmg);
+        const penX = halfW - Math.abs(dx);
+        const penZ = halfD - Math.abs(dz);
+        if (penX < penZ) {
+          const sgn = dx >= 0 ? 1 : -1;
+          fighter.x = b.x + sgn * halfW;
+          fighter.vx = -fighter.vx * 0.48 + sgn * 1.8;
+        } else {
+          const sgn = dz >= 0 ? 1 : -1;
+          fighter.z = b.z + sgn * halfD;
+          fighter.vz = -fighter.vz * 0.48 + sgn * 1.8;
+        }
+        fighter.vy = Math.max(fighter.vy * 0.5, 2.2);
+      }
+      break;
+    } else {
+      const penX = halfW - Math.abs(dx);
+      const penZ = halfD - Math.abs(dz);
+      if (penX < penZ) {
+        const sgn = dx >= 0 ? 1 : -1;
+        fighter.x = b.x + sgn * halfW;
+        if (fighter.vx * sgn < 0) fighter.vx = 0;
+      } else {
+        const sgn = dz >= 0 ? 1 : -1;
+        fighter.z = b.z + sgn * halfD;
+        if (fighter.vz * sgn < 0) fighter.vz = 0;
+      }
+    }
+  }
+
+  // 3. Furniture & Explosive Solvent Can collisions
+  if (isHighSpeed && speed > 4.4 && fighter.propImpactCooldown <= 0 && env.props) {
+    for (let i = 0; i < env.props.length; i++) {
+      const p = env.props[i];
+      if (!p || !p.intact || p.heldBy != null) continue;
+      if (p.kind !== 'furniture' && !p.explosive) continue;
+      const hitRad = (p.radius ?? 0.55) + FIGHTER_RADIUS + 0.12;
+      const dx = fighter.x - p.x;
+      const dz = fighter.z - p.z;
+      const dy = Math.abs(fighter.y - (p.y ?? 0));
+      if (dx * dx + dz * dz < hitRad * hitRad && dy < 1.6) {
+        p.intact = false;
+        fighter.propImpactCooldown = 0.25;
+        match.stats.totalEnvHits++;
+        if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
+        const inv = 1 / (Math.hypot(fighter.vx, fighter.vz) || 1);
+        events.push({
+          type: 'furniture_smash',
+          fighterId: fighter.id,
+          propId: p.id,
+          name: p.name || 'Furniture',
+          x: p.x,
+          y: (p.y ?? fighter.y) + 0.4,
+          z: p.z,
+          dirX: fighter.vx * inv,
+          dirZ: fighter.vz * inv,
+          explosive: Boolean(p.explosive),
+          ref: p.ref ?? p.id
+        });
+        if (p.explosive) {
+          fighter.burnTimer = Math.max(fighter.burnTimer, 5.5);
+          applyDamage(match, fighter, attacker, 24, events, 'Solvent Explosion');
+          launchFighter(
+            fighter,
+            attacker,
+            -fighter.vx * 0.4 + (fighter.id % 2 === 0 ? -4.5 : 4.5),
+            9.2,
+            -fighter.vz * 0.4 + 4.0,
+            1.4,
+            match,
+            events
+          );
+          setCommentary(match, events, `💥🔥 ${fighter.name} crashed into ${p.name || 'Solvent Cans'} — MASSIVE BLAST!`, fighter.id, 'blast');
+        } else {
+          if (p.burning) fighter.burnTimer = Math.max(fighter.burnTimer, 4.5);
+          applyDamage(match, fighter, attacker, clamp(6 + speed * 0.45, 6, 14), events, `${p.name || 'Furniture'} Smash`);
+          setCommentary(match, events, `🪑 ${fighter.name} smashed through ${p.name || 'furniture'}!`, fighter.id, 'env');
+          fighter.vx *= 0.84;
+          fighter.vz *= 0.84;
+        }
+        break;
+      }
+    }
+  }
+
+  // 4. Street lamp posts & trees
+  if (isHighSpeed && speed > 4.8 && fighter.wallImpactCooldown <= 0) {
+    const lampPosts = env.hazards?.lampPosts || [];
+    for (let i = 0; i < lampPosts.length; i++) {
+      const lp = lampPosts[i];
+      const dx = fighter.x - lp.x;
+      const dz = fighter.z - lp.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.78 && fighter.y < 3.8) {
+        fighter.wallImpactCooldown = 0.35;
+        match.stats.totalEnvHits++;
+        if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        fighter.vx = nx * Math.max(3.5, speed * 0.42);
+        fighter.vz = nz * Math.max(3.5, speed * 0.42);
+        fighter.vy = Math.max(fighter.vy, 3.0);
+        events.push({ type: 'lamp_slam', fighterId: fighter.id, x: lp.x, y: fighter.y + 1.1, z: lp.z, speed });
+        applyDamage(match, fighter, attacker, clamp(7 + speed * 0.5, 7, 15), events, 'Streetlight Slam');
+        setCommentary(match, events, `⚡ ${fighter.name} wrapped around a steel streetlight!`, fighter.id, 'env');
+        break;
+      }
+    }
+
+    const trees = env.hazards?.trees || [];
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      const rad = (tr.radius ?? 0.55) + FIGHTER_RADIUS;
+      const dx = fighter.x - tr.x;
+      const dz = fighter.z - tr.z;
+      const d = Math.hypot(dx, dz);
+      if (d < rad && fighter.y < 3.4) {
+        fighter.wallImpactCooldown = 0.35;
+        match.stats.totalEnvHits++;
+        if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        fighter.vx = nx * Math.max(3.2, speed * 0.4);
+        fighter.vz = nz * Math.max(3.2, speed * 0.4);
+        fighter.vy = Math.max(fighter.vy, 2.8);
+        events.push({ type: 'tree_slam', fighterId: fighter.id, x: tr.x, y: fighter.y + 1.0, z: tr.z, speed });
+        applyDamage(match, fighter, attacker, clamp(6 + speed * 0.48, 6, 14), events, 'Tree Impact');
+        setCommentary(match, events, `🌲 ${fighter.name} slammed into a yard tree!`, fighter.id, 'env');
+        break;
+      }
+    }
+  }
+}
+
+function stepProjectiles(match, dt, env, events) {
+  for (let i = match.projectiles.length - 1; i >= 0; i--) {
+    const proj = match.projectiles[i];
+    proj.age += dt;
+    const owner = match.fighters[proj.ownerId] || null;
+    const kind = proj.kind || 'prop';
+
+    if (kind === 'rocket') {
+      // RPG rocket: fast flight with slight gravity arc
+      proj.vy -= GRAVITY * 0.08 * dt;
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+      proj.z += proj.vz * dt;
+      proj.spinAngle += proj.spinSpeed * dt;
+
+      let detonated = false;
+      let directHit = null;
+
+      // Check fighter collision (after 0.08s arming distance from shooter)
+      for (let fi = 0; fi < match.fighters.length; fi++) {
+        const cand = match.fighters[fi];
+        if (!cand || cand.state === 'ko') continue;
+        if (cand.id === proj.ownerId && proj.age < 0.25) continue;
+        const dx = proj.x - cand.x;
+        const dz = proj.z - cand.z;
+        const dy = proj.y - (cand.y + 0.95);
+        const hitR = FIGHTER_RADIUS + proj.radius + 0.24;
+        if (dx * dx + dz * dz <= hitR * hitR && Math.abs(dy) <= 1.15) {
+          detonated = true;
+          directHit = cand;
+          break;
+        }
+      }
+
+      // Check solid wall collision
+      if (!detonated && env.blocks) {
+        for (let bi = 0; bi < env.blocks.length; bi++) {
+          const b = env.blocks[bi];
+          if (!b || b.destroyed || !b.isLoadBearing) continue;
+          const hw = (b.w ?? 1.0) * 0.5 + proj.radius;
+          const hd = (b.d ?? 0.3) * 0.5 + proj.radius;
+          const hh = (b.h ?? 2.8) * 0.5;
+          if (
+            Math.abs(proj.x - b.x) < hw &&
+            Math.abs(proj.z - b.z) < hd &&
+            Math.abs(proj.y - (b.y ?? 1.4)) < hh
+          ) {
+            detonated = true;
+            break;
+          }
+        }
+      }
+
+      // Check ground impact or arena boundary
+      const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(proj.x, proj.y + 0.3, proj.z) : -0.18;
+      if (!detonated && proj.y <= groundY + 0.15) {
+        proj.y = groundY + 0.15;
+        detonated = true;
+      }
+      if (
+        !detonated &&
+        (proj.x < ARENA_BOUNDS.minX || proj.x > ARENA_BOUNDS.maxX || proj.z < ARENA_BOUNDS.minZ || proj.z > ARENA_BOUNDS.maxZ)
+      ) {
+        detonated = true;
+      }
+
+      if (detonated || proj.age >= (proj.maxAge ?? 2.6)) {
+        detonateExplosiveWeapon(match, owner, WEAPON_TYPES.RPG, proj.x, proj.y, proj.z, env, events, directHit);
+        match.projectiles.splice(i, 1);
+      }
+      continue;
+    }
+
+    if (kind === 'grenade') {
+      // Frag Grenade: bouncing physics + fuse countdown!
+      proj.vy -= GRAVITY * 0.92 * dt;
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+      proj.z += proj.vz * dt;
+      proj.spinAngle += proj.spinSpeed * dt;
+      proj.fuse = (proj.fuse ?? 1.4) - dt;
+
+      // Bounce off intact walls
+      if (env.blocks) {
+        for (let bi = 0; bi < env.blocks.length; bi++) {
+          const b = env.blocks[bi];
+          if (!b || b.destroyed || !b.isLoadBearing) continue;
+          const hw = (b.w ?? 1.0) * 0.5 + proj.radius;
+          const hd = (b.d ?? 0.3) * 0.5 + proj.radius;
+          const hh = (b.h ?? 2.8) * 0.5;
+          const dx = proj.x - b.x;
+          const dz = proj.z - b.z;
+          if (Math.abs(dx) < hw && Math.abs(dz) < hd && Math.abs(proj.y - (b.y ?? 1.4)) < hh) {
+            const penX = hw - Math.abs(dx);
+            const penZ = hd - Math.abs(dz);
+            if (penX < penZ) {
+              const sgn = dx >= 0 ? 1 : -1;
+              proj.x = b.x + sgn * hw;
+              proj.vx = -proj.vx * 0.45;
+            } else {
+              const sgn = dz >= 0 ? 1 : -1;
+              proj.z = b.z + sgn * hd;
+              proj.vz = -proj.vz * 0.45;
+            }
+            proj.bounces++;
+            events.push({ type: 'grenade_bounce', x: proj.x, y: proj.y, z: proj.z });
+            break;
+          }
+        }
+      }
+
+      // Bounce off ground
+      const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(proj.x, proj.y + 0.3, proj.z) : -0.18;
+      if (proj.y <= groundY + proj.radius) {
+        proj.y = groundY + proj.radius;
+        if (proj.vy < -1.6) {
+          proj.vy = -proj.vy * 0.42;
+          proj.vx *= 0.68;
+          proj.vz *= 0.68;
+          proj.bounces++;
+          events.push({ type: 'grenade_bounce', x: proj.x, y: proj.y, z: proj.z });
+        } else {
+          proj.vy = 0;
+          proj.vx *= Math.exp(-5 * dt);
+          proj.vz *= Math.exp(-5 * dt);
+        }
+      }
+
+      // Shorten fuse on direct body bonk against an enemy
+      if (proj.age > 0.14) {
+        for (let fi = 0; fi < match.fighters.length; fi++) {
+          const cand = match.fighters[fi];
+          if (!cand || cand.id === proj.ownerId || cand.state === 'ko') continue;
+          const d = dist2D(proj.x, proj.z, cand.x, cand.z);
+          if (d < FIGHTER_RADIUS + proj.radius + 0.2 && Math.abs(proj.y - (cand.y + 0.95)) < 1.05) {
+            proj.fuse = Math.min(proj.fuse, 0.18);
+            proj.vx *= -0.25;
+            proj.vz *= -0.25;
+            break;
+          }
+        }
+      }
+
+      proj.x = clamp(proj.x, ARENA_BOUNDS.minX + 0.5, ARENA_BOUNDS.maxX - 0.5);
+      proj.z = clamp(proj.z, ARENA_BOUNDS.minZ + 0.5, ARENA_BOUNDS.maxZ - 0.5);
+
+      if (proj.fuse <= 0 || proj.age >= (proj.maxAge ?? 3.0)) {
+        detonateExplosiveWeapon(match, owner, WEAPON_TYPES.GRENADE, proj.x, proj.y, proj.z, env, events, null);
+        match.projectiles.splice(i, 1);
+      }
+      continue;
+    }
+
+    // Default: thrown environmental prop (furniture, solvent cans, rubble, timber)
+    proj.vy -= GRAVITY * 0.85 * dt;
+    proj.x += proj.vx * dt;
+    proj.y += proj.vy * dt;
+    proj.z += proj.vz * dt;
+    proj.spinAngle += proj.spinSpeed * dt;
+
+    let impacted = false;
+    let hitFighter = null;
+
+    for (let fi = 0; fi < match.fighters.length; fi++) {
+      const target = match.fighters[fi];
+      if (!target || target.id === proj.ownerId || target.state === 'ko') continue;
+      const dx = proj.x - target.x;
+      const dz = proj.z - target.z;
+      const dy = proj.y - (target.y + 0.95);
+      const hitR = FIGHTER_RADIUS + proj.radius + 0.22;
+      if (dx * dx + dz * dz <= hitR * hitR && Math.abs(dy) <= 1.25) {
+        impacted = true;
+        hitFighter = target;
+        break;
+      }
+    }
+
+    if (!impacted && env.blocks) {
+      for (let bi = 0; bi < env.blocks.length; bi++) {
+        const b = env.blocks[bi];
+        if (!b || b.destroyed || !b.isLoadBearing) continue;
+        const hw = (b.w ?? 1.0) * 0.5 + proj.radius;
+        const hd = (b.d ?? 0.3) * 0.5 + proj.radius;
+        const hh = (b.h ?? 2.8) * 0.5;
+        if (
+          Math.abs(proj.x - b.x) < hw &&
+          Math.abs(proj.z - b.z) < hd &&
+          Math.abs(proj.y - (b.y ?? 1.4)) < hh
+        ) {
+          impacted = true;
+          const spd = Math.hypot(proj.vx, proj.vy, proj.vz);
+          const inv = 1 / (spd || 1);
+          events.push({
+            type: 'wall_smash',
+            fighterId: proj.ownerId,
+            blockId: b.id,
+            x: b.x,
+            y: proj.y,
+            z: b.z,
+            dirX: proj.vx * inv,
+            dirY: proj.vy * inv,
+            dirZ: proj.vz * inv,
+            speed: spd,
+            damage: proj.explosive ? 1.0 : 0.45
+          });
+          break;
+        }
+      }
+    }
+
+    const groundY = typeof env.getGroundY === 'function'
+      ? env.getGroundY(proj.x, proj.y + 0.3, proj.z)
+      : -0.18;
+    if (!impacted && proj.y <= groundY + proj.radius * 0.5) {
+      proj.y = groundY + proj.radius * 0.5;
+      impacted = true;
+    }
+
+    if (impacted || proj.age > 3.2) {
+      const spd = Math.hypot(proj.vx, proj.vy, proj.vz);
+      const inv = 1 / (spd || 1);
+      events.push({
+        type: 'prop_impact',
+        attackerId: proj.ownerId,
+        targetId: hitFighter ? hitFighter.id : null,
+        propId: proj.propId,
+        propKind: proj.propKind,
+        name: proj.name,
+        x: proj.x,
+        y: proj.y,
+        z: proj.z,
+        dirX: proj.vx * inv,
+        dirZ: proj.vz * inv,
+        explosive: proj.explosive,
+        burning: proj.burning,
+        hitFighter: Boolean(hitFighter),
+        ref: proj.ref
+      });
+
+      if (hitFighter && owner) {
+        match.stats.totalEnvHits++;
+        owner.envHitsLanded++;
+        const baseDmg = proj.explosive ? 28 : (proj.burning ? 18 : (proj.propKind === 'furniture' ? 14 : 11));
+        applyDamage(match, hitFighter, owner, baseDmg, events, `${proj.name} Impact`);
+        if (proj.burning || proj.explosive) {
+          hitFighter.burnTimer = Math.max(hitFighter.burnTimer, 5.0);
+        }
+        const launchMult = proj.explosive ? 1.15 : 0.72;
+        launchFighter(
+          hitFighter,
+          owner,
+          proj.vx * launchMult,
+          proj.explosive ? 8.4 : 4.8,
+          proj.vz * launchMult,
+          proj.explosive ? 1.35 : 0.95,
+          match,
+          events
+        );
+        setCommentary(
+          match,
+          events,
+          proj.explosive
+            ? `💥 ${owner.name} nailed ${hitFighter.name} with ${proj.name} — DETONATION!`
+            : `🎯 ${owner.name} hurled ${proj.name} straight into ${hitFighter.name}!`,
+          owner.id,
+          proj.explosive ? 'blast' : 'prop'
+        );
+      } else if (proj.explosive) {
+        for (let fi = 0; fi < match.fighters.length; fi++) {
+          const f = match.fighters[fi];
+          if (!f || f.state === 'ko') continue;
+          const d = dist2D(proj.x, proj.z, f.x, f.z);
+          if (d < 3.6 && Math.abs(proj.y - f.y) < 2.6) {
+            const falloff = 1 - d / 3.6;
+            applyDamage(match, f, owner, 22 * falloff, events, 'Blast Shockwave');
+            f.burnTimer = Math.max(f.burnTimer, 4.0 * falloff);
+            const dx = f.x - proj.x;
+            const dz = f.z - proj.z;
+            const len = Math.hypot(dx, dz) || 1;
+            launchFighter(f, owner, (dx / len) * 10.5 * falloff, 6.8 * falloff + 2.0, (dz / len) * 10.5 * falloff, 1.1, match, events);
+          }
+        }
+      }
+
+      match.projectiles.splice(i, 1);
+    }
+  }
+}
+
+function stepFighterEnvironmentalForces(match, f, dt, env, events) {
+  const attacker = f.launchedById != null
+    ? match.fighters[f.launchedById]
+    : (f.lastAttackerId != null ? match.fighters[f.lastAttackerId] : null);
+
+  // 1. Water & Flood extinguishing / drag
+  if (typeof env.getWaterAt === 'function') {
+    const w = env.getWaterAt(f.x, f.y, f.z);
+    if (w && w.depth > 0.04) {
+      f.wetTimer = Math.max(f.wetTimer, 4.5);
+      if (f.burnTimer > 0) {
+        f.burnTimer = 0;
+        events.push({ type: 'water_extinguish', fighterId: f.id, x: f.x, y: f.y + 0.6, z: f.z });
+        setCommentary(match, events, `💧 ${f.name} doused the flames in water!`, f.id, 'env');
+      }
+      f.vx += (w.flowX || 0) * 1.4 * dt;
+      f.vz += (w.flowZ || 0) * 1.4 * dt;
+    }
+  }
+
+  // 2. Active Fires & Extreme Room Temperature
+  let inFire = false;
+  const fires = env.hazards?.fires || [];
+  for (let i = 0; i < fires.length; i++) {
+    const fire = fires[i];
+    const d = dist2D(f.x, f.z, fire.x, fire.z);
+    if (d < 1.35 && Math.abs(f.y - (fire.y ?? 0)) < 1.6) {
+      inFire = true;
+      break;
+    }
+  }
+  const ambientTemp = typeof env.getTempAt === 'function' ? env.getTempAt(f.x, f.y, f.z) : 22;
+  if (inFire || ambientTemp > 210) {
+    if (f.wetTimer > 0) {
+      f.wetTimer = Math.max(0, f.wetTimer - dt * 2.5);
+    } else {
+      const wasBurning = f.burnTimer > 0;
+      f.burnTimer = Math.max(f.burnTimer, inFire ? 4.2 : 2.5);
+      if (!wasBurning) {
+        match.stats.totalEnvHits++;
+        events.push({ type: 'fire_ignite', fighterId: f.id, x: f.x, y: f.y + 0.9, z: f.z });
+        setCommentary(match, events, `🔥 ${f.name} caught fire from the blaze!`, f.id, 'fire');
+      }
+    }
+  }
+
+  if (f.burnTimer > 0) {
+    f.burnTimer = Math.max(0, f.burnTimer - dt);
+    applyDamage(match, f, attacker, 4.2 * dt, events, 'Burn');
+  }
+  if (f.wetTimer > 0) {
+    f.wetTimer = Math.max(0, f.wetTimer - dt);
+  }
+
+  // 3. Tornado vortex force
+  const tornadoes = env.hazards?.tornadoes || [];
+  for (let i = 0; i < tornadoes.length; i++) {
+    const t = tornadoes[i];
+    if (!t || !t.active) continue;
+    const res = computeTornadoBodyForce(t, { x: f.x, y: f.y + 0.9, z: f.z }, { x: f.vx, y: f.vy, z: f.vz }, FIGHTER_MASS, 0.95);
+    if (res && res.inVortex) {
+      const scale = 1 / FIGHTER_MASS;
+      f.vx += res.fx * scale * dt * 1.45;
+      f.vy += res.fy * scale * dt * 1.55;
+      f.vz += res.fz * scale * dt * 1.45;
+      if (f.vy > 3.5 && f.state !== 'airborne' && f.state !== 'ko') {
+        f.state = 'airborne';
+        f.grounded = false;
+        f.stateTimer = 0;
+        f.actionLabel = 'IN TORNADO!';
+        f.tumbleVx = 8.0;
+        f.tumbleVz = -7.0;
+        events.push({ type: 'tornado_catch', fighterId: f.id, x: f.x, y: f.y + 1.0, z: f.z });
+        setCommentary(match, events, `🌪️ ${f.name} got sucked into the Tornado!`, f.id, 'env');
+      }
+    }
+  }
+
+  // 4. Flash flood bore wave
+  const flood = env.hazards?.flashFlood;
+  if (flood && flood.active && flood.intensity > 0.05) {
+    const res = computeFloodBodyForce(flood, { x: f.x, y: f.y + 0.5, z: f.z }, { x: f.vx, y: f.vy, z: f.vz }, FIGHTER_MASS, 0.5);
+    if (res && res.inFlood) {
+      const scale = 1 / FIGHTER_MASS;
+      f.vx += res.fx * scale * dt * 0.95;
+      f.vz += res.fz * scale * dt * 0.95;
+      f.wetTimer = Math.max(f.wetTimer, 4.0);
+      if (f.burnTimer > 0) {
+        f.burnTimer = 0;
+        events.push({ type: 'water_extinguish', fighterId: f.id, x: f.x, y: f.y + 0.6, z: f.z });
+      }
+    }
+  }
+
+  // 5. Earthquake stagger
+  const quake = env.hazards?.earthquake;
+  if (quake && quake.active && quake.intensity > 0.25 && f.grounded && f.state !== 'airborne' && f.state !== 'ko') {
+    const shake = quake.intensity * 10.0;
+    f.vx += Math.sin(match.elapsed * 29 + f.id * 3.1) * shake * dt;
+    f.vz += Math.cos(match.elapsed * 23 + f.id * 2.2) * shake * dt;
+  }
+}
+
+/**
+ * Advances the Deathmatch simulation by `dt` seconds and returns structured
+ * gameplay, weapon, kill, and environmental events for rendering and audio.
+ */
+export function stepDeathmatch(match, rawDt, env = {}) {
+  const events = [];
+  if (!match || !match.active) return events;
+  const dt = clamp(rawDt, 0.001, 0.05);
+  match.elapsed += dt;
+  match.commentaryAge += dt;
+
+  // Match-over celebration & auto-restart countdown
+  if (match.matchOver) {
+    match.matchOver.timer += dt;
+    stepProjectiles(match, dt, env, events);
+    stepGroundWeapons(match, dt, env, events);
+    for (let i = 0; i < match.fighters.length; i++) {
+      const f = match.fighters[i];
+      f.firingWeapon = false;
+      f.aimingLaser = false;
+      f.hitFlash = Math.max(0, f.hitFlash - dt * 3.5);
+      const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(f.x, f.y + 0.5, f.z) : -0.18;
+      if (!f.grounded || f.y > groundY + 0.02) {
+        f.vy -= GRAVITY * dt;
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.z += f.vz * dt;
+        if (f.y <= groundY) {
+          f.y = groundY;
+          f.vy = 0;
+          f.vx *= 0.45;
+          f.vz *= 0.45;
+          f.grounded = true;
+        }
+      } else {
+        f.vx *= Math.exp(-8 * dt);
+        f.vz *= Math.exp(-8 * dt);
+        f.x += f.vx * dt;
+        f.z += f.vz * dt;
+      }
+      f.x = clamp(f.x, ARENA_BOUNDS.minX, ARENA_BOUNDS.maxX);
+      f.z = clamp(f.z, ARENA_BOUNDS.minZ, ARENA_BOUNDS.maxZ);
+    }
+    return events;
+  }
+
+  stepProjectiles(match, dt, env, events);
+  stepGroundWeapons(match, dt, env, events);
+
+  // Step each fighter
+  for (let i = 0; i < match.fighters.length; i++) {
+    const f = match.fighters[i];
+    f.firingWeapon = false;
+    f.aimingLaser = false;
+    f.stateTimer += dt;
+    f.lastDamageAge += dt;
+    f.hitFlash = Math.max(0, f.hitFlash - dt * 3.5);
+    f.spawnProtection = Math.max(0, f.spawnProtection - dt);
+
+    // Handle eliminated fighters waiting to respawn!
+    if (f.state === 'ko') {
+      f.respawnTimer = Math.max(0, f.respawnTimer - dt);
+      f.actionLabel = `RESPAWN ${Math.ceil(f.respawnTimer)}s`;
+      const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(f.x, f.y + 0.5, f.z) : -0.18;
+      if (!f.grounded || f.y > groundY + 0.02) {
+        f.vy -= GRAVITY * dt;
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.z += f.vz * dt;
+        if (f.y <= groundY) {
+          f.y = groundY;
+          f.vy = 0;
+          f.vx *= 0.4;
+          f.vz *= 0.4;
+          f.grounded = true;
+        }
+      } else {
+        f.vx *= Math.exp(-8 * dt);
+        f.vz *= Math.exp(-8 * dt);
+        f.x += f.vx * dt;
+        f.z += f.vz * dt;
+      }
+      f.x = clamp(f.x, ARENA_BOUNDS.minX, ARENA_BOUNDS.maxX);
+      f.z = clamp(f.z, ARENA_BOUNDS.minZ, ARENA_BOUNDS.maxZ);
+
+      if (f.respawnTimer <= 0 && !match.matchOver) {
+        respawnFighter(match, f, env, events);
+      }
+      continue;
+    }
+
+    f.actionCooldown = Math.max(0, f.actionCooldown - dt);
+    f.throwCooldown = Math.max(0, f.throwCooldown - dt);
+    f.propCooldown = Math.max(0, f.propCooldown - dt);
+    f.strikeCooldown = Math.max(0, f.strikeCooldown - dt);
+    f.weaponCooldown = Math.max(0, f.weaponCooldown - dt);
+    f.weaponPickupCooldown = Math.max(0, f.weaponPickupCooldown - dt);
+    f.wallImpactCooldown = Math.max(0, f.wallImpactCooldown - dt);
+    f.propImpactCooldown = Math.max(0, f.propImpactCooldown - dt);
+    f.stunTimer = Math.max(0, f.stunTimer - dt);
+    f.stamina = Math.min(f.maxStamina, f.stamina + 14.5 * dt);
+
+    stepFighterEnvironmentalForces(match, f, dt, env, events);
+    if (f.state === 'ko' || match.matchOver) continue;
+
+    const opp = chooseBestOpponent(f, match);
+    f.targetFighterId = opp ? opp.id : null;
+    if (!opp) {
+      f.vx *= Math.exp(-6 * dt);
+      f.vz *= Math.exp(-6 * dt);
+      f.actionLabel = 'SCANNING';
+      continue;
+    }
+
+    const dx = opp.x - f.x;
+    const dz = opp.z - f.z;
+    const horizDist = Math.hypot(dx, dz) || 1e-4;
+    const dirToOppX = dx / horizDist;
+    const dirToOppZ = dz / horizDist;
+    const yawToOpp = Math.atan2(dx, dz);
+
+    // State machine
+    if (f.state === 'grabbed') {
+      const grappler = f.grabbedBy != null ? match.fighters[f.grabbedBy] : null;
+      if (!grappler || grappler.state !== 'grappling' || grappler.grapplingTarget !== f.id) {
+        f.state = 'recover';
+        f.stateTimer = 0;
+        f.grabbedBy = null;
+      } else {
+        const hoist = clamp(grappler.stateTimer / 0.42, 0, 1);
+        const fwdX = Math.sin(grappler.yaw);
+        const fwdZ = Math.cos(grappler.yaw);
+        f.x = grappler.x + fwdX * (0.72 * (1 - hoist * 0.55));
+        f.z = grappler.z + fwdZ * (0.72 * (1 - hoist * 0.55));
+        f.y = grappler.y + 0.35 + hoist * 1.48;
+        f.vx = 0;
+        f.vy = 0;
+        f.vz = 0;
+        f.grounded = false;
+        f.yaw = normalizeAngle(grappler.yaw + Math.PI);
+        f.tumbleZ = Math.PI * 0.45 * hoist;
+        f.actionLabel = 'GRABBED!';
+      }
+      continue;
+    }
+
+    if (f.state === 'grappling') {
+      const target = f.grapplingTarget != null ? match.fighters[f.grapplingTarget] : null;
+      if (!target || target.state !== 'grabbed') {
+        f.state = 'approach';
+        f.stateTimer = 0;
+        f.grapplingTarget = null;
+        continue;
+      }
+      if (!f.plannedThrow) {
+        f.plannedThrow = evaluateEnvironmentalThrowTarget(f, target, env);
+      }
+      const targetYaw = Math.atan2(f.plannedThrow.dirX, f.plannedThrow.dirZ);
+      f.yaw = lerpAngle(f.yaw, targetYaw, dt * 9.5);
+      f.vx *= Math.exp(-10 * dt);
+      f.vz *= Math.exp(-10 * dt);
+      f.actionLabel = f.plannedThrow.label;
+
+      if (f.stateTimer >= 0.52) {
+        const plan = f.plannedThrow;
+        const speed = plan.launchSpeed;
+        const vx = plan.dirX * speed;
+        const vz = plan.dirZ * speed;
+        const vy = plan.loftY;
+
+        launchFighter(target, f, vx, vy, vz, 1.15, match, events);
+        if (f.burnTimer > 0.5) {
+          target.burnTimer = Math.max(target.burnTimer, 3.5);
+        }
+        applyDamage(match, target, f, 8.0, events, plan.label);
+
+        f.throwsLanded++;
+        match.stats.totalThrows++;
+        f.grapplingTarget = null;
+        f.plannedThrow = null;
+        f.throwCooldown = 1.65;
+        f.actionCooldown = 0.4;
+        f.state = 'recover';
+        f.stateTimer = 0;
+        f.actionLabel = 'THREW FOE!';
+
+        events.push({
+          type: 'throw_launch',
+          attackerId: f.id,
+          targetId: target.id,
+          targetKind: plan.type,
+          label: plan.label,
+          x: f.x,
+          y: f.y + 1.4,
+          z: f.z,
+          vx,
+          vy,
+          vz
+        });
+        setCommentary(match, events, `🤼 ${f.name} hurled ${target.name} (${plan.label})!`, f.id, 'throw');
+      }
+    } else if (f.state === 'airborne') {
+      f.tumbleX += f.tumbleVx * dt;
+      f.tumbleZ += f.tumbleVz * dt;
+      f.actionLabel = 'AIRBORNE';
+    } else if (f.state === 'knockdown') {
+      f.vx *= Math.exp(-7 * dt);
+      f.vz *= Math.exp(-7 * dt);
+      f.actionLabel = 'KNOCKDOWN';
+      if (f.stateTimer >= 0.58) {
+        f.state = 'recover';
+        f.stateTimer = 0;
+        f.tumbleX = 0;
+        f.tumbleZ = 0;
+      }
+    } else if (f.state === 'recover') {
+      f.vx *= Math.exp(-9 * dt);
+      f.vz *= Math.exp(-9 * dt);
+      f.tumbleX *= Math.exp(-12 * dt);
+      f.tumbleZ *= Math.exp(-12 * dt);
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 8);
+      if (f.stateTimer >= 0.30) {
+        f.state = 'approach';
+        f.stateTimer = 0;
+        f.tumbleX = 0;
+        f.tumbleZ = 0;
+      }
+    } else if (f.state === 'pickup_weapon') {
+      const w = f.targetWeapon;
+      if (!w || w.heldBy != null || w.ammo <= 0 || f.weapon || f.stateTimer > 3.2) {
+        f.targetWeapon = null;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const wdx = w.x - f.x;
+        const wdz = w.z - f.z;
+        const wd = Math.hypot(wdx, wdz) || 1e-4;
+        const spec = WEAPON_SPECS[w.type];
+        f.yaw = lerpAngle(f.yaw, Math.atan2(wdx, wdz), dt * 12);
+        f.actionLabel = `GRAB ${spec?.shortName || 'WEAPON'}`;
+        if (wd < 1.28 && Math.abs((w.y ?? f.y) - f.y) < 1.8) {
+          w.heldBy = f.id;
+          w.grounded = false;
+          w.vx = 0;
+          w.vy = 0;
+          w.vz = 0;
+          f.weapon = w;
+          f.targetWeapon = null;
+          f.weaponCooldown = 0.14;
+          f.state = 'approach';
+          f.stateTimer = 0;
+          f.vx *= 0.4;
+          f.vz *= 0.4;
+          match.stats.totalWeaponPickups++;
+          events.push({
+            type: 'weapon_pickup',
+            fighterId: f.id,
+            weaponId: w.id,
+            weaponType: w.type,
+            name: w.name,
+            x: w.x,
+            y: f.y + 0.9,
+            z: w.z
+          });
+          if (w.type === WEAPON_TYPES.WATERGUN && f.burnTimer > 0) {
+            f.burnTimer = 0;
+            f.wetTimer = Math.max(f.wetTimer, 4.2);
+            w.ammo = Math.max(0, w.ammo - 8);
+            events.push({ type: 'water_extinguish', fighterId: f.id, x: f.x, y: f.y + 0.9, z: f.z });
+            setCommentary(match, events, `💦 ${f.name} grabbed the Watergun and doused the flames!`, f.id, 'weapon');
+          } else {
+            setCommentary(match, events, `${spec?.icon || '🔫'} ${f.name} picked up the ${w.name}!`, f.id, 'weapon');
+          }
+        } else {
+          const runSpd = 6.8;
+          f.vx += ((wdx / wd) * runSpd - f.vx) * clamp(dt * 9.5, 0, 1);
+          f.vz += ((wdz / wd) * runSpd - f.vz) * clamp(dt * 9.5, 0, 1);
+          f.animPhase += dt * 13;
+        }
+      }
+    } else if (f.state === 'firing_weapon') {
+      const w = f.weapon;
+      if (!w || w.ammo <= 0 || opp.state === 'ko') {
+        if (w && w.ammo <= 0) {
+          const emptyName = w.name;
+          dropFighterWeapon(match, f, events, 0.75);
+          setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+        }
+        f.firingWeapon = false;
+        f.aimingLaser = false;
+        f.weaponFireTimer = 0;
+        f.weaponShotTimer = 0;
+        f.weaponBurstShotsFired = 0;
+        f.hydroPressureTime = 0;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const spec = WEAPON_SPECS[w.type];
+        f.spawnProtection = 0;
+        f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 12);
+        f.weaponFireTimer += dt;
+
+        // Tactical movement while firing
+        const perpX = -dirToOppZ * f.strafeSign;
+        const perpZ = dirToOppX * f.strafeSign;
+        const idealDist = spec.idealRange ?? 6.0;
+        const radial = horizDist < idealDist - 1.2 ? -0.7 : (horizDist > idealDist + 1.8 ? 0.5 : 0);
+        const moveScale = w.type === WEAPON_TYPES.SNIPER_RIFLE ? 1.15 : 3.2;
+        const moveX = dirToOppX * radial + perpX * 0.55;
+        const moveZ = dirToOppZ * radial + perpZ * 0.55;
+        const ml = Math.hypot(moveX, moveZ) || 1;
+        f.vx += ((moveX / ml) * moveScale - f.vx) * clamp(dt * 7.5, 0, 1);
+        f.vz += ((moveZ / ml) * moveScale - f.vz) * clamp(dt * 7.5, 0, 1);
+        f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 1.9);
+
+        // Compute nozzle origin and aim vector
+        const fwdX = Math.sin(f.yaw);
+        const fwdZ = Math.cos(f.yaw);
+        const rightX = Math.cos(f.yaw);
+        const rightZ = -Math.sin(f.yaw);
+        const nx = f.x + fwdX * 0.74 + rightX * 0.22;
+        const ny = f.y + 1.2;
+        const nz = f.z + fwdZ * 0.74 + rightZ * 0.22;
+
+        const aimDx = opp.x - nx;
+        const aimDy = (opp.y + 0.98) - ny;
+        const aimDz = opp.z - nz;
+        const aimLen = Math.hypot(aimDx, aimDy, aimDz) || 1;
+        let sdx = aimDx / aimLen;
+        let sdy = clamp(aimDy / aimLen, -0.45, 0.45);
+        let sdz = aimDz / aimLen;
+        if (spec.kind === 'stream') {
+          sdx = sdx * 0.75 + fwdX * 0.25;
+          sdz = sdz * 0.75 + fwdZ * 0.25;
+        }
+        const slen = Math.hypot(sdx, sdy, sdz) || 1;
+        sdx /= slen;
+        sdy /= slen;
+        sdz /= slen;
+
+        f.weaponNozzleX = nx;
+        f.weaponNozzleY = ny;
+        f.weaponNozzleZ = nz;
+
+        if (spec.kind === 'stream') {
+          // Continuous Flamethrower / Watergun stream
+          w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
+          const rayRes = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, spec.range, env);
+          let streamDist = rayRes.dist;
+          let hitAny = false;
+          let primaryHitId = null;
+
+          for (let fi = 0; fi < match.fighters.length; fi++) {
+            const cand = match.fighters[fi];
+            if (!cand || cand.id === f.id || cand.state === 'ko' || cand.state === 'grabbed') continue;
+            const toX = cand.x - nx;
+            const toY = (cand.y + 0.95) - ny;
+            const toZ = cand.z - nz;
+            const proj = toX * sdx + toY * sdy + toZ * sdz;
+            if (proj <= 0.15 || proj > rayRes.dist + 0.35) continue;
+            const cx = nx + sdx * proj;
+            const cy = ny + sdy * proj;
+            const cz = nz + sdz * proj;
+            const perpD = Math.hypot(cand.x - cx, cand.z - cz);
+            if (perpD <= spec.coneRadius && Math.abs((cand.y + 0.95) - cy) <= 1.35) {
+              hitAny = true;
+              if (primaryHitId == null) primaryHitId = cand.id;
+              streamDist = Math.min(streamDist, proj);
+
+              if (!f._burstHitCounted) {
+                f._burstHitCounted = true;
+                f.weaponHitsLanded++;
+                match.stats.weaponHits[w.type] = (match.stats.weaponHits[w.type] || 0) + 1;
+              }
+
+              if (w.type === WEAPON_TYPES.FLAMETHROWER) {
+                applyDamage(match, cand, f, spec.dps * dt, events, 'Flamethrower', w.type);
+                if (cand.wetTimer > 0) {
+                  cand.wetTimer = Math.max(0, cand.wetTimer - dt * 4.5);
+                } else {
+                  const wasBurning = cand.burnTimer > 0;
+                  cand.burnTimer = Math.max(cand.burnTimer, 4.8);
+                  if (!wasBurning) {
+                    match.stats.totalEnvHits++;
+                    f.envHitsLanded++;
+                    events.push({ type: 'fire_ignite', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+                    setCommentary(match, events, `🔥 ${f.name} roasted ${cand.name} with the Flamethrower!`, f.id, 'fire');
+                  }
+                }
+                cand.vx += sdx * spec.knockback * dt;
+                cand.vz += sdz * spec.knockback * dt;
+              } else {
+                applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Blast', w.type);
+                cand.wetTimer = Math.max(cand.wetTimer, 5.5);
+                if (cand.burnTimer > 0) {
+                  cand.burnTimer = 0;
+                  events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+                  setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+                }
+                cand.vx += sdx * spec.knockback * dt;
+                cand.vz += sdz * spec.knockback * dt;
+                f.hydroPressureTime += dt;
+                if (f.hydroPressureTime >= 0.45 && cand.state !== 'airborne' && cand.state !== 'grabbed' && cand.state !== 'ko') {
+                  f.hydroPressureTime = 0;
+                  match.stats.totalEnvHits++;
+                  f.envHitsLanded++;
+                  launchFighter(cand, f, sdx * 10.2, 3.8, sdz * 10.2, 0.85, match, events);
+                  setCommentary(match, events, `💦💥 ${f.name} hydro-blasted ${cand.name} off their feet!`, f.id, 'weapon');
+                }
+              }
+            }
+          }
+
+          if (!hitAny) {
+            f.hydroPressureTime = Math.max(0, f.hydroPressureTime - dt * 0.5);
+          }
+
+          const endX = nx + sdx * streamDist;
+          const endY = ny + sdy * streamDist;
+          const endZ = nz + sdz * streamDist;
+
+          f.firingWeapon = true;
+          f.weaponAimX = endX;
+          f.weaponAimY = endY;
+          f.weaponAimZ = endZ;
+          f.actionLabel = `${spec.icon} ${spec.shortName}`;
+
+          events.push({
+            type: 'weapon_stream',
+            fighterId: f.id,
+            targetId: primaryHitId,
+            weaponId: w.id,
+            weaponType: w.type,
+            x: nx,
+            y: ny,
+            z: nz,
+            endX,
+            endY,
+            endZ,
+            dirX: sdx,
+            dirY: sdy,
+            dirZ: sdz,
+            hitFighter: hitAny,
+            hitWall: rayRes.hitWall,
+            dt
+          });
+
+          if (w.ammo <= 0) {
+            const emptyName = w.name;
+            dropFighterWeapon(match, f, events, 0.75);
+            setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+            f.state = 'approach';
+            f.stateTimer = 0;
+          } else if (f.weaponFireTimer >= spec.burstDuration || horizDist > spec.range + 1.8) {
+            f.weaponCooldown = spec.fireCooldown;
+            f.weaponFireTimer = 0;
+            f.hydroPressureTime = 0;
+            f.state = 'approach';
+            f.stateTimer = 0;
+          }
+        } else if (spec.kind === 'hitscan') {
+          // Ballistic hitscan weapons: Pistol, Assault Rifle, Sniper Rifle
+          const rayPreview = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, Math.min(spec.range, horizDist + 2.0), env);
+          f.weaponAimX = nx + sdx * rayPreview.dist;
+          f.weaponAimY = ny + sdy * rayPreview.dist;
+          f.weaponAimZ = nz + sdz * rayPreview.dist;
+          f.firingWeapon = true;
+          f.aimingLaser = Boolean(spec.hasLaserSight);
+          f.actionLabel = `${spec.icon} ${spec.shortName}`;
+
+          const aimDelay = spec.aimDelay ?? 0.08;
+          if (f.weaponFireTimer >= aimDelay) {
+            f.weaponShotTimer -= dt;
+            if (f.weaponShotTimer <= 0 && w.ammo > 0) {
+              fireHitscanWeapon(match, f, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, env, events);
+              f.weaponBurstShotsFired++;
+              f.weaponShotTimer = spec.fireInterval ?? 0.25;
+            }
+          }
+
+          if (w.ammo <= 0) {
+            const emptyName = w.name;
+            dropFighterWeapon(match, f, events, 0.75);
+            setCommentary(match, events, `💨 ${f.name}'s ${emptyName} is out of ammo!`, f.id, 'weapon');
+            f.state = 'approach';
+            f.stateTimer = 0;
+          } else if (f.weaponBurstShotsFired >= (spec.burstShots ?? 1) || horizDist > spec.range + 2.5) {
+            f.weaponCooldown = spec.fireCooldown;
+            f.weaponFireTimer = 0;
+            f.weaponShotTimer = 0;
+            f.weaponBurstShotsFired = 0;
+            f.state = 'approach';
+            f.stateTimer = 0;
+          }
+        } else {
+          // Explosive projectile weapons: RPG & Frag Grenades
+          f.firingWeapon = true;
+          f.weaponAimX = opp.x;
+          f.weaponAimY = opp.y + 0.95;
+          f.weaponAimZ = opp.z;
+          f.actionLabel = `${spec.icon} ${spec.shortName}`;
+
+          if (f.weaponFireTimer >= (spec.aimDelay ?? 0.2)) {
+            launchWeaponProjectile(match, f, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, events);
+            if (w.ammo <= 0) {
+              const emptyName = w.name;
+              dropFighterWeapon(match, f, events, 0.75);
+              setCommentary(match, events, `💨 ${f.name} fired their last ${emptyName}!`, f.id, 'weapon');
+            }
+            f.weaponCooldown = spec.fireCooldown;
+            f.weaponFireTimer = 0;
+            f.state = 'approach';
+            f.stateTimer = 0;
+          }
+        }
+      }
+    } else if (f.state === 'pickup_prop') {
+      const p = f.targetProp;
+      if (!p || !p.intact || p.heldBy != null || f.stateTimer > 2.4) {
+        f.targetProp = null;
+        f.state = 'approach';
+        f.stateTimer = 0;
+      } else {
+        const pdx = p.x - f.x;
+        const pdz = p.z - f.z;
+        const pd = Math.hypot(pdx, pdz) || 1e-4;
+        f.yaw = lerpAngle(f.yaw, Math.atan2(pdx, pdz), dt * 11);
+        f.actionLabel = `GRAB ${p.name || 'PROP'}`;
+        if (pd < 1.18) {
+          p.heldBy = f.id;
+          p.intact = false;
+          f.heldProp = {
+            propId: p.id,
+            propKind: p.kind,
+            name: p.name || 'Debris',
+            radius: p.radius ?? 0.38,
+            explosive: Boolean(p.explosive),
+            burning: Boolean(p.burning),
+            ref: p.ref ?? p.id
+          };
+          f.targetProp = null;
+          f.state = 'carrying_prop';
+          f.stateTimer = 0;
+          f.vx *= 0.3;
+          f.vz *= 0.3;
+          events.push({
+            type: 'prop_pickup',
+            fighterId: f.id,
+            propId: f.heldProp.propId,
+            propKind: f.heldProp.propKind,
+            name: f.heldProp.name,
+            x: p.x,
+            y: (p.y ?? f.y) + 0.5,
+            z: p.z,
+            ref: f.heldProp.ref
+          });
+        } else {
+          const runSpd = 6.2;
+          f.vx += ((pdx / pd) * runSpd - f.vx) * clamp(dt * 9, 0, 1);
+          f.vz += ((pdz / pd) * runSpd - f.vz) * clamp(dt * 9, 0, 1);
+          f.animPhase += dt * 12;
+        }
+      }
+    } else if (f.state === 'carrying_prop') {
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 12);
+      f.vx *= Math.exp(-8 * dt);
+      f.vz *= Math.exp(-8 * dt);
+      f.actionLabel = `HURLING ${f.heldProp?.name || 'PROP'}`;
+
+      if (f.stateTimer >= 0.42 && f.heldProp) {
+        const hp = f.heldProp;
+        const leadT = clamp(horizDist / 16.5, 0.08, 0.55);
+        const aimX = opp.x + opp.vx * leadT * 0.55;
+        const aimY = opp.y + 1.05 + opp.vy * leadT * 0.35;
+        const aimZ = opp.z + opp.vz * leadT * 0.55;
+        const startX = f.x + Math.sin(f.yaw) * 0.55;
+        const startY = f.y + 1.95;
+        const startZ = f.z + Math.cos(f.yaw) * 0.55;
+
+        const adx = aimX - startX;
+        const ady = aimY - startY;
+        const adz = aimZ - startZ;
+        const ad = Math.hypot(adx, adz) || 1;
+        const flightTime = clamp(ad / 16.5, 0.22, 0.85);
+        const pvx = adx / flightTime;
+        const pvz = adz / flightTime;
+        const pvy = (ady + 0.5 * GRAVITY * 0.85 * flightTime * flightTime) / flightTime;
+
+        match.projectiles.push({
+          id: match.nextProjectileId++,
+          kind: 'prop',
+          ownerId: f.id,
+          propId: hp.propId,
+          propKind: hp.propKind,
+          name: hp.name,
+          radius: hp.radius,
+          explosive: hp.explosive,
+          burning: hp.burning || f.burnTimer > 0.5,
+          ref: hp.ref,
+          x: startX,
+          y: startY,
+          z: startZ,
+          vx: pvx,
+          vy: clamp(pvy, 1.5, 14.5),
+          vz: pvz,
+          spinAngle: 0,
+          spinSpeed: 11.5,
+          age: 0
+        });
+
+        f.propsThrown++;
+        match.stats.totalPropThrows++;
+        f.heldProp = null;
+        f.propCooldown = 2.8;
+        f.actionCooldown = 0.35;
+        f.state = 'recover';
+        f.stateTimer = 0;
+
+        events.push({
+          type: 'prop_throw',
+          fighterId: f.id,
+          propId: hp.propId,
+          propKind: hp.propKind,
+          name: hp.name,
+          x: startX,
+          y: startY,
+          z: startZ,
+          vx: pvx,
+          vy: clamp(pvy, 1.5, 14.5),
+          vz: pvz,
+          ref: hp.ref
+        });
+        setCommentary(match, events, `🪨 ${f.name} hurled ${hp.name} at ${opp.name}!`, f.id, 'prop');
+      }
+    } else if (f.state === 'dash') {
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 8);
+      f.actionLabel = 'SHOULDER RAM';
+      if (horizDist < 1.35 && Math.abs(f.y - opp.y) < 1.5 && opp.state !== 'grabbed' && opp.state !== 'ko') {
+        const preferGrapple = f.throwCooldown <= 0 && opp.state !== 'airborne' && (f.id + Math.floor(match.elapsed * 3)) % 3 !== 0;
+        if (preferGrapple) {
+          f.state = 'grappling';
+          f.stateTimer = 0;
+          f.grapplingTarget = opp.id;
+          f.plannedThrow = evaluateEnvironmentalThrowTarget(f, opp, env);
+          if (opp.weapon) dropFighterWeapon(match, opp, events, 0.85);
+          opp.state = 'grabbed';
+          opp.stateTimer = 0;
+          opp.grabbedBy = f.id;
+          opp.heldProp = null;
+          opp.targetWeapon = null;
+          opp.firingWeapon = false;
+          opp.aimingLaser = false;
+          events.push({ type: 'grapple_start', attackerId: f.id, targetId: opp.id, x: f.x, y: f.y + 1.1, z: f.z });
+        } else {
+          const plan = evaluateEnvironmentalThrowTarget(f, opp, env);
+          const launchDirX = dirToOppX * 0.65 + plan.dirX * 0.35;
+          const launchDirZ = dirToOppZ * 0.65 + plan.dirZ * 0.35;
+          const len = Math.hypot(launchDirX, launchDirZ) || 1;
+          const dmg = 10.5 + (f.rage > 55 ? 4.0 : 0);
+          applyDamage(match, opp, f, dmg, events, 'Shoulder Ram');
+          launchFighter(opp, f, (launchDirX / len) * 12.2, 5.2, (launchDirZ / len) * 12.2, 1.0, match, events);
+          events.push({
+            type: 'strike_hit',
+            attackerId: f.id,
+            targetId: opp.id,
+            heavy: true,
+            damage: dmg,
+            x: (f.x + opp.x) * 0.5,
+            y: f.y + 1.1,
+            z: (f.z + opp.z) * 0.5,
+            dirX: launchDirX / len,
+            dirZ: launchDirZ / len
+          });
+          setCommentary(match, events, `💥 ${f.name} blasted ${opp.name} with a Shoulder Ram!`, f.id, 'strike');
+          f.state = 'recover';
+          f.stateTimer = 0;
+          f.actionCooldown = 0.45;
+          f.vx *= 0.25;
+          f.vz *= 0.25;
+        }
+      } else if (f.stateTimer >= 0.45) {
+        f.state = 'approach';
+        f.stateTimer = 0;
+      }
+    } else if (f.state === 'attack_strike') {
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 12);
+      f.vx *= Math.exp(-8 * dt);
+      f.vz *= Math.exp(-8 * dt);
+      f.actionLabel = 'UPPERCUT';
+      if (f.stateTimer >= 0.16 && f.strikeCooldown <= 0) {
+        f.strikeCooldown = 0.62;
+        if (horizDist < 1.85 && Math.abs(f.y - opp.y) < 1.6 && opp.state !== 'grabbed' && opp.state !== 'ko') {
+          const plan = evaluateEnvironmentalThrowTarget(f, opp, env);
+          const bx = dirToOppX * 0.6 + plan.dirX * 0.4;
+          const bz = dirToOppZ * 0.6 + plan.dirZ * 0.4;
+          const bl = Math.hypot(bx, bz) || 1;
+          const heavy = f.rage >= 45;
+          const dmg = heavy ? 13.5 : 8.5;
+          applyDamage(match, opp, f, dmg, events, heavy ? 'Power Uppercut' : 'Strike');
+          if (heavy) {
+            f.rage = Math.max(0, f.rage - 35);
+            launchFighter(opp, f, (bx / bl) * 11.8, 6.6, (bz / bl) * 11.8, 1.15, match, events);
+            setCommentary(match, events, `⚡ ${f.name} launched ${opp.name} sky-high!`, f.id, 'strike');
+          } else {
+            opp.vx += (bx / bl) * 6.5;
+            opp.vz += (bz / bl) * 6.5;
+            opp.vy = Math.max(opp.vy, 2.4);
+            opp.grounded = false;
+            opp.stunTimer = 0.22;
+          }
+          events.push({
+            type: 'strike_hit',
+            attackerId: f.id,
+            targetId: opp.id,
+            heavy,
+            damage: dmg,
+            x: (f.x + opp.x) * 0.5,
+            y: f.y + 1.15,
+            z: (f.z + opp.z) * 0.5,
+            dirX: bx / bl,
+            dirZ: bz / bl
+          });
+        }
+        f.state = 'recover';
+        f.stateTimer = 0;
+      }
+    } else {
+      // Tactical decision-making in 'approach' / 'circle' / 'idle'
+      f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 10);
+      f.strafeTimer -= dt;
+      if (f.strafeTimer <= 0) {
+        f.strafeSign = -f.strafeSign;
+        f.strafeTimer = 1.0 + ((f.id * 0.47 + match.elapsed * 0.31) % 1.2);
+      }
+
+      // Priority 0: Fire held weapon when in effective range!
+      let decidedAction = false;
+      if (f.weapon && f.weapon.ammo > 0) {
+        const spec = WEAPON_SPECS[f.weapon.type];
+        const safeMin = spec.kind === 'projectile' ? (spec.minRange ?? 3.6) : 0.4;
+        if (
+          f.weaponCooldown <= 0 &&
+          horizDist <= spec.range + 0.5 &&
+          horizDist >= safeMin &&
+          Math.abs(f.y - opp.y) < 3.6 &&
+          opp.state !== 'grabbed' &&
+          opp.state !== 'ko'
+        ) {
+          f.state = 'firing_weapon';
+          f.stateTimer = 0;
+          f.weaponFireTimer = 0;
+          f.weaponShotTimer = 0;
+          f.weaponBurstShotsFired = 0;
+          f.hydroPressureTime = 0;
+          f._burstHitCounted = false;
+          decidedAction = true;
+        }
+      } else if (f.weapon && f.weapon.ammo <= 0) {
+        dropFighterWeapon(match, f, events, 0.7);
+      }
+
+      // Priority 0.5: Race to pick up one of the 7 ground weapons!
+      if (
+        !decidedAction &&
+        !f.weapon &&
+        f.weaponPickupCooldown <= 0 &&
+        f.actionCooldown <= 0 &&
+        opp.state !== 'grabbed'
+      ) {
+        const weaponChoice = chooseBestGroundWeapon(f, opp, match, env);
+        if (
+          weaponChoice &&
+          weaponChoice.score > 22 &&
+          (horizDist > 1.75 || (f.burnTimer > 0.5 && weaponChoice.weapon.type === WEAPON_TYPES.WATERGUN))
+        ) {
+          const spec = WEAPON_SPECS[weaponChoice.weapon.type];
+          f.targetWeapon = weaponChoice.weapon;
+          f.state = 'pickup_weapon';
+          f.stateTimer = 0;
+          f.actionLabel = `GRAB ${spec?.shortName || 'WEAPON'}`;
+          decidedAction = true;
+        }
+      }
+
+      // Priority 1: Burning & water nearby
+      if (!decidedAction && f.burnTimer > 1.5 && horizDist > 2.2) {
+        const waterSpot = findNearestWaterPoint(f, env);
+        if (waterSpot && waterSpot.dist < 5.5) {
+          const wx = waterSpot.x - f.x;
+          const wz = waterSpot.z - f.z;
+          const wd = Math.hypot(wx, wz) || 1;
+          f.vx += ((wx / wd) * 6.4 - f.vx) * clamp(dt * 8, 0, 1);
+          f.vz += ((wz / wd) * 6.4 - f.vz) * clamp(dt * 8, 0, 1);
+          f.yaw = lerpAngle(f.yaw, Math.atan2(wx, wz), dt * 10);
+          f.animPhase += dt * 13;
+          f.actionLabel = 'SEEKING WATER';
+        }
+      }
+
+      // Priority 2: Close-range grapple & environmental throw!
+      if (
+        !decidedAction &&
+        f.actionCooldown <= 0 &&
+        horizDist < 1.65 &&
+        Math.abs(f.y - opp.y) < 1.4 &&
+        opp.state !== 'airborne' &&
+        opp.state !== 'grabbed' &&
+        opp.state !== 'grappling'
+      ) {
+        if (f.throwCooldown <= 0 && f.stamina >= 20) {
+          f.stamina -= 20;
+          f.state = 'grappling';
+          f.stateTimer = 0;
+          f.grapplingTarget = opp.id;
+          f.plannedThrow = evaluateEnvironmentalThrowTarget(f, opp, env);
+          if (opp.weapon) dropFighterWeapon(match, opp, events, 0.85);
+          opp.state = 'grabbed';
+          opp.stateTimer = 0;
+          opp.grabbedBy = f.id;
+          opp.heldProp = null;
+          opp.targetWeapon = null;
+          opp.firingWeapon = false;
+          opp.aimingLaser = false;
+          events.push({ type: 'grapple_start', attackerId: f.id, targetId: opp.id, x: f.x, y: f.y + 1.1, z: f.z });
+        } else if (f.strikeCooldown <= 0) {
+          f.state = 'attack_strike';
+          f.stateTimer = 0;
+        }
+      } else if (
+        // Priority 3: Environmental prop pickup when unarmed
+        !decidedAction &&
+        !f.weapon &&
+        f.propCooldown <= 0 &&
+        f.actionCooldown <= 0 &&
+        horizDist > 2.3 &&
+        horizDist < 12.0 &&
+        opp.state !== 'grabbed'
+      ) {
+        const propChoice = chooseBestThrowableProp(f, opp, env);
+        if (propChoice && propChoice.score > 26) {
+          f.targetProp = propChoice.prop;
+          f.state = 'pickup_prop';
+          f.stateTimer = 0;
+          f.actionLabel = `GRAB ${propChoice.prop.name || 'PROP'}`;
+        } else if (horizDist > 2.6 && horizDist < 6.4 && f.stamina >= 22) {
+          f.stamina -= 22;
+          f.state = 'dash';
+          f.stateTimer = 0;
+          f.vx = dirToOppX * 11.2;
+          f.vz = dirToOppZ * 11.2;
+          f.vy = Math.max(f.vy, 2.2);
+          f.grounded = false;
+        }
+      } else if (
+        !decidedAction &&
+        !f.weapon &&
+        f.actionCooldown <= 0 &&
+        horizDist > 2.5 &&
+        horizDist < 6.2 &&
+        f.stamina >= 24 &&
+        opp.state !== 'grabbed'
+      ) {
+        f.stamina -= 24;
+        f.state = 'dash';
+        f.stateTimer = 0;
+        f.vx = dirToOppX * 11.2;
+        f.vz = dirToOppZ * 11.2;
+        f.vy = Math.max(f.vy, 2.0);
+        f.grounded = false;
+      }
+
+      // Locomotion toward/around target based on weapon ideal range
+      if (f.state === 'approach' || f.state === 'circle' || f.state === 'idle') {
+        const perpX = -dirToOppZ * f.strafeSign;
+        const perpZ = dirToOppX * f.strafeSign;
+        const armed = Boolean(f.weapon && f.weapon.ammo > 0);
+        const spec = armed ? WEAPON_SPECS[f.weapon.type] : null;
+        const ideal = spec ? spec.idealRange : 2.0;
+        let closeFactor = 0.85;
+        if (armed) {
+          if (horizDist < Math.max(spec.minRange ?? 1.5, ideal * 0.55)) closeFactor = -0.68;
+          else if (horizDist > ideal + 2.0) closeFactor = 0.92;
+          else closeFactor = 0.2;
+        } else {
+          closeFactor = horizDist < 2.2 ? 0.35 : 0.92;
+        }
+        const strafeFactor = armed ? 0.65 : (horizDist < 3.4 ? 0.52 : 0.18);
+        const desiredSpeed = horizDist > 5.0 ? 6.0 : 4.8;
+        const moveX = dirToOppX * closeFactor + perpX * strafeFactor;
+        const moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
+        const ml = Math.hypot(moveX, moveZ) || 1;
+        f.vx += ((moveX / ml) * desiredSpeed - f.vx) * clamp(dt * 8.5, 0, 1);
+        f.vz += ((moveZ / ml) * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
+        f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 2.1);
+        if (f.actionLabel !== 'SEEKING WATER') {
+          if (armed && spec) {
+            f.actionLabel = `${spec.icon} ${spec.shortName}`;
+          } else {
+            f.actionLabel = horizDist > 3.5 ? 'CLOSING IN' : 'STALKING';
+          }
+        }
+      }
+    }
+
+    // Integrate fighter kinematics
+    const groundY = typeof env.getGroundY === 'function'
+      ? env.getGroundY(f.x, f.y + 0.65, f.z)
+      : -0.18;
+
+    if (!f.grounded || f.y > groundY + 0.03 || f.vy > 0.05) {
+      f.vy -= GRAVITY * dt;
+      f.grounded = false;
+    }
+
+    f.x += f.vx * dt;
+    f.y += f.vy * dt;
+    f.z += f.vz * dt;
+
+    // Ground landing & bounce physics
+    const nextGroundY = typeof env.getGroundY === 'function'
+      ? env.getGroundY(f.x, f.y + 0.65, f.z)
+      : -0.18;
+    if (f.y <= nextGroundY) {
+      const impactVy = -f.vy;
+      f.y = nextGroundY;
+      if (f.state === 'airborne' && impactVy > 6.2) {
+        const attacker = f.launchedById != null ? match.fighters[f.launchedById] : opp;
+        const slamDmg = clamp((impactVy - 5.5) * 1.15, 3, 16);
+        applyDamage(match, f, attacker, slamDmg, events, 'Ground Slam');
+        events.push({ type: 'ground_slam', fighterId: f.id, x: f.x, y: f.y + 0.1, z: f.z, speed: impactVy });
+        if (impactVy > 9.5 && f.hp > 0) {
+          f.vy = impactVy * 0.34;
+          f.vx *= 0.65;
+          f.vz *= 0.65;
+          f.grounded = false;
+        } else {
+          f.vy = 0;
+          f.vx *= 0.45;
+          f.vz *= 0.45;
+          f.grounded = true;
+          if (f.hp > 0) {
+            f.state = 'knockdown';
+            f.stateTimer = 0;
+          }
+        }
+      } else {
+        f.vy = 0;
+        f.grounded = true;
+        if (f.state === 'airborne') {
+          f.state = 'knockdown';
+          f.stateTimer = 0;
+        }
+      }
+    }
+
+    // Soft arena boundary bounce
+    if (f.x < ARENA_BOUNDS.minX) {
+      f.x = ARENA_BOUNDS.minX;
+      f.vx = Math.abs(f.vx) * 0.6 + 1.5;
+    } else if (f.x > ARENA_BOUNDS.maxX) {
+      f.x = ARENA_BOUNDS.maxX;
+      f.vx = -Math.abs(f.vx) * 0.6 - 1.5;
+    }
+    if (f.z < ARENA_BOUNDS.minZ) {
+      f.z = ARENA_BOUNDS.minZ;
+      f.vz = Math.abs(f.vz) * 0.6 + 1.5;
+    } else if (f.z > ARENA_BOUNDS.maxZ) {
+      f.z = ARENA_BOUNDS.maxZ;
+      f.vz = -Math.abs(f.vz) * 0.6 - 1.5;
+    }
+
+    resolveFighterWallAndEnvCollisions(match, f, opp, env, events);
+  }
+
+  // Pairwise fighter body separation for all living fighters
+  for (let i = 0; i < match.fighters.length; i++) {
+    const a = match.fighters[i];
+    if (!a || a.state === 'ko' || a.state === 'grabbed' || a.state === 'grappling') continue;
+    for (let j = i + 1; j < match.fighters.length; j++) {
+      const b = match.fighters[j];
+      if (!b || b.state === 'ko' || b.state === 'grabbed' || b.state === 'grappling') continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const dy = Math.abs(b.y - a.y);
+      const d = Math.hypot(dx, dz);
+      const minSep = FIGHTER_RADIUS * 2.05;
+      if (d < minSep && dy < 1.5) {
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        const push = (minSep - d) * 0.5;
+        a.x -= nx * push;
+        a.z -= nz * push;
+        b.x += nx * push;
+        b.z += nz * push;
+      }
+    }
+  }
+
+  return events;
+}
+
+export function restartDeathmatch(match, options = {}) {
+  return createDeathmatchState({
+    anchorX: options.anchorX ?? match?.anchorX ?? 15.9,
+    anchorZ: options.anchorZ ?? match?.anchorZ ?? 5.6,
+    groundY: options.groundY ?? -0.18,
+    fighterCount: options.fighterCount ?? match?.fighters?.length ?? 4,
+    killLimit: options.killLimit ?? match?.killLimit ?? DEATHMATCH_KILL_LIMIT,
+    matchNumber: (match?.matchNumber ?? 0) + 1
+  });
+}
