@@ -1427,6 +1427,165 @@ test('mobile HUD includes Flash Flood, Earthquake, and Meteor Strike buttons wit
   assert.ok(html.includes('min-height: 48px'), 'Mobile disaster buttons must meet >=44px touch target sizing');
 });
 
+test('WaterGrid tracks evaporative volume, advects foam with flow, and idles cleanly when dry', () => {
+  const grid = new WaterGrid(8.0, 5.6, 48, 34);
+  assert.equal(grid.isActive(), false, 'Fresh dry WaterGrid should report inactive');
+  assert.equal(grid.step(0.03, null, 22), 0);
+
+  grid.addWaterAt(-1.0, 0.0, 2.5, { impulse: 1.1, dirX: 1.5, dirZ: 0 });
+  assert.equal(grid.isActive(), true, 'Wet WaterGrid should report active');
+  const cx = Math.floor(((-1.0 + 4.0) / 8.0) * 48);
+  const cz = Math.floor(((0.0 + 2.8) / 5.6) * 34);
+  grid.foam[cz * 48 + cx] = 1.0;
+
+  // Step with directional flow at boiling temperature -> foam shifts downstream & evaporation is recorded
+  let totalEvap = 0;
+  for (let i = 0; i < 15; i++) {
+    grid.step(0.03, null, 450);
+    totalEvap += grid.lastEvaporatedVolume;
+  }
+  assert.ok(totalEvap > 0, `Expected positive evaporated volume at 450°C, got ${totalEvap}`);
+  const downstreamFoam = grid.foam[cz * 48 + (cx + 1)] + grid.foam[cz * 48 + (cx + 2)];
+  assert.ok(downstreamFoam > 0.01, `Expected foam to advect downstream, got ${downstreamFoam}`);
+
+  grid.drain();
+  assert.equal(grid.isActive(), false, 'Drained WaterGrid should return to inactive');
+});
+
+test('thermal model vents top floor through roof breach, vents smoke during active fire, and blocks downward slab radiation', () => {
+  const intactTemps = [22, 22, 620];
+  const intactSoot = [0, 0, 0.9];
+  const breachedTemps = [22, 22, 620];
+  const breachedSoot = [0, 0, 0.9];
+  const flammables = [
+    { floor: 1, burning: true, fuel: 1.0, temp: 700, wetness: 0, pos: { x: 0, y: 2.9, z: 0 } },
+    { floor: 0, burning: false, fuel: 1.0, temp: 22, wetness: 0, pos: { x: 0, y: 1.5, z: 0 } }
+  ];
+  const flammablesCopy = flammables.map((f) => ({ ...f, pos: { ...f.pos } }));
+
+  for (let i = 0; i < 40; i++) {
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables,
+      floorTemps: intactTemps,
+      floorSoot: intactSoot,
+      floorO2: [0.21, 0.21, 0.14],
+      windows: [{ floor: 2, broken: false }],
+      breachedCeiling: [false, false, false],
+      getPos: (it) => it.pos
+    });
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables: flammablesCopy,
+      floorTemps: breachedTemps,
+      floorSoot: breachedSoot,
+      floorO2: [0.21, 0.21, 0.14],
+      windows: [{ floor: 2, broken: false }],
+      breachedCeiling: [false, false, true],
+      getPos: (it) => it.pos
+    });
+  }
+
+  assert.ok(breachedTemps[2] < intactTemps[2] - 40, 'Breached roof must vent top-floor heat dramatically faster');
+  assert.ok(breachedSoot[2] < intactSoot[2] - 0.1, 'Breached roof must vent top-floor smoke to open sky');
+  assert.equal(flammables[1].burning, false, 'Intact solid slab must block downward radiation from Floor 2 to Floor 1');
+});
+
+test('hydrostatic floodwater overload still damages weakened upper slabs inside hot compartments (>460°C)', () => {
+  const slabHotFlooded = {
+    id: 10, floor: 1, isLoadBearing: false, isSlab: true, isRoof: false,
+    materialType: 'timber_slab', integrity: 0.48, stress: 0, destroyed: false
+  };
+  const wallSupport = {
+    id: 1, floor: 0, isLoadBearing: true, isSlab: false, isRoof: false,
+    materialType: 'plaster_masonry', integrity: 1.0, stress: 0, destroyed: false
+  };
+
+  for (let i = 0; i < 60; i++) {
+    stepStructuralIntegrity({
+      dt: 0.1,
+      blocks: [wallSupport, slabHotFlooded],
+      floorTemps: [22, 620, 22],
+      numFloors: 3,
+      floorWaterVolumes: [0, 140, 0]
+    });
+  }
+  assert.ok(slabHotFlooded.integrity < 0.48, `Expected hot flooded slab to suffer hydrostatic overload below thermal floor, got ${slabHotFlooded.integrity}`);
+});
+
+test('buoyancy resolves inverted upside-down righting singularity and increases drag on fast water entry', () => {
+  // Inverted 180-degree quaternion around X axis: (1, 0, 0, 0) -> localUp = (0, -1, 0)
+  const invertedRes = computeBuoyancyStep({
+    y: 0.5, halfH: 0.25, density: 0.35,
+    linvel: { x: 0, y: 0, z: 0 },
+    angvel: { x: 0, y: 0, z: 0 },
+    quat: { x: 1, y: 0, z: 0, w: 0 },
+    waterDepth: 1.0, surfaceY: 1.0, dt: 1 / 60
+  });
+  assert.ok(invertedRes && Math.abs(invertedRes.nextAngVel.x) > 0.01, 'Inverted buoyant body must receive non-zero righting torque to escape singularity');
+
+  const slowEntry = computeBuoyancyStep({
+    y: 0.8, halfH: 0.2, density: 0.5,
+    linvel: { x: 0, y: -0.5, z: 0 },
+    waterDepth: 1.0, surfaceY: 1.0, dt: 1 / 60
+  });
+  const fastEntry = computeBuoyancyStep({
+    y: 0.8, halfH: 0.2, density: 0.5,
+    linvel: { x: 0, y: -6.0, z: 0 },
+    waterDepth: 1.0, surfaceY: 1.0, dt: 1 / 60
+  });
+  assert.ok(fastEntry.dv.y > slowEntry.dv.y * 2.5, 'Fast water impact should experience stronger quadratic hydrodynamic splash deceleration');
+});
+
+test('tornado fire-whirl thermal feedback boosts updraft and radial transition stays continuous', () => {
+  const calmTorn = createTornado(0, 0, { wanderRadius: 0, spinUpTime: 0.01 });
+  stepTornado(calmTorn, 0.2);
+  calmTorn.fireIntensity = 0;
+
+  const fireTorn = createTornado(0, 0, { wanderRadius: 0, spinUpTime: 0.01, seed: calmTorn.seed });
+  stepTornado(fireTorn, 0.2);
+  fireTorn.fireIntensity = 0.9;
+
+  const wCalm = computeTornadoWindAt(calmTorn, { x: 1.3, y: 3.0, z: 0 });
+  const wFire = computeTornadoWindAt(fireTorn, { x: 1.3, y: 3.0, z: 0 });
+  assert.ok(wFire.vy > wCalm.vy * 1.25, `Firenado updraft (${wFire.vy}) should significantly exceed cold vortex (${wCalm.vy})`);
+
+  // Verify radial transition across hNorm = 0.62 is continuous (no abrupt jump across the old 0.62 discontinuity)
+  const wBelow = computeTornadoWindAt(calmTorn, { x: 2.2, y: calmTorn.funnelHeight * 0.619, z: 0 });
+  const wAbove = computeTornadoWindAt(calmTorn, { x: 2.2, y: calmTorn.funnelHeight * 0.621, z: 0 });
+  assert.ok(Math.abs(wAbove.vx - wBelow.vx) < 0.5, `Radial transition across mid-funnel should be continuous, delta=${Math.abs(wAbove.vx - wBelow.vx)}`);
+});
+
+test('earthquake skips airborne flying debris and boosted flash flood damages Floor 1 & upstream walls harder', () => {
+  const quake = createEarthquake({ seed: 1.1, epicenterX: 0, epicenterZ: 0 });
+  for (let i = 0; i < 65; i++) stepEarthquake(quake, 0.05);
+
+  const airborneRes = computeQuakeBodyForce({
+    quake,
+    pos: { x: 0, y: 4.3, z: 0 },
+    vel: { x: 2.0, y: 6.5, z: 0 },
+    mass: 2.0,
+    dt: 1 / 60
+  });
+  assert.equal(airborneRes, null, 'Earthquake ground acceleration should not shake fast airborne debris in mid-air');
+
+  const flood = createFlashFlood({ direction: 1, startX: -12, endX: 30, surgeTime: 2.0 });
+  boostFlashFlood(flood);
+  boostFlashFlood(flood);
+  for (let i = 0; i < 35; i++) stepFlashFlood(flood, 0.05);
+
+  const f0Left = { floor: 0, wallSide: 'left', integrity: 1.0, destroyed: false, origPos: { x: flood.waveFrontX - 1.5, y: 1.4, z: 0 } };
+  const f0Right = { floor: 0, wallSide: 'right', integrity: 1.0, destroyed: false, origPos: { x: flood.waveFrontX - 1.5, y: 1.4, z: 0 } };
+  const f1Wall = { floor: 1, wallSide: 'left', integrity: 1.0, destroyed: false, origPos: { x: flood.waveFrontX - 1.5, y: 4.2, z: 0 } };
+
+  const dmgLeft = computeFloodStructuralDamage({ flood, block: f0Left, dt: 0.1 });
+  const dmgRight = computeFloodStructuralDamage({ flood, block: f0Right, dt: 0.1 });
+  const dmgF1 = computeFloodStructuralDamage({ flood, block: f1Wall, dt: 0.1 });
+
+  assert.ok(dmgLeft.damage > dmgRight.damage, `Upstream wall (${dmgLeft.damage}) must absorb higher bore pressure than downstream wall (${dmgRight.damage})`);
+  assert.ok(dmgF1.damage > 0, `Boosted flood crest above 2.8m should damage Floor 1 walls, got ${dmgF1.damage}`);
+});
+
 
 
 

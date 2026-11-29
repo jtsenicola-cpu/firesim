@@ -36,7 +36,6 @@ const WATER_NOISE_GLSL = `
     float h = 0.0;
     vec2 grad = vec2(0.0);
 
-    // 4 directional wave octaves (Gerstner-style steepened sine waves)
     vec2 d1 = vec2(0.84, 0.54);
     float ph1 = dot(p, d1) * 7.5 - t * 3.1;
     h += sin(ph1) * 0.36;
@@ -100,17 +99,9 @@ function createCutawaySkirtGeometry(segments, span, isFront) {
 
     if (isFront) {
       positions[topIdx * 3] = coord;
-      positions[topIdx * 3 + 1] = 0;
-      positions[topIdx * 3 + 2] = 0;
       positions[botIdx * 3] = coord;
-      positions[botIdx * 3 + 1] = 0;
-      positions[botIdx * 3 + 2] = 0;
     } else {
-      positions[topIdx * 3] = 0;
-      positions[topIdx * 3 + 1] = 0;
       positions[topIdx * 3 + 2] = coord;
-      positions[botIdx * 3] = 0;
-      positions[botIdx * 3 + 1] = 0;
       positions[botIdx * 3 + 2] = coord;
     }
 
@@ -143,7 +134,8 @@ function createCutawaySkirtMaterial(waterUniforms) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: waterUniforms.uTime,
-      uHeat: waterUniforms.uHeat
+      uHeat: waterUniforms.uHeat,
+      uSoot: waterUniforms.uSoot
     },
     vertexShader: `
       attribute float aDepth;
@@ -164,6 +156,7 @@ function createCutawaySkirtMaterial(waterUniforms) {
     fragmentShader: `
       uniform float uTime;
       uniform float uHeat;
+      uniform float uSoot;
       varying float vDepth;
       varying float vRow;
       varying vec2 vUv;
@@ -174,26 +167,23 @@ function createCutawaySkirtMaterial(waterUniforms) {
         float depthFade = smoothstep(0.012, 0.032, vDepth);
         if (depthFade < 0.01) discard;
 
-        // Vertical Beer-Lambert depth gradient inside cutaway water column
         float subDepth = (1.0 - vRow) * vDepth;
-        vec3 shallowCol = vec3(0.24, 0.64, 0.78);
-        vec3 deepCol = vec3(0.03, 0.19, 0.34);
+        vec3 shallowCol = mix(vec3(0.24, 0.64, 0.78), vec3(0.18, 0.24, 0.26), uSoot * 0.65);
+        vec3 deepCol = mix(vec3(0.03, 0.19, 0.34), vec3(0.03, 0.05, 0.07), uSoot * 0.65);
         vec3 col = mix(shallowCol, deepCol, clamp(1.0 - exp(-subDepth * 2.4), 0.0, 1.0));
 
-        // Subtle underwater caustic shafts & rising boil bubbles
         float caust = waterCaustics(vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y * 1.4), vec2(0.0), uTime);
-        col += vec3(0.22, 0.55, 0.68) * caust * (0.28 * vRow + 0.1);
+        col += vec3(0.22, 0.55, 0.68) * caust * (0.28 * vRow + 0.1) * (1.0 - uSoot * 0.6);
 
         if (uHeat > 0.04) {
           float bub = smoothstep(0.76, 0.94, wNoise2D(vec2((vWorldPos.x + vWorldPos.z) * 9.0, vWorldPos.y * 12.0 - uTime * 3.8)));
           col = mix(col, vec3(0.86, 0.95, 1.0), bub * uHeat * 0.55);
         }
 
-        // Bright glass-like surface meniscus rim along the top water line
         float meniscus = smoothstep(0.88, 0.99, vRow);
         col = mix(col, vec3(0.78, 0.94, 1.0), meniscus * 0.52);
 
-        float alpha = depthFade * mix(0.56, 0.74, clamp(vDepth * 1.4, 0.0, 1.0));
+        float alpha = depthFade * mix(0.56, 0.76, clamp(vDepth * 1.4, 0.0, 1.0));
         alpha = max(alpha, meniscus * depthFade * 0.85);
         gl_FragColor = vec4(col, alpha);
       }
@@ -233,10 +223,11 @@ export class FloorWaterSystem {
 
     this.waterUniforms = {
       uTime: { value: 0 },
-      uHeat: { value: 0 }
+      uHeat: { value: 0 },
+      uSoot: { value: 0 }
     };
 
-    // Physically-based reflective water material with animated normal ripples & Fresnel
+    // Physically-based reflective water material with deduplicated animated capillary ripples & Fresnel
     this.mat = new THREE.MeshPhysicalMaterial({
       color: 0x3b8ea5,
       emissive: 0x041e2e,
@@ -244,13 +235,14 @@ export class FloorWaterSystem {
       transparent: true,
       opacity: 0.94,
       roughness: 0.04,
-      metalness: 0.06,
+      metalness: 0.04,
       ior: 1.333,
       reflectivity: 0.92,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
       depthWrite: false
     });
+    this.mat.customProgramCacheKey = () => 'floor-water-v2';
 
     this.mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.waterUniforms);
@@ -258,6 +250,7 @@ export class FloorWaterSystem {
         .replace(
           '#include <common>',
           `#include <common>
+           uniform float uTime;
            attribute float aDepth;
            attribute vec2 aFlow;
            attribute float aFoam;
@@ -273,7 +266,12 @@ export class FloorWaterSystem {
            vWaterUv = uv;
            vDepth = aDepth;
            vFlow = aFlow;
-           vFoam = aFoam;`
+           vFoam = aFoam;
+           if (aDepth > 0.0004) {
+             float waveAmp = min(0.0035, aDepth * 0.08);
+             float micro = sin(position.x * 3.8 + uTime * 4.2) * cos(position.z * 4.1 - uTime * 3.4) * waveAmp;
+             transformed.y += micro;
+           }`
         )
         .replace(
           '#include <worldpos_vertex>',
@@ -287,6 +285,7 @@ export class FloorWaterSystem {
           `#include <common>
            uniform float uTime;
            uniform float uHeat;
+           uniform float uSoot;
            varying vec2 vWaterUv;
            varying float vDepth;
            varying vec2 vFlow;
@@ -297,36 +296,33 @@ export class FloorWaterSystem {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           // Organic shoreline fade using subtle FBM noise so puddle borders stay fluid & non-faceted
            float edgeN = (wFbm(vWaterWorldPos.xz * 2.6 + vec2(0.0, uTime * 0.04)) - 0.5) * 0.0020;
            float effDepth = vDepth + edgeN;
            float puddleAlpha = smoothstep(0.0006, 0.0046, effDepth);
            if (puddleAlpha < 0.01) discard;
 
+           // Compute flowAdvectedCapillary ONCE per fragment and reuse in normal + clearcoat chunks
            vec3 wRipple = flowAdvectedCapillary(vWaterWorldPos.xz, vFlow, uTime, uHeat);
+           float wFlowSpeed = length(vFlow);
            float caust = waterCaustics(vWaterWorldPos.xz, vFlow, uTime);
 
-           // Beer-Lambert depth absorption: clear/aqua thin film -> deep rich teal-slate flood
+           // Beer-Lambert depth absorption with ash/soot turbidity tinting
            float dClamped = max(0.0, vDepth);
-           vec3 transmittance = exp(-vec3(3.4, 1.35, 0.82) * dClamped * 2.5);
-           vec3 shallowCol = vec3(0.32, 0.68, 0.80);
-           vec3 deepCol = vec3(0.025, 0.16, 0.29);
+           vec3 transmittance = exp(-vec3(3.4, 1.35, 0.82) * dClamped * (2.5 + uSoot * 1.8));
+           vec3 shallowCol = mix(vec3(0.32, 0.68, 0.80), vec3(0.20, 0.26, 0.28), uSoot * 0.65);
+           vec3 deepCol = mix(vec3(0.025, 0.16, 0.29), vec3(0.025, 0.04, 0.055), uSoot * 0.7);
            vec3 bodyCol = mix(deepCol, shallowCol, clamp(transmittance.g, 0.0, 1.0));
 
-           // Shallow refracted caustics glow through clear water
-           float caustAtten = smoothstep(0.003, 0.02, dClamped) * exp(-dClamped * 2.2);
+           float caustAtten = smoothstep(0.003, 0.02, dClamped) * exp(-dClamped * 2.2) * (1.0 - uSoot * 0.65);
            bodyCol += vec3(0.24, 0.56, 0.68) * caust * caustAtten * 0.72;
 
-           // Schlick Fresnel (IOR 1.333 -> F0 = 0.02) using approximate perturbed world normal
            vec3 approxN = normalize(vec3(-wRipple.y * 0.025, 1.0, -wRipple.z * 0.025));
            vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
            float ndotv = clamp(dot(approxN, viewDirW), 0.0, 1.0);
            float fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 4.4);
 
-           // Subtle cool sky/room reflection tint blended by Fresnel
            bodyCol = mix(bodyCol, vec3(0.62, 0.82, 0.95), fresnel * 0.58);
 
-           // Cellular foam breakup for shoreline meniscus, splash/cascade turbulence & boiling froth
            float foamTex = wFbm(vWaterWorldPos.xz * 7.5 - vFlow * uTime * 0.25);
            float edgeMeniscus = smoothstep(0.001, 0.0045, dClamped) * (1.0 - smoothstep(0.005, 0.017, dClamped));
            float dynFoam = smoothstep(0.22, 0.82, vFoam * (0.65 + 0.7 * foamTex));
@@ -335,10 +331,10 @@ export class FloorWaterSystem {
              : 0.0;
            float foamMask = clamp(dynFoam * 0.88 + edgeMeniscus * 0.24 + boilRings * 0.65, 0.0, 1.0);
 
-           diffuseColor.rgb = mix(bodyCol, vec3(0.90, 0.96, 1.0), foamMask);
+           vec3 foamCol = mix(vec3(0.90, 0.96, 1.0), vec3(0.68, 0.70, 0.72), uSoot * 0.45);
+           diffuseColor.rgb = mix(bodyCol, foamCol, foamMask);
 
-           // Physically-plausible transparency: clear looking down into puddles, opaque at grazing angles or deep floods
-           float depthOpacity = mix(0.34, 0.90, 1.0 - exp(-dClamped * 9.5));
+           float depthOpacity = mix(0.34, 0.90, 1.0 - exp(-dClamped * (9.5 + uSoot * 4.0)));
            float finalOpacity = clamp(max(depthOpacity, fresnel * 0.88) + foamMask * 0.35, 0.0, 0.97);
            diffuseColor.a *= puddleAlpha * finalOpacity;`
         )
@@ -352,13 +348,11 @@ export class FloorWaterSystem {
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
            {
-             vec3 capW = flowAdvectedCapillary(vWaterWorldPos.xz, vFlow, uTime, uHeat);
-             float flowSpeed = length(vFlow);
-             float rippleAmp = (0.016 + min(0.022, flowSpeed * 0.014) + vFoam * 0.012 + uHeat * 0.016)
+             float rippleAmp = (0.016 + min(0.022, wFlowSpeed * 0.014) + vFoam * 0.012 + uHeat * 0.016)
                * smoothstep(0.0008, 0.008, vDepth);
              vec3 viewAxisX = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
              vec3 viewAxisZ = normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
-             normal = normalize(normal - viewAxisX * (capW.y * rippleAmp) - viewAxisZ * (capW.z * rippleAmp));
+             normal = normalize(normal - viewAxisX * (wRipple.y * rippleAmp) - viewAxisZ * (wRipple.z * rippleAmp));
            }`
         )
         .replace(
@@ -366,13 +360,11 @@ export class FloorWaterSystem {
           `#include <clearcoat_normal_fragment_maps>
            #ifdef USE_CLEARCOAT
            {
-             vec3 capC = flowAdvectedCapillary(vWaterWorldPos.xz, vFlow, uTime, uHeat);
-             float flowSpeedC = length(vFlow);
-             float rippleAmpC = (0.014 + min(0.018, flowSpeedC * 0.011) + uHeat * 0.014)
+             float rippleAmpC = (0.014 + min(0.018, wFlowSpeed * 0.011) + uHeat * 0.014)
                * smoothstep(0.0008, 0.008, vDepth);
              vec3 viewAxisXC = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
              vec3 viewAxisZC = normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
-             clearcoatNormal = normalize(clearcoatNormal - viewAxisXC * (capC.y * rippleAmpC) - viewAxisZC * (capC.z * rippleAmpC));
+             clearcoatNormal = normalize(clearcoatNormal - viewAxisXC * (wRipple.y * rippleAmpC) - viewAxisZC * (wRipple.z * rippleAmpC));
            }
            #endif`
         );
@@ -399,15 +391,20 @@ export class FloorWaterSystem {
     this.leftSkirtMesh.userData.noRaycast = true;
     scene.add(this.leftSkirtMesh);
 
-    // Dynamic per-floor wetness DataTexture for localized hardwood darkening & wet specular sheen
-    this.wetnessData = new Uint8Array(vertCount * 4);
-    this.wetnessTexture = new THREE.DataTexture(this.wetnessData, this.nx, this.nz, THREE.RGBAFormat);
+    // Compact 1-channel RedFormat wetness texture (4x lower upload bandwidth than RGBA)
+    this.wetnessData = new Uint8Array(vertCount);
+    this.wetnessTexture = new THREE.DataTexture(this.wetnessData, this.nx, this.nz, THREE.RedFormat);
     this.wetnessTexture.magFilter = THREE.LinearFilter;
     this.wetnessTexture.minFilter = THREE.LinearFilter;
     this.wetnessTexture.wrapS = THREE.ClampToEdgeWrapping;
     this.wetnessTexture.wrapT = THREE.ClampToEdgeWrapping;
     this.wetnessTexture.needsUpdate = true;
     this._hasWetness = false;
+    this._spillScratch = [];
+  }
+
+  setSoot(soot) {
+    this.waterUniforms.uSoot.value = Math.max(0, Math.min(1, soot || 0));
   }
 
   addWaterAt(worldX, worldZ, amount, options = null) {
@@ -447,12 +444,21 @@ export class FloorWaterSystem {
   }
 
   getSpillPoints() {
-    if (this.offsetX === 0 && this.offsetZ === 0) return this.grid.spillPoints;
-    return this.grid.spillPoints.map((sp) => ({
-      ...sp,
-      x: sp.x + this.offsetX,
-      z: sp.z + this.offsetZ
-    }));
+    const src = this.grid.spillPoints;
+    if (this.offsetX === 0 && this.offsetZ === 0) return src;
+    const out = this._spillScratch;
+    out.length = src.length;
+    for (let i = 0; i < src.length; i++) {
+      const sp = src[i];
+      if (!out[i]) {
+        out[i] = { x: 0, z: 0, flow: 0, kind: sp.kind };
+      }
+      out[i].x = sp.x + this.offsetX;
+      out[i].z = sp.z + this.offsetZ;
+      out[i].flow = sp.flow;
+      out[i].kind = sp.kind;
+    }
+    return out;
   }
 
   getDepthAt(worldX, worldZ) {
@@ -480,8 +486,9 @@ export class FloorWaterSystem {
     this.waterUniforms.uTime.value = t;
     this.waterUniforms.uHeat.value = Math.min(1.0, Math.max(0.0, (floorTemp - 85) / 260));
 
-    // Fast path for completely dry, un-wetted floors (keeps 4+ houses fast when idle)
-    if (!this.mesh.visible && !this._hasWetness && this.grid.getTotalVolume() === 0 && this.grid.getAverageWetness() === 0) {
+    // O(1) idle fast-path for completely dry, un-wetted floors
+    const gridActive = this.grid.isActive ? this.grid.isActive() : (this.grid.getTotalVolume() > 0 || this.grid.getAverageWetness() > 0);
+    if (!this.mesh.visible && !this._hasWetness && !gridActive) {
       this.grid.spillPoints.length = 0;
       return;
     }
@@ -496,120 +503,146 @@ export class FloorWaterSystem {
 
     const nx = this.nx;
     const nz = this.nz;
-    const posAttr = this.geom.attributes.position;
+    const len = this.h.length;
+    const posArr = this.geom.attributes.position.array;
+    const depthArr = this.depthAttr.array;
     const flowArr = this.flowAttr.array;
     const foamArr = this.foamAttr.array;
     const wetGrid = this.grid.wetness;
     const wetTex = this.wetnessData;
+    const breached = this.grid.breached;
+    const blocked = this.grid.blocked;
+    const vxGrid = this.grid.vx;
+    const vzGrid = this.grid.vz;
+    const foamGrid = this.grid.foam;
 
     let anyWet = false;
-    const breached = this.grid.breached;
+    let wetTexDirty = false;
     let renderableVol = 0;
-    for (let i = 0; i < this.h.length; i++) {
-      const d = this.h[i];
-      if (!breached[i] || d > 0.002) renderableVol += d;
-    }
-    const visible = totalVolume > 0.005 && renderableVol > 0.005;
+    let maxMeshDelta = 0;
 
-    for (let i = 0; i < this.h.length; i++) {
-      const depth = breached[i] && this.h[i] <= 0.002 ? 0 : this.h[i];
-      const wVal = breached[i] ? 0 : wetGrid[i];
+    for (let i = 0; i < len; i++) {
+      const isBreached = breached[i] === 1;
+      const d = isBreached ? 0 : this.h[i];
+      renderableVol += d;
+
+      const wVal = isBreached ? 0 : wetGrid[i];
       if (wVal > 0.005) anyWet = true;
-
-      const byteW = Math.min(255, Math.max(0, (wVal * 255) | 0));
-      const p4 = i * 4;
-      wetTex[p4] = byteW;
-      wetTex[p4 + 1] = byteW;
-      wetTex[p4 + 2] = byteW;
-      wetTex[p4 + 3] = 255;
-
-      if (visible) {
-        this.depthAttr.setX(i, depth);
-        flowArr[i * 2] = this.grid.vx[i];
-        flowArr[i * 2 + 1] = this.grid.vz[i];
-        foamArr[i] = breached[i] ? 0 : this.grid.foam[i];
-
-        if (depth > 0.0004) {
-          // Subtle live capillary micro-undulation on wet surface vertices
-          const gx = i % nx;
-          const gz = (i / nx) | 0;
-          const waveAmp = Math.min(0.0035, depth * 0.08);
-          const micro = Math.sin(gx * 0.65 + t * 4.2) * Math.cos(gz * 0.72 - t * 3.4) * waveAmp;
-          posAttr.setY(i, depth + micro);
-        } else {
-          posAttr.setY(i, -0.0025);
-        }
+      const byteW = wVal <= 0 ? 0 : (wVal >= 1 ? 255 : (wVal * 255) | 0);
+      if (wetTex[i] !== byteW) {
+        wetTex[i] = byteW;
+        wetTexDirty = true;
       }
     }
 
-    if (anyWet || this._hasWetness) {
+    if (wetTexDirty || (this._hasWetness && !anyWet)) {
       this.wetnessTexture.needsUpdate = true;
-      this._hasWetness = anyWet;
     }
+    this._hasWetness = anyWet;
 
+    const visible = totalVolume > 0.005 && renderableVol > 0.005;
+    const justBecameVisible = visible && !this.mesh.visible;
     this.mesh.visible = visible;
+
     if (visible) {
-      posAttr.needsUpdate = true;
-      this.depthAttr.needsUpdate = true;
-      this.flowAttr.needsUpdate = true;
-      this.foamAttr.needsUpdate = true;
+      for (let i = 0; i < len; i++) {
+        const isBreached = breached[i] === 1;
+        const depth = isBreached ? 0 : this.h[i];
+        const prevD = depthArr[i];
+        const deltaD = Math.abs(depth - prevD);
+        if (deltaD > maxMeshDelta) maxMeshDelta = deltaD;
 
-      // Analytical heightfield normals (avoids slow per-frame computeVertexNormals)
-      const normAttr = this.geom.attributes.normal;
-      const inv2Dx = 1.0 / (2.0 * this.grid.dx);
-      const inv2Dz = 1.0 / (2.0 * this.grid.dz);
-      for (let z = 0; z < nz; z++) {
-        const zPrev = Math.max(0, z - 1);
-        const zNext = Math.min(nz - 1, z + 1);
-        for (let x = 0; x < nx; x++) {
-          const xPrev = Math.max(0, x - 1);
-          const xNext = Math.min(nx - 1, x + 1);
-          const dhdx = (this.h[z * nx + xNext] - this.h[z * nx + xPrev]) * inv2Dx;
-          const dhdz = (this.h[zNext * nx + x] - this.h[zPrev * nx + x]) * inv2Dz;
-          const invLen = 1.0 / Math.hypot(-dhdx, 1.0, -dhdz);
-          normAttr.setXYZ(z * nx + x, -dhdx * invLen, invLen, -dhdz * invLen);
+        depthArr[i] = depth;
+        const i2 = i * 2;
+        const vx = vxGrid[i];
+        const vz = vzGrid[i];
+        const fDelta = Math.abs(vx - flowArr[i2]) + Math.abs(vz - flowArr[i2 + 1]);
+        if (fDelta * 0.02 > maxMeshDelta) maxMeshDelta = fDelta * 0.02;
+        flowArr[i2] = vx;
+        flowArr[i2 + 1] = vz;
+
+        const fm = isBreached ? 0 : foamGrid[i];
+        if (Math.abs(fm - foamArr[i]) * 0.05 > maxMeshDelta) maxMeshDelta = Math.abs(fm - foamArr[i]) * 0.05;
+        foamArr[i] = fm;
+        posArr[i * 3 + 1] = depth > 0.0004 ? depth : -0.0025;
+      }
+
+      // Skip GPU attribute uploads + normal recompute if water surface is completely settled
+      if (justBecameVisible || maxMeshDelta > 0.00018) {
+        this.geom.attributes.position.needsUpdate = true;
+        this.depthAttr.needsUpdate = true;
+        this.flowAttr.needsUpdate = true;
+        this.foamAttr.needsUpdate = true;
+
+        // Smooth analytical heightfield normals ignoring breached/blocked drop-offs
+        const normArr = this.geom.attributes.normal.array;
+        const inv2Dx = 1.0 / (2.0 * this.grid.dx);
+        const inv2Dz = 1.0 / (2.0 * this.grid.dz);
+        for (let z = 0; z < nz; z++) {
+          const zPrev = z > 0 ? z - 1 : 0;
+          const zNext = z < nz - 1 ? z + 1 : nz - 1;
+          const rowOff = z * nx;
+          const prevRowOff = zPrev * nx;
+          const nextRowOff = zNext * nx;
+          for (let x = 0; x < nx; x++) {
+            const idx = rowOff + x;
+            const hC = depthArr[idx];
+            const idxL = x > 0 ? idx - 1 : idx;
+            const idxR = x < nx - 1 ? idx + 1 : idx;
+            const idxU = prevRowOff + x;
+            const idxD = nextRowOff + x;
+
+            const hL = (blocked[idxL] || breached[idxL]) ? hC : depthArr[idxL];
+            const hR = (blocked[idxR] || breached[idxR]) ? hC : depthArr[idxR];
+            const hU = (blocked[idxU] || breached[idxU]) ? hC : depthArr[idxU];
+            const hD = (blocked[idxD] || breached[idxD]) ? hC : depthArr[idxD];
+
+            const dhdx = (hR - hL) * inv2Dx;
+            const dhdz = (hD - hU) * inv2Dz;
+            const invLen = 1.0 / Math.sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz);
+            const n3 = idx * 3;
+            normArr[n3] = -dhdx * invLen;
+            normArr[n3 + 1] = invLen;
+            normArr[n3 + 2] = -dhdz * invLen;
+          }
         }
-      }
-      normAttr.needsUpdate = true;
+        this.geom.attributes.normal.needsUpdate = true;
 
-      // Update cutaway volumetric front (+Z, row nz - 1) and left (-X, col 0) skirts
-      let frontMax = 0;
-      const frontPos = this.frontSkirtGeom.attributes.position;
-      const frontDepth = this.frontSkirtGeom.attributes.aDepth;
-      const lastRow = (nz - 1) * nx;
-      for (let x = 0; x < nx; x++) {
-        const idx = lastRow + x;
-        const d = breached[idx] ? 0 : this.h[idx];
-        if (d > frontMax) frontMax = d;
-        const topIdx = x * 2;
-        const botIdx = topIdx + 1;
-        frontPos.setY(topIdx, d > 0.001 ? d + 0.003 : 0);
-        frontDepth.setX(topIdx, d);
-        frontDepth.setX(botIdx, d);
-      }
-      this.frontSkirtMesh.visible = frontMax > 0.012;
-      if (this.frontSkirtMesh.visible) {
-        frontPos.needsUpdate = true;
-        frontDepth.needsUpdate = true;
-      }
+        // Update cutaway volumetric front (+Z, row nz - 1) and left (-X, col 0) skirts
+        let frontMax = 0;
+        const frontPosArr = this.frontSkirtGeom.attributes.position.array;
+        const frontDepthArr = this.frontSkirtGeom.attributes.aDepth.array;
+        const lastRow = (nz - 1) * nx;
+        for (let x = 0; x < nx; x++) {
+          const d = depthArr[lastRow + x];
+          if (d > frontMax) frontMax = d;
+          const topIdx = x * 2;
+          frontPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
+          frontDepthArr[topIdx] = d;
+          frontDepthArr[topIdx + 1] = d;
+        }
+        this.frontSkirtMesh.visible = frontMax > 0.012;
+        if (this.frontSkirtMesh.visible) {
+          this.frontSkirtGeom.attributes.position.needsUpdate = true;
+          this.frontSkirtGeom.attributes.aDepth.needsUpdate = true;
+        }
 
-      let leftMax = 0;
-      const leftPos = this.leftSkirtGeom.attributes.position;
-      const leftDepth = this.leftSkirtGeom.attributes.aDepth;
-      for (let z = 0; z < nz; z++) {
-        const idx = z * nx;
-        const d = breached[idx] ? 0 : this.h[idx];
-        if (d > leftMax) leftMax = d;
-        const topIdx = z * 2;
-        const botIdx = topIdx + 1;
-        leftPos.setY(topIdx, d > 0.001 ? d + 0.003 : 0);
-        leftDepth.setX(topIdx, d);
-        leftDepth.setX(botIdx, d);
-      }
-      this.leftSkirtMesh.visible = leftMax > 0.012;
-      if (this.leftSkirtMesh.visible) {
-        leftPos.needsUpdate = true;
-        leftDepth.needsUpdate = true;
+        let leftMax = 0;
+        const leftPosArr = this.leftSkirtGeom.attributes.position.array;
+        const leftDepthArr = this.leftSkirtGeom.attributes.aDepth.array;
+        for (let z = 0; z < nz; z++) {
+          const d = depthArr[z * nx];
+          if (d > leftMax) leftMax = d;
+          const topIdx = z * 2;
+          leftPosArr[topIdx * 3 + 1] = d > 0.001 ? d + 0.003 : 0;
+          leftDepthArr[topIdx] = d;
+          leftDepthArr[topIdx + 1] = d;
+        }
+        this.leftSkirtMesh.visible = leftMax > 0.012;
+        if (this.leftSkirtMesh.visible) {
+          this.leftSkirtGeom.attributes.position.needsUpdate = true;
+          this.leftSkirtGeom.attributes.aDepth.needsUpdate = true;
+        }
       }
     } else {
       this.frontSkirtMesh.visible = false;

@@ -9,6 +9,9 @@ export const SUPPORT_RATIO_THRESHOLD = 0.42;
 export const LOCAL_SUPPORT_SPAN = 3.8;
 export const DIRECT_WALL_SPAN = 0.75;
 
+const LOCAL_SUPPORT_SPAN_SQ = LOCAL_SUPPORT_SPAN * LOCAL_SUPPORT_SPAN;
+const DIRECT_WALL_SPAN_SQ = DIRECT_WALL_SPAN * DIRECT_WALL_SPAN;
+
 const MATERIAL_THERMAL_MULT = {
   plaster_masonry: 1.0,
   timber_slab: 1.32,
@@ -56,6 +59,7 @@ export function applyCollapseImpactDamage({
 }) {
   if (!blocks || targetFloor <= 0 || impactEnergy <= 0) return [];
   const destroyed = [];
+  const radiusSq = radius * radius;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.destroyed || b.collapsing || !b.isSlab || b.isRoof || b.floor !== targetFloor) continue;
@@ -66,11 +70,10 @@ export function applyCollapseImpactDamage({
       const bd = b.depth ?? 2.0;
       const dx = Math.max(0, Math.abs(impactPos.x - bPos.x) - bw * 0.45);
       const dz = Math.max(0, Math.abs(impactPos.z - bPos.z) - bd * 0.45);
-      const dist = Math.hypot(dx, dz);
-      if (dist > radius) continue;
-      falloff = 1.0 - dist / radius;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > radiusSq) continue;
+      falloff = 1.0 - Math.sqrt(distSq) / radius;
     }
-    // Weakened slabs amplify impact damage (brittle failure under shock load)
     const weaknessMult = 1.0 + (1.0 - b.integrity) * 1.35;
     const dmg = Math.min(0.85, impactEnergy * 0.24 * falloff * weaknessMult);
     if (dmg > 0.01) {
@@ -100,33 +103,64 @@ export function stepStructuralIntegrity({
   onBlockDestroyed,
   onFloorCollapse
 }) {
+  const collapsedFloors = new Array(numFloors).fill(false);
+
+  // Fast idle early-out for completely intact, cool, dry houses
+  let needsStep = false;
+  if (blockHeatExposure && blockHeatExposure.size > 0) {
+    needsStep = true;
+  } else {
+    for (let f = 0; f < numFloors; f++) {
+      if ((floorTemps[f] ?? 22) > COLLAPSE_HEAT_THRESHOLD || (floorWaterVolumes && (floorWaterVolumes[f] ?? 0) > 1.0)) {
+        needsStep = true;
+        break;
+      }
+    }
+    if (!needsStep) {
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (b.destroyed || b.collapsing || b.integrity < 0.999 || (b.stress ?? 0) > 0.001 || (b.impactStress ?? 0) > 0.001) {
+          needsStep = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!needsStep) return collapsedFloors;
+
   const totalSupport = new Array(numFloors).fill(0);
   const intactSupport = new Array(numFloors).fill(0);
   const effectiveSupport = new Array(numFloors).fill(0);
+  const totalBlocksOnFloor = new Array(numFloors).fill(0);
+  const intactBlocksOnFloor = new Array(numFloors).fill(0);
 
-  // Compute cumulative dead load carried by each floor (upper stories + roof + hydrostatic floodwater)
-  const floorDeadLoad = new Array(numFloors).fill(1.0);
-  let cumulativeWaterLoad = 0;
-  for (let f = numFloors - 1; f >= 0; f--) {
-    const waterVol = floorWaterVolumes ? Math.max(0, floorWaterVolumes[f] ?? 0) : 0;
-    // Deep floodwater adds substantial hydrostatic weight onto slabs and supporting walls below
-    const waterLoadOnFloor = Math.min(1.6, waterVol * 0.0085);
-    cumulativeWaterLoad += waterLoadOnFloor;
-    const storiesAbove = (numFloors - 1) - f;
-    floorDeadLoad[f] = 1.0 + storiesAbove * 0.85 + cumulativeWaterLoad;
-  }
-
-  // First pass: count baseline support capacities before thermal creep
+  // First pass: count baseline support capacities and remaining structural mass per floor
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
+    totalBlocksOnFloor[b.floor]++;
+    if (!b.destroyed && !b.collapsing) {
+      intactBlocksOnFloor[b.floor]++;
+    }
     if (b.isLoadBearing) {
       totalSupport[b.floor]++;
       if (!b.destroyed && !b.collapsing) {
         intactSupport[b.floor]++;
-        // Intact masonry walls retain core load-bearing capacity even when surface plaster spalls
         effectiveSupport[b.floor] += 0.55 + 0.45 * Math.max(0, b.integrity);
       }
     }
+  }
+
+  // Compute dynamic cumulative dead load carried by each floor (remaining intact upper mass + hydrostatic water)
+  const floorDeadLoad = new Array(numFloors).fill(1.0);
+  let cumulativeWaterLoad = 0;
+  let cumulativeUpperStories = 0;
+  for (let f = numFloors - 1; f >= 0; f--) {
+    const waterVol = floorWaterVolumes ? Math.max(0, floorWaterVolumes[f] ?? 0) : 0;
+    const waterLoadOnFloor = Math.min(1.6, waterVol * 0.0085);
+    cumulativeWaterLoad += waterLoadOnFloor;
+    floorDeadLoad[f] = 1.0 + cumulativeUpperStories * 0.85 + cumulativeWaterLoad;
+    const intactMassFrac = totalBlocksOnFloor[f] > 0 ? intactBlocksOnFloor[f] / totalBlocksOnFloor[f] : 1.0;
+    cumulativeUpperStories += intactMassFrac;
   }
 
   // Second pass: advance staged collapse, compute redistributed load stress, and apply thermal/overload creep
@@ -138,7 +172,6 @@ export function stepStructuralIntegrity({
       continue;
     }
 
-    // Advance any staged collapse countdowns
     if (b.collapsing) {
       b.sagAmount = 1.0;
       b.stress = 1.0;
@@ -152,8 +185,6 @@ export function stepStructuralIntegrity({
       }
     }
 
-    // Load redistribution stress: walls inherit load from failed walls on their floor;
-    // upper floor slabs inherit bending stress from failed walls on the floor supporting them below.
     const supportFloor = (b.isSlab && !b.isRoof && b.floor > 0) ? b.floor - 1 : b.floor;
     const baseCap = totalSupport[supportFloor];
     const effRatio = baseCap > 0 ? Math.max(0.15, effectiveSupport[supportFloor] / baseCap) : 1.0;
@@ -174,7 +205,6 @@ export function stepStructuralIntegrity({
     );
     b.stress = computedStress;
 
-    // Compartment heat + optional localized fire proximity exposure weakens masonry/timber supports
     const localHeat = blockHeatExposure ? (blockHeatExposure.get(b.id) ?? 0) : 0;
     const temp = Math.max(floorTemps[b.floor] ?? 22, localHeat);
     const matMult = MATERIAL_THERMAL_MULT[b.materialType] ?? (b.isSlab && !b.isRoof ? 1.25 : 1.0);
@@ -183,7 +213,6 @@ export function stepStructuralIntegrity({
       (b.isRoof ? MIN_THERMAL_INTEGRITY.concrete_roof : (b.isSlab ? MIN_THERMAL_INTEGRITY.timber_slab : MIN_THERMAL_INTEGRITY.plaster_masonry));
 
     if (!b.collapsing && temp > COLLAPSE_HEAT_THRESHOLD) {
-      // Loaded & stressed walls suffer accelerated thermal creep / spalling down to their residual core
       if (b.integrity > minThermalIntegrity) {
         const stressAccel = 1.0 + computedStress * 0.85;
         const heatDamage = ((temp - COLLAPSE_HEAT_THRESHOLD) / 360) * 0.045 * matMult * stressAccel * dt;
@@ -192,8 +221,9 @@ export function stepStructuralIntegrity({
           onBlockDestroyed(b, 'thermal');
         }
       }
-    } else if (!b.collapsing && waterSurcharge > 0.35 && b.integrity < 0.75) {
-      // Heavily waterlogged + damaged upper slab creeps downward under hydrostatic weight
+    }
+    // Independent check: heavily flooded + damaged upper slabs still suffer hydrostatic overload even in hot rooms
+    if (!b.destroyed && !b.collapsing && waterSurcharge > 0.35 && b.integrity < 0.75) {
       const hydroDamage = (waterSurcharge - 0.35) * 0.06 * dt;
       if (damageBlock(b, hydroDamage) && onBlockDestroyed) {
         onBlockDestroyed(b, 'overload');
@@ -223,10 +253,7 @@ export function stepStructuralIntegrity({
     b.sagAmount = Math.max(integritySag, warningSag, stressSag);
   }
 
-  // Cascade structural collapse upward:
-  // 1) Floor-wide support ratio check (< SUPPORT_RATIO_THRESHOLD)
-  // 2) Localized load-path check (unsupported upper bays collapse when no load-bearing wall remains within LOCAL_SUPPORT_SPAN)
-  const collapsedFloors = new Array(numFloors).fill(false);
+  // Cascade structural collapse upward
   for (let f = 0; f < numFloors; f++) {
     const ratio = supportRatios[f];
     const intactWallsOnF = [];
@@ -247,7 +274,6 @@ export function stepStructuralIntegrity({
         b.sagAmount = 1.0;
         b.stress = 1.0;
         const floorOffset = Math.max(0, b.floor - f);
-        // Realistic outward wave propagation delay + lower floors fail first before roof pancakes down
         const stagger = (idx % 5) * 0.065 + distFactor * 0.05 + (b.isSlab ? 0.12 : 0.0) + (b.isRoof ? 0.16 : 0.0);
         b.collapseDelay = 0.05 + floorOffset * 0.16 + stagger;
       } else {
@@ -290,22 +316,22 @@ export function stepStructuralIntegrity({
         if (!bPos) continue;
         let hasLocalSupport = false;
         let hasDirectWallBelow = false;
-        let nearestDist = Infinity;
+        let nearestDistSq = Infinity;
         for (let k = 0; k < intactWallsOnF.length; k++) {
           const wp = intactWallsOnF[k];
-          const dist = Math.hypot(bPos.x - wp.x, bPos.z - wp.z);
-          if (dist < nearestDist) nearestDist = dist;
-          if (dist <= DIRECT_WALL_SPAN) {
+          const dx = bPos.x - wp.x;
+          const dz = bPos.z - wp.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < nearestDistSq) nearestDistSq = distSq;
+          if (distSq <= DIRECT_WALL_SPAN_SQ) {
             hasDirectWallBelow = true;
             hasLocalSupport = true;
             break;
           }
-          if (dist <= LOCAL_SUPPORT_SPAN) {
+          if (distSq <= LOCAL_SUPPORT_SPAN_SQ) {
             hasLocalSupport = true;
           }
         }
-        // A vertical load-bearing wall on an upper floor cannot hover over an open cutout
-        // (such as a stairwell) if no wall directly supports it below and no intact slab sits under it.
         if (hasLocalSupport && b.isLoadBearing && !hasDirectWallBelow) {
           let hasSpatialSlabsOnFloor = false;
           let hasIntactSlabUnderWall = false;
@@ -332,6 +358,7 @@ export function stepStructuralIntegrity({
         }
         if (!hasLocalSupport) {
           triggeredLocal = true;
+          const nearestDist = nearestDistSq < Infinity ? Math.sqrt(nearestDistSq) : 10;
           triggerCollapseOnBlock(b, i, Math.min(2.0, nearestDist * 0.2));
         }
       }

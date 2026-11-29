@@ -18,6 +18,7 @@ export class PhysicsWorld {
     this.failed = false;
     this.world = null;
     this.staticBlockBodies = new Map();
+    this.staticBlockSyncState = new Map();
     this.fixedBodies = new Map();
     this.dynamicBodies = new Map();
     this.dynamicMeta = new Map();
@@ -84,15 +85,16 @@ export class PhysicsWorld {
 
   syncStaticBlocks(blocks) {
     if (!this.world) return;
-    let removedMinY = Infinity;
-    for (const block of blocks) {
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
       const existing = this.staticBlockBodies.get(block.id);
       if (block.destroyed) {
         if (existing) {
           const t = existing.translation();
-          if (t.y < removedMinY) removedMinY = t.y;
           this.world.removeRigidBody(existing);
           this.staticBlockBodies.delete(block.id);
+          this.staticBlockSyncState.delete(block.id);
+          this.wakeBodiesAbove(t.y - 0.5, t.x, t.z, 7.5);
         }
         continue;
       }
@@ -113,34 +115,48 @@ export class PhysicsWorld {
           body
         );
         this.staticBlockBodies.set(block.id, body);
+        this.staticBlockSyncState.set(block.id, {
+          x: pos.x, y: pos.y, z: pos.z, qx: 0, qy: 0, qz: 0, qw: 1
+        });
       } else if (existing && block.mesh) {
-        // Keep collider synced with progressive sag/tilt before collapse
-        existing.setTranslation(
-          { x: block.mesh.position.x, y: block.mesh.position.y, z: block.mesh.position.z },
-          true
-        );
-        existing.setRotation(
-          {
-            x: block.mesh.quaternion.x,
-            y: block.mesh.quaternion.y,
-            z: block.mesh.quaternion.z,
-            w: block.mesh.quaternion.w
-          },
-          true
-        );
+        // Only cross WASM and wake contacting bodies when transform actually changed (sag/sway/shudder)
+        const mp = block.mesh.position;
+        const mq = block.mesh.quaternion;
+        const st = this.staticBlockSyncState.get(block.id);
+        if (
+          !st ||
+          Math.abs(mp.x - st.x) > 1e-4 ||
+          Math.abs(mp.y - st.y) > 1e-4 ||
+          Math.abs(mp.z - st.z) > 1e-4 ||
+          Math.abs(mq.x - st.qx) > 1e-4 ||
+          Math.abs(mq.y - st.qy) > 1e-4 ||
+          Math.abs(mq.z - st.qz) > 1e-4 ||
+          Math.abs(mq.w - st.qw) > 1e-4
+        ) {
+          existing.setTranslation({ x: mp.x, y: mp.y, z: mp.z }, true);
+          existing.setRotation({ x: mq.x, y: mq.y, z: mq.z, w: mq.w }, true);
+          if (st) {
+            st.x = mp.x; st.y = mp.y; st.z = mp.z;
+            st.qx = mq.x; st.qy = mq.y; st.qz = mq.z; st.qw = mq.w;
+          }
+        }
       }
-    }
-    if (removedMinY < Infinity) {
-      this.wakeBodiesAbove(removedMinY - 0.5);
     }
   }
 
-  wakeBodiesAbove(minY = -Infinity) {
+  wakeBodiesAbove(minY = -Infinity, centerX = null, centerZ = null, radius = Infinity) {
     if (!this.ready || !this.world) return;
+    const useRadius = centerX !== null && centerZ !== null && Number.isFinite(radius);
+    const radSq = useRadius ? radius * radius : Infinity;
     for (const body of this.dynamicBodies.values()) {
-      if (body.translation().y >= minY) {
-        body.wakeUp();
+      const t = body.translation();
+      if (t.y < minY) continue;
+      if (useRadius) {
+        const dx = t.x - centerX;
+        const dz = t.z - centerZ;
+        if (dx * dx + dz * dz > radSq) continue;
       }
+      body.wakeUp();
     }
   }
 
@@ -225,10 +241,8 @@ export class PhysicsWorld {
       tag,
       floating: false,
       inWater: false,
+      inFlashFlood: false,
       prevVel: initV,
-      lastBuoyDvY: 0,
-      lastWindDvY: 0,
-      lastDisasterDvY: 0,
       lastImpactTime: -1,
       lastWakeTime: -1
     });
@@ -261,10 +275,10 @@ export class PhysicsWorld {
     if (!this.world || id == null) return;
     const body = this.fixedBodies.get(id);
     if (body) {
-      const y = body.translation().y;
+      const t = body.translation();
       this.world.removeRigidBody(body);
       this.fixedBodies.delete(id);
-      this.wakeBodiesAbove(y - 0.5);
+      this.wakeBodiesAbove(t.y - 0.5, t.x, t.z, 5.5);
     }
   }
 
@@ -292,131 +306,6 @@ export class PhysicsWorld {
     }
   }
 
-  applyBuoyancy(getWaterSurfaceAt, dt, onBodyWake = null) {
-    if (!this.ready || !this.world || !getWaterSurfaceAt) return;
-    for (const [id, body] of this.dynamicBodies.entries()) {
-      const meta = this.dynamicMeta.get(id);
-      if (meta) meta.lastBuoyDvY = 0;
-      const t = body.translation();
-      const q = body.rotation();
-      const halfH = meta?.halfExtents
-        ? computeOrientedHalfHeight(meta.halfExtents, q)
-        : (meta ? meta.halfH : 0.15);
-
-      const surf = getWaterSurfaceAt(t.x, t.y, t.z, halfH);
-      if (!surf || surf.depth <= 0.012) {
-        if (meta) {
-          meta.floating = false;
-          meta.inWater = false;
-        }
-        continue;
-      }
-
-      const v = body.linvel();
-      const av = typeof body.angvel === 'function' ? body.angvel() : null;
-      const res = computeBuoyancyStep({
-        y: t.y,
-        halfH,
-        density: meta ? meta.density : 1.2,
-        wetness: meta ? meta.wetness : 0,
-        absorbency: meta ? meta.absorbency : 0,
-        linvel: v,
-        angvel: av,
-        quat: q,
-        waterDepth: surf.depth,
-        surfaceY: surf.surfaceY,
-        waterVx: surf.vx ?? 0,
-        waterVz: surf.vz ?? 0,
-        slopeX: surf.slopeX ?? 0,
-        slopeZ: surf.slopeZ ?? 0,
-        dt,
-        bobPhase: this.simTime * 2.6 + id * 1.73
-      });
-
-      if (!res) {
-        if (meta) {
-          meta.floating = false;
-          meta.inWater = false;
-        }
-        continue;
-      }
-
-      // Gradually soak porous submerged bodies
-      if (meta && meta.absorbency > 0) {
-        meta.wetness = Math.min(1.0, meta.wetness + dt * 0.055 * res.submergedFraction);
-      }
-
-      if (body.isSleeping()) {
-        if (!res.shouldWake) {
-          if (meta) {
-            meta.floating = false;
-            meta.inWater = true;
-          }
-          continue;
-        }
-        body.wakeUp();
-      }
-
-      if (meta) {
-        meta.inWater = true;
-        meta.floating = res.isFloating;
-      }
-
-      let dvx = res.dv.x;
-      let dvy = res.dv.y;
-      let dvz = res.dv.z;
-
-      // Optional soft containment when open cutaway planes are used without physical walls
-      if (surf.containOpenEdges && res.isBuoyant && res.submergedFraction > 0.05 && surf.bounds) {
-        const horizPad = meta?.halfExtents ? Math.max(meta.halfExtents.x, meta.halfExtents.z) * 0.7 : 0.2;
-        const leftPen = (surf.bounds.minX + horizPad) - t.x;
-        if (leftPen > 0) {
-          dvx += Math.min(2.5, leftPen * 12.0) * dt;
-          if (v.x + dvx < 0) dvx -= (v.x + dvx) * 0.65;
-        }
-        const frontPen = t.z - (surf.bounds.maxZ - horizPad);
-        if (frontPen > 0) {
-          dvz -= Math.min(2.5, frontPen * 12.0) * dt;
-          if (v.z + dvz > 0) dvz -= (v.z + dvz) * 0.65;
-        }
-      }
-
-      if (meta) meta.lastBuoyDvY = dvy;
-
-      const mass = body.mass();
-      body.applyImpulse(
-        {
-          x: dvx * mass,
-          y: dvy * mass,
-          z: dvz * mass
-        },
-        res.isBuoyant
-      );
-
-      if (res.nextAngVel && typeof body.setAngvel === 'function') {
-        body.setAngvel(res.nextAngVel, res.isBuoyant);
-      }
-
-      // Two-way fluid-body coupling: fast moving submerged bodies push ripples into the water grid
-      if (onBodyWake && res.relSpeed > 0.55 && meta && this.simTime - meta.lastWakeTime > 0.14) {
-        meta.lastWakeTime = this.simTime;
-        const wakeStrength = Math.min(0.65, res.relSpeed * 0.18 * res.submergedFraction);
-        if (wakeStrength > 0.06) {
-          onBodyWake({
-            houseIndex: surf.houseIndex ?? 0,
-            floor: surf.floor,
-            x: t.x,
-            z: t.z,
-            vx: v.x,
-            vz: v.z,
-            strength: wakeStrength,
-            radius: Math.max(0.26, Math.min(0.75, halfH * 1.9))
-          });
-        }
-      }
-    }
-  }
-
   applyImpulseAtPoint(origin, radius = 2.6, strength = 1.4, upwardBias = 0.35) {
     if (!this.ready || !this.world || !origin) return;
     const r2 = radius * radius;
@@ -429,14 +318,15 @@ export class PhysicsWorld {
       if (d2 > r2) continue;
       const d = Math.sqrt(d2) + 1e-4;
       const falloff = 1.0 - d / radius;
-      const mag = strength * falloff * falloff;
+      // Scale impulse gently by sqrt(mass) so light boxes aren't launched at Mach 5 while heavy slabs still respond
+      const massScale = Math.max(0.35, Math.min(3.2, Math.sqrt(Math.max(0.05, body.mass()))));
+      const mag = strength * falloff * falloff * massScale;
       const ix = (dx / d) * mag;
       const iy = ((dy / d) * 0.5 + upwardBias) * mag;
       const iz = (dz / d) * mag;
       body.wakeUp();
       body.applyImpulse({ x: ix, y: iy, z: iz }, true);
 
-      // Off-center blast torque makes rubble & furniture tumble realistically instead of pure sliding
       if (typeof body.applyTorqueImpulse === 'function') {
         const meta = this.dynamicMeta.get(id);
         const lever = meta ? Math.min(0.45, meta.halfH * 0.85) : 0.18;
@@ -456,7 +346,7 @@ export class PhysicsWorld {
   applyDirectionalImpulse(origin, dir, radius = 1.6, strength = 0.5) {
     if (!this.ready || !this.world || !origin || !dir) return;
     const r2 = radius * radius;
-    const len = Math.hypot(dir.x, dir.y, dir.z) + 1e-4;
+    const len = Math.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z) + 1e-4;
     const nx = dir.x / len;
     const ny = dir.y / len;
     const nz = dir.z / len;
@@ -468,7 +358,8 @@ export class PhysicsWorld {
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > r2) continue;
       const falloff = 1.0 - Math.sqrt(d2) / radius;
-      const mag = strength * falloff;
+      const massScale = Math.max(0.35, Math.min(2.6, Math.sqrt(Math.max(0.05, body.mass()))));
+      const mag = strength * falloff * massScale;
       body.wakeUp();
       body.applyImpulse({ x: nx * mag, y: (ny + 0.18) * mag, z: nz * mag }, true);
 
@@ -483,128 +374,6 @@ export class PhysicsWorld {
           },
           true
         );
-      }
-    }
-  }
-
-  applyTornadoForces(tornadoes, dt) {
-    if (!this.ready || !this.world || !Array.isArray(tornadoes) || tornadoes.length === 0) return;
-    for (const [id, body] of this.dynamicBodies.entries()) {
-      const meta = this.dynamicMeta.get(id);
-      if (meta) meta.lastWindDvY = 0;
-      const t = body.translation();
-      const v = body.linvel();
-      const mass = body.mass();
-      const halfExtents = meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 };
-      const density = meta?.density ?? 1.2;
-
-      let impX = 0;
-      let impY = 0;
-      let impZ = 0;
-      let tqX = 0;
-      let tqY = 0;
-      let tqZ = 0;
-      let dvY = 0;
-      let affected = false;
-
-      for (let k = 0; k < tornadoes.length; k++) {
-        const torn = tornadoes[k];
-        if (!torn.active || torn.intensity <= 0) continue;
-        const res = computeTornadoBodyForce({
-          tornado: torn,
-          pos: t,
-          vel: v,
-          mass,
-          density,
-          halfExtents,
-          dt
-        });
-        if (!res) continue;
-        affected = true;
-        impX += res.impulse.x;
-        impY += res.impulse.y;
-        impZ += res.impulse.z;
-        tqX += res.torqueImpulse.x;
-        tqY += res.torqueImpulse.y;
-        tqZ += res.torqueImpulse.z;
-        dvY += res.dv.y;
-      }
-
-      if (!affected) continue;
-      if (body.isSleeping()) body.wakeUp();
-      if (meta) meta.lastWindDvY = dvY;
-      body.applyImpulse({ x: impX, y: impY, z: impZ }, true);
-      if (typeof body.applyTorqueImpulse === 'function') {
-        body.applyTorqueImpulse({ x: tqX, y: tqY, z: tqZ }, true);
-      }
-
-      // Cap extreme linear velocity for solver stability
-      const nv = body.linvel();
-      const speed = Math.hypot(nv.x, nv.y, nv.z);
-      if (speed > 26.0) {
-        const s = 26.0 / speed;
-        body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
-      }
-    }
-  }
-
-  applyFlashFloodForces(flood, dt) {
-    if (!this.ready || !this.world || !flood || !flood.active || flood.intensity <= 0.01) return;
-    for (const [id, body] of this.dynamicBodies.entries()) {
-      const meta = this.dynamicMeta.get(id);
-      const t = body.translation();
-      const v = body.linvel();
-      const res = computeFloodBodyForce({
-        flood,
-        pos: t,
-        vel: v,
-        mass: body.mass(),
-        density: meta?.density ?? 1.2,
-        halfExtents: meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 },
-        dt
-      });
-      if (!res) continue;
-      if (body.isSleeping()) body.wakeUp();
-      if (meta) {
-        meta.lastDisasterDvY = (meta.lastDisasterDvY ?? 0) + res.dv.y;
-        meta.inWater = true;
-        if (meta.absorbency > 0) {
-          meta.wetness = Math.min(1.0, meta.wetness + dt * 0.14 * res.submergence);
-        }
-      }
-      body.applyImpulse(res.impulse, true);
-      if (typeof body.applyTorqueImpulse === 'function') {
-        body.applyTorqueImpulse(res.torqueImpulse, true);
-      }
-      const nv = body.linvel();
-      const speed = Math.hypot(nv.x, nv.y, nv.z);
-      if (speed > 18.0) {
-        const s = 18.0 / speed;
-        body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
-      }
-    }
-  }
-
-  applyEarthquakeForces(quake, dt) {
-    if (!this.ready || !this.world || !quake || !quake.active || quake.intensity <= 0.04) return;
-    for (const [id, body] of this.dynamicBodies.entries()) {
-      const meta = this.dynamicMeta.get(id);
-      const t = body.translation();
-      const res = computeQuakeBodyForce({
-        quake,
-        pos: t,
-        mass: body.mass(),
-        halfExtents: meta?.halfExtents ?? { x: 0.2, y: 0.2, z: 0.2 },
-        dt
-      });
-      if (!res) continue;
-      if (body.isSleeping()) body.wakeUp();
-      if (meta) {
-        meta.lastDisasterDvY = (meta.lastDisasterDvY ?? 0) + res.dv.y;
-      }
-      body.applyImpulse(res.impulse, true);
-      if (typeof body.applyTorqueImpulse === 'function') {
-        body.applyTorqueImpulse(res.torqueImpulse, true);
       }
     }
   }
@@ -629,9 +398,9 @@ export class PhysicsWorld {
         body.applyTorqueImpulse(res.torqueImpulse, true);
       }
       const nv = body.linvel();
-      const speed = Math.hypot(nv.x, nv.y, nv.z);
-      if (speed > 32.0) {
-        const s = 32.0 / speed;
+      const speedSq = nv.x * nv.x + nv.y * nv.y + nv.z * nv.z;
+      if (speedSq > 1024.0) {
+        const s = 32.0 / Math.sqrt(speedSq);
         body.setLinvel({ x: nv.x * s, y: nv.y * s, z: nv.z * s }, true);
       }
     }
@@ -648,34 +417,230 @@ export class PhysicsWorld {
     const tornadoes = callbacks?.tornadoes ?? null;
     const flashFlood = callbacks?.flashFlood ?? null;
     const earthquake = callbacks?.earthquake ?? null;
+    const hasIndoorWater = callbacks?.hasAnyWater !== false && Boolean(getWaterSurfaceAt);
+    const hasTornadoes = Boolean(tornadoes && tornadoes.length > 0);
+    const hasFlood = Boolean(flashFlood && flashFlood.active && flashFlood.intensity > 0.01);
+    const hasQuake = Boolean(earthquake && earthquake.active && earthquake.intensity > 0.04);
 
     while (this.accumulator >= FIXED_DT) {
       this.simTime += FIXED_DT;
-      for (const meta of this.dynamicMeta.values()) {
-        meta.lastDisasterDvY = 0;
-      }
-      if (getWaterSurfaceAt) {
-        this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT, onBodyWake);
-      }
-      if (tornadoes && tornadoes.length > 0) {
-        this.applyTornadoForces(tornadoes, FIXED_DT);
-      } else {
-        for (const meta of this.dynamicMeta.values()) {
-          meta.lastWindDvY = 0;
-        }
-      }
-      if (flashFlood && flashFlood.active) {
-        this.applyFlashFloodForces(flashFlood, FIXED_DT);
-      }
-      if (earthquake && earthquake.active) {
-        this.applyEarthquakeForces(earthquake, FIXED_DT);
-      }
 
-      // Snapshot pre-step velocities for collision impact detection
+      // Single fused pre-step force pass: caches translation/rotation/linvel/mass once per body per substep
       for (const [id, body] of this.dynamicBodies.entries()) {
         const meta = this.dynamicMeta.get(id);
         if (!meta) continue;
-        const v = body.linvel();
+        const isSleeping = body.isSleeping();
+
+        // Completely skip sleeping bodies when no environmental forces are active
+        if (isSleeping && !hasIndoorWater && !hasTornadoes && !hasFlood && !hasQuake) {
+          meta.floating = false;
+          meta.inWater = false;
+          meta.inFlashFlood = false;
+          continue;
+        }
+
+        const t = body.translation();
+        let v = body.linvel();
+        let mass = -1;
+        let q = null;
+        let halfH = meta.halfH;
+        meta.inFlashFlood = false;
+
+        // 1. Flash flood hydrodynamic bore force (evaluated first to avoid double-buoyancy with Floor 0 water grid)
+        if (hasFlood) {
+          if (mass < 0) mass = body.mass();
+          const floodRes = computeFloodBodyForce({
+            flood: flashFlood,
+            pos: t,
+            vel: v,
+            mass,
+            density: meta.density,
+            halfExtents: meta.halfExtents,
+            dt: FIXED_DT
+          });
+          if (floodRes) {
+            if (isSleeping) body.wakeUp();
+            meta.inFlashFlood = true;
+            meta.inWater = true;
+            meta.floating = meta.density < 1.0;
+            if (meta.absorbency > 0) {
+              meta.wetness = Math.min(1.0, meta.wetness + FIXED_DT * 0.14 * floodRes.submergence);
+            }
+            body.applyImpulse(floodRes.impulse, true);
+            if (typeof body.applyTorqueImpulse === 'function') {
+              body.applyTorqueImpulse(floodRes.torqueImpulse, true);
+            }
+            v = body.linvel();
+            const spdSq = v.x * v.x + v.y * v.y + v.z * v.z;
+            if (spdSq > 324.0) {
+              const s = 18.0 / Math.sqrt(spdSq);
+              body.setLinvel({ x: v.x * s, y: v.y * s, z: v.z * s }, true);
+              v = body.linvel();
+            }
+          }
+        }
+
+        // 2. Indoor shallow-water Archimedes buoyancy (skip if Flash Flood already applied buoyancy to this body)
+        if (hasIndoorWater && !meta.inFlashFlood) {
+          q = body.rotation();
+          halfH = computeOrientedHalfHeight(meta.halfExtents, q);
+          const surf = getWaterSurfaceAt(t.x, t.y, t.z, halfH);
+          if (surf && surf.depth > 0.012) {
+            const av = typeof body.angvel === 'function' ? body.angvel() : null;
+            const res = computeBuoyancyStep({
+              y: t.y,
+              halfH,
+              density: meta.density,
+              wetness: meta.wetness,
+              absorbency: meta.absorbency,
+              linvel: v,
+              angvel: av,
+              quat: q,
+              waterDepth: surf.depth,
+              surfaceY: surf.surfaceY,
+              waterVx: surf.vx ?? 0,
+              waterVz: surf.vz ?? 0,
+              slopeX: surf.slopeX ?? 0,
+              slopeZ: surf.slopeZ ?? 0,
+              dt: FIXED_DT,
+              bobPhase: this.simTime * 2.6 + id * 1.73
+            });
+            if (res) {
+              if (meta.absorbency > 0) {
+                meta.wetness = Math.min(1.0, meta.wetness + FIXED_DT * 0.055 * res.submergedFraction);
+              }
+              if (body.isSleeping()) {
+                if (!res.shouldWake) {
+                  meta.floating = false;
+                  meta.inWater = true;
+                } else {
+                  body.wakeUp();
+                }
+              }
+              if (!body.isSleeping()) {
+                meta.inWater = true;
+                meta.floating = res.isFloating;
+                let dvx = res.dv.x;
+                let dvy = res.dv.y;
+                let dvz = res.dv.z;
+
+                if (surf.containOpenEdges && res.isBuoyant && res.submergedFraction > 0.05 && surf.bounds) {
+                  const horizPad = Math.max(meta.halfExtents.x, meta.halfExtents.z) * 0.7;
+                  const leftPen = (surf.bounds.minX + horizPad) - t.x;
+                  if (leftPen > 0) {
+                    dvx += Math.min(2.5, leftPen * 12.0) * FIXED_DT;
+                    if (v.x + dvx < 0) dvx -= (v.x + dvx) * 0.65;
+                  }
+                  const frontPen = t.z - (surf.bounds.maxZ - horizPad);
+                  if (frontPen > 0) {
+                    dvz -= Math.min(2.5, frontPen * 12.0) * FIXED_DT;
+                    if (v.z + dvz > 0) dvz -= (v.z + dvz) * 0.65;
+                  }
+                }
+
+                if (mass < 0) mass = body.mass();
+                body.applyImpulse({ x: dvx * mass, y: dvy * mass, z: dvz * mass }, res.isBuoyant);
+                if (res.nextAngVel && typeof body.setAngvel === 'function') {
+                  body.setAngvel(res.nextAngVel, res.isBuoyant);
+                }
+                v = body.linvel();
+
+                if (onBodyWake && res.relSpeed > 0.55 && this.simTime - meta.lastWakeTime > 0.14) {
+                  meta.lastWakeTime = this.simTime;
+                  const wakeStrength = Math.min(0.65, res.relSpeed * 0.18 * res.submergedFraction);
+                  if (wakeStrength > 0.06) {
+                    onBodyWake({
+                      houseIndex: surf.houseIndex ?? 0,
+                      floor: surf.floor,
+                      x: t.x,
+                      z: t.z,
+                      vx: v.x,
+                      vz: v.z,
+                      strength: wakeStrength,
+                      radius: Math.max(0.26, Math.min(0.75, halfH * 1.9))
+                    });
+                  }
+                }
+              }
+            } else {
+              meta.floating = false;
+              meta.inWater = false;
+            }
+          } else {
+            meta.floating = false;
+            meta.inWater = false;
+          }
+        } else if (!meta.inFlashFlood) {
+          meta.floating = false;
+          meta.inWater = false;
+          // Gradually dry wet rubble/timber once out of water
+          if (meta.wetness > 0) {
+            meta.wetness = Math.max(0, meta.wetness - FIXED_DT * 0.015);
+          }
+        }
+
+        // 3. Tornado 3D Rankine vortex aerodynamic force
+        if (hasTornadoes) {
+          let impX = 0, impY = 0, impZ = 0;
+          let tqX = 0, tqY = 0, tqZ = 0;
+          let affected = false;
+          for (let k = 0; k < tornadoes.length; k++) {
+            const torn = tornadoes[k];
+            if (!torn.active || torn.intensity <= 0) continue;
+            if (mass < 0) mass = body.mass();
+            const res = computeTornadoBodyForce({
+              tornado: torn,
+              pos: t,
+              vel: v,
+              mass,
+              density: meta.density,
+              halfExtents: meta.halfExtents,
+              dt: FIXED_DT
+            });
+            if (!res) continue;
+            affected = true;
+            impX += res.impulse.x; impY += res.impulse.y; impZ += res.impulse.z;
+            tqX += res.torqueImpulse.x; tqY += res.torqueImpulse.y; tqZ += res.torqueImpulse.z;
+          }
+          if (affected) {
+            if (body.isSleeping()) body.wakeUp();
+            body.applyImpulse({ x: impX, y: impY, z: impZ }, true);
+            if (typeof body.applyTorqueImpulse === 'function') {
+              body.applyTorqueImpulse({ x: tqX, y: tqY, z: tqZ }, true);
+            }
+            v = body.linvel();
+            const spdSq = v.x * v.x + v.y * v.y + v.z * v.z;
+            if (spdSq > 676.0) {
+              const s = 26.0 / Math.sqrt(spdSq);
+              body.setLinvel({ x: v.x * s, y: v.y * s, z: v.z * s }, true);
+              v = body.linvel();
+            }
+          }
+        }
+
+        // 4. Earthquake seismic base acceleration (grounded/near-slab bodies)
+        if (hasQuake) {
+          if (mass < 0) mass = body.mass();
+          const quakeRes = computeQuakeBodyForce({
+            quake: earthquake,
+            pos: t,
+            vel: v,
+            mass,
+            halfExtents: meta.halfExtents,
+            dt: FIXED_DT
+          });
+          if (quakeRes) {
+            if (body.isSleeping()) body.wakeUp();
+            body.applyImpulse(quakeRes.impulse, true);
+            if (typeof body.applyTorqueImpulse === 'function') {
+              body.applyTorqueImpulse(quakeRes.torqueImpulse, true);
+            }
+            v = body.linvel();
+          }
+        }
+
+        // Snapshot post-impulse / pre-step velocity so detectBodyImpact compares strictly
+        // against gravity during world.step() (eliminates double-counted phantom impacts!)
         meta.prevVel.x = v.x;
         meta.prevVel.y = v.y;
         meta.prevVel.z = v.z;
@@ -683,17 +648,19 @@ export class PhysicsWorld {
 
       this.world.step();
 
-      // Detect high-energy rigid-body collisions from velocity discontinuities
+      // Detect genuine rigid-body collisions from velocity discontinuities across world.step()
+      const gravityDvY = -9.81 * FIXED_DT;
       for (const [id, body] of this.dynamicBodies.entries()) {
         if (body.isSleeping()) continue;
         const meta = this.dynamicMeta.get(id);
         if (!meta || this.simTime - meta.lastImpactTime < 0.12) continue;
         const v = body.linvel();
+        const mass = body.mass();
         const hit = detectBodyImpact({
           prevVel: meta.prevVel,
           currVel: v,
-          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0) + (meta.lastWindDvY ?? 0) + (meta.lastDisasterDvY ?? 0),
-          mass: body.mass(),
+          expectedDvY: gravityDvY,
+          mass,
           minDeltaSpeed: 2.15
         });
         if (hit) {
@@ -707,7 +674,7 @@ export class PhysicsWorld {
             downwardStop: hit.downwardStop,
             impulse: hit.impulse,
             energy: hit.energy,
-            mass: body.mass(),
+            mass,
             materialType: meta.materialType,
             tag: meta.tag
           };
@@ -726,8 +693,12 @@ export class PhysicsWorld {
     if (Array.isArray(houseOrigins) && houseOrigins.length > 0) {
       this.houseOrigins = houseOrigins;
     }
+    if (this.world && typeof this.world.free === 'function') {
+      this.world.free();
+    }
     this.world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
     this.staticBlockBodies.clear();
+    this.staticBlockSyncState.clear();
     this.fixedBodies.clear();
     this.dynamicBodies.clear();
     this.dynamicMeta.clear();

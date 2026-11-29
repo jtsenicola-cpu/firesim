@@ -1,7 +1,7 @@
 /**
  * Pure 3D Natural Disaster Physics & Lifecycle Solvers:
- * - Flash Flood (surging bore wave, hydrodynamic drag/buoyancy, lower-story structural loading)
- * - Earthquake (multi-phase P-wave/S-wave/coda seismic spectrum, traveling ground shear, building drift)
+ * - Flash Flood (surging bore wave, hydrodynamic drag/buoyancy, directional lower/mid-story loading)
+ * - Earthquake (multi-phase P-wave/S-wave/coda radial seismic spectrum, grounded shaking, directional wall shear)
  * - Meteor Strike (diagonal atmospheric entry, hypervelocity crater & blast overpressure, shockwave impulse)
  *
  * Zero Three.js or DOM dependencies so every equation can be unit-tested deterministically in Node.js.
@@ -45,6 +45,18 @@ export const METEOR_DEFAULTS = {
   shockwaveDuration: 1.65,
   blastStrength: 18.5
 };
+
+const ZERO_FLOOD_SURFACE = Object.freeze({
+  depth: 0, surfaceY: FLASH_FLOOD_DEFAULTS.groundY, crestFactor: 0, vx: 0, vz: 0, active: false
+});
+const ZERO_FLOOD_DAMAGE = Object.freeze({ damage: 0, inRange: false, pushDir: null });
+const ZERO_QUAKE_ACCEL = Object.freeze({
+  ax: 0, ay: 0, az: 0, dispX: 0, dispY: 0, dispZ: 0, accelMag: 0, intensity: 0
+});
+const ZERO_QUAKE_DAMAGE = Object.freeze({ damage: 0, shearMag: 0, inRange: false });
+const ZERO_METEOR_DAMAGE = Object.freeze({ damage: 0, inRange: false, dist: Infinity, blastDir: null });
+const ZERO_VEC = Object.freeze({ x: 0, y: 0, z: 0 });
+const DEFAULT_HALF_EXTENTS = Object.freeze({ x: 0.25, y: 0.25, z: 0.25 });
 
 let nextDisasterId = 1;
 
@@ -141,31 +153,27 @@ export function stepFlashFlood(flood, dt) {
  */
 export function computeFloodSurfaceAt(flood, x, z) {
   if (!flood || !flood.active || flood.intensity <= 0.005) {
-    return { depth: 0, surfaceY: FLASH_FLOOD_DEFAULTS.groundY, crestFactor: 0, vx: 0, vz: 0, active: false };
+    return ZERO_FLOOD_SURFACE;
   }
 
   const zMargin = 3.5;
   if (z < flood.minZ - zMargin || z > flood.maxZ + zMargin) {
-    return { depth: 0, surfaceY: flood.groundY, crestFactor: 0, vx: 0, vz: 0, active: false };
+    return ZERO_FLOOD_SURFACE;
   }
 
-  // Distance behind the advancing bore front (positive = engulfed by floodwater, negative = still ahead)
   const behindFront = (flood.waveFrontX - x) * flood.direction;
   if (behindFront < -2.6) {
-    return { depth: 0, surfaceY: flood.groundY, crestFactor: 0, vx: 0, vz: 0, active: false };
+    return ZERO_FLOOD_SURFACE;
   }
 
-  // Steep foaming leading bore wall
   const frontEnvelope = smoothstep(-2.4, 2.2, behindFront);
   const zEdge =
     smoothstep(flood.minZ - zMargin, flood.minZ + 1.5, z) *
     (1.0 - smoothstep(flood.maxZ - 1.5, flood.maxZ + zMargin, z));
 
-  // Prominent foaming crest right behind the leading bore edge
   const crestDist = (behindFront - 1.4) / 3.0;
   const crestFactor = Math.exp(-crestDist * crestDist) * frontEnvelope * zEdge * flood.intensity;
 
-  // Rolling secondary hydraulic surges in the rushing torrent
   const surgeWave =
     0.16 * Math.sin(x * 0.42 - flood.age * 4.4 * flood.direction + z * 0.18) +
     0.09 * Math.cos(x * 0.85 - flood.age * 6.8 * flood.direction - z * 0.36);
@@ -173,10 +181,10 @@ export function computeFloodSurfaceAt(flood, x, z) {
   const rawDepth =
     (flood.peakDepth * frontEnvelope * flood.intensity + flood.boreCrestHeight * crestFactor + surgeWave * frontEnvelope * flood.intensity) *
     zEdge;
-  const depth = Math.max(0, rawDepth);
+  const depth = rawDepth > 0 ? rawDepth : 0;
 
   if (depth <= 0.01) {
-    return { depth: 0, surfaceY: flood.groundY, crestFactor: 0, vx: 0, vz: 0, active: false };
+    return ZERO_FLOOD_SURFACE;
   }
 
   const speedScale = flood.phase === 'recede' ? 0.55 : 1.0;
@@ -200,10 +208,10 @@ export function computeFloodSurfaceAt(flood, x, z) {
 export function computeFloodBodyForce({
   flood,
   pos,
-  vel = { x: 0, y: 0, z: 0 },
+  vel = ZERO_VEC,
   mass = 1.0,
   density = 1.2,
-  halfExtents = { x: 0.25, y: 0.25, z: 0.25 },
+  halfExtents = DEFAULT_HALF_EXTENTS,
   dt = 1 / 60
 }) {
   if (!flood || !flood.active || flood.intensity <= 0.01 || !pos) return null;
@@ -215,10 +223,9 @@ export function computeFloodBodyForce({
   if (bottomY >= surf.surfaceY) return null;
 
   const submergence = Math.max(0, Math.min(1, (surf.surfaceY - bottomY) / (2 * halfH)));
-  const safeMass = Math.max(0.08, mass);
-  const safeDensity = Math.max(0.2, density);
+  const safeMass = mass > 0.08 ? mass : 0.08;
+  const safeDensity = density > 0.2 ? density : 0.2;
 
-  // Lateral drag accelerates submerged furniture/debris along the raging flood current
   const relVx = surf.vx - (vel.x ?? 0);
   const relVz = surf.vz - (vel.z ?? 0);
   const mobility = Math.min(2.2, Math.max(0.32, 1.15 / Math.pow(safeDensity, 0.55)));
@@ -227,21 +234,23 @@ export function computeFloodBodyForce({
   let ax = relVx * dragGain;
   let az = relVz * dragGain;
 
-  // Archimedes + turbulent boil uplift (buoyant wood/sofas pop up fast; heavy rubble still gets jostled)
+  // Unconditionally stable exponential vertical damping + Archimedes uplift
   const buoyRatio = 1.0 / safeDensity;
-  let ay = (buoyRatio * 9.81 * submergence - (vel.y ?? 0) * 3.8 * submergence) + surf.crestFactor * 4.2 * mobility;
+  const vertDamp = (1.0 - Math.exp(-3.8 * submergence * dt)) / Math.max(dt, 1e-4);
+  let ay = (buoyRatio * 9.81 * submergence - (vel.y ?? 0) * vertDamp) + surf.crestFactor * 4.2 * mobility;
 
   const maxAccel = 34.0;
-  const aMag = Math.hypot(ax, ay, az);
-  if (aMag > maxAccel) {
-    const s = maxAccel / aMag;
+  const aMagSq = ax * ax + ay * ay + az * az;
+  if (aMagSq > maxAccel * maxAccel) {
+    const s = maxAccel / Math.sqrt(aMagSq);
     ax *= s;
     ay *= s;
     az *= s;
   }
 
   const lever = Math.max(0.1, Math.min(0.55, (halfExtents.x + halfExtents.y + halfExtents.z) / 3));
-  const spinMag = Math.min(8.0, Math.hypot(relVx, relVz) * 0.25 * submergence) * safeMass * dt * lever;
+  const relHoriz = Math.sqrt(relVx * relVx + relVz * relVz);
+  const spinMag = Math.min(8.0, relHoriz * 0.25 * submergence) * safeMass * dt * lever;
 
   return {
     impulse: { x: ax * safeMass * dt, y: ay * safeMass * dt, z: az * safeMass * dt },
@@ -257,36 +266,45 @@ export function computeFloodBodyForce({
 }
 
 /**
- * Hydrodynamic bore-impact and scouring load on lower-story walls during a flash flood.
+ * Hydrodynamic bore-impact and scouring load on submerged walls during a flash flood.
+ * Damages Floor 0 walls normally and reaches Floor 1 walls if a boosted flood crest rises above 2.8m.
  */
 export function computeFloodStructuralDamage({ flood, block, dt }) {
   if (!flood || !flood.active || flood.intensity <= 0.05 || !block || block.destroyed || dt <= 0) {
-    return { damage: 0, inRange: false, pushDir: null };
+    return ZERO_FLOOD_DAMAGE;
   }
-  if ((block.floor ?? 0) > 0 || block.isRoof) {
-    return { damage: 0, inRange: false, pushDir: null };
+  const floor = block.floor ?? 0;
+  if (floor > 1 || block.isRoof) {
+    return ZERO_FLOOD_DAMAGE;
   }
   const pos = block.origPos ?? block.mesh?.position;
-  if (!pos) return { damage: 0, inRange: false, pushDir: null };
+  if (!pos) return ZERO_FLOOD_DAMAGE;
 
   const surf = computeFloodSurfaceAt(flood, pos.x, pos.z);
-  if (!surf.active || surf.depth < 0.75) {
-    return { damage: 0, inRange: false, pushDir: null };
+  const floorBaseY = floor * 2.8;
+  const depthOnFloor = surf.surfaceY - floorBaseY;
+  if (!surf.active || (floor === 0 && surf.depth < 0.75) || (floor === 1 && depthOnFloor < 0.35)) {
+    return ZERO_FLOOD_DAMAGE;
   }
 
-  // Side walls facing the oncoming torrent absorb higher hydrodynamic ramming pressure
+  // Upstream wall facing the oncoming bore takes maximum ramming pressure; downstream wall takes less
+  const upstreamSide = flood.direction >= 0 ? 'left' : 'right';
+  const downstreamSide = flood.direction >= 0 ? 'right' : 'left';
   let orientationMult = 0.75;
-  if (block.wallSide === 'left' || block.wallSide === 'right') {
-    orientationMult = 1.45;
+  if (block.wallSide === upstreamSide) {
+    orientationMult = 1.55;
+  } else if (block.wallSide === downstreamSide) {
+    orientationMult = 1.25;
   } else if (block.wallSide === 'front' || block.wallSide === 'back') {
     orientationMult = 0.95;
   }
 
-  // Bore crest slams hardest; sustained deep water scours weakened foundations
-  const depthFactor = Math.min(1.5, (surf.depth - 0.5) / 1.8);
+  const effDepth = floor === 0 ? surf.depth : depthOnFloor;
+  const depthFactor = Math.min(1.5, Math.max(0.15, (effDepth - 0.35) / 1.8));
   const crestBoost = 1.0 + surf.crestFactor * 2.4;
   const weaknessAmplifier = 1.0 + (1.0 - (block.integrity ?? 1.0)) * 0.7;
-  const damage = Math.min(0.42, 0.135 * depthFactor * crestBoost * orientationMult * weaknessAmplifier * flood.intensity * dt);
+  const floorMult = floor === 0 ? 1.0 : 0.72;
+  const damage = Math.min(0.42, 0.135 * depthFactor * crestBoost * orientationMult * weaknessAmplifier * floorMult * flood.intensity * dt);
 
   return {
     damage,
@@ -297,9 +315,11 @@ export function computeFloodStructuralDamage({ flood, block, dt }) {
 
 export function shouldFloodShatterWindow(flood, winPos) {
   if (!flood || !flood.active || flood.intensity < 0.25 || !winPos) return false;
-  if ((winPos.y ?? 0) > 2.6) return false;
+  const wy = winPos.y ?? 0;
+  // Quick vertical reject above maximum possible boosted crest
+  if (wy > 4.6) return false;
   const surf = computeFloodSurfaceAt(flood, winPos.x, winPos.z);
-  return surf.active && surf.surfaceY >= (winPos.y - 0.65);
+  return surf.active && surf.surfaceY >= (wy - 0.65);
 }
 
 // ============================================================================
@@ -347,17 +367,14 @@ export function computeQuakeEnvelope(quake) {
   if (age < 0 || age >= quake.duration) return { env: 0, phase: 'ended' };
 
   if (age < quake.pWaveEnd) {
-    // Rapid P-wave onset
     const pEnv = 0.12 + 0.28 * smoothstep(0, quake.pWaveEnd, age);
     return { env: pEnv, phase: 'p-wave' };
   }
   if (age < quake.mainshockEnd) {
-    // Violent S-wave & Rayleigh surface-wave mainshock with surging pulses
     const ramp = smoothstep(quake.pWaveEnd, quake.sWavePeak, age);
     const pulse = 0.82 + 0.18 * Math.sin((age - quake.pWaveEnd) * 3.1);
     return { env: Math.min(1.0, (0.4 + 0.6 * ramp) * pulse), phase: 's-wave' };
   }
-  // Coda decay with a brief resonant aftershock bump
   const codaT = (age - quake.mainshockEnd) / Math.max(0.5, quake.duration - quake.mainshockEnd);
   const decay = (1.0 - codaT) * (1.0 - codaT);
   const afterPulse = Math.exp(-Math.pow((codaT - 0.38) / 0.14, 2)) * 0.34;
@@ -381,24 +398,27 @@ export function stepEarthquake(quake, dt) {
 }
 
 /**
- * Computes traveling multi-axis seismic ground acceleration (m/s^2) and elastic structural displacement (m)
+ * Computes radial traveling multi-axis seismic ground acceleration (m/s^2) and elastic structural displacement (m)
  * at world coordinate (x, z, y).
  */
 export function computeQuakeGroundAccel(quake, x = 0, z = 0, y = 0) {
   if (!quake || !quake.active || quake.intensity <= 0.005) {
-    return { ax: 0, ay: 0, az: 0, dispX: 0, dispY: 0, dispZ: 0, accelMag: 0, intensity: 0 };
+    return ZERO_QUAKE_ACCEL;
   }
 
-  // Traveling surface wave phase lag across the neighborhood
-  const travelLag = (x - quake.epicenterX) / Math.max(5.0, quake.waveSpeed) + (z - quake.epicenterZ) * 0.025;
-  const t = quake.age - travelLag;
+  // Radial outward wave propagation from epicenter (non-negative travel lag + gentle geometric attenuation)
+  const dx = x - quake.epicenterX;
+  const dz = z - quake.epicenterZ;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  const travelLag = dist / Math.max(5.0, quake.waveSpeed);
+  const t = Math.max(0, quake.age - travelLag);
+  const distAtten = 1.0 / (1.0 + dist * 0.0085);
   const s = quake.seed;
-  const env = quake.intensity;
+  const env = quake.intensity * distAtten;
 
   // Height-dependent inter-story drift amplification (upper stories whip wider than ground)
-  const driftAmp = 1.0 + Math.max(0, y) * 0.13;
+  const driftAmp = 1.0 + (y > 0 ? y : 0) * 0.13;
 
-  // P-wave is dominated by high-frequency vertical jolts; S-wave adds huge horizontal shear oscillations
   const pWeight = quake.phase === 'p-wave' ? 1.0 : 0.45;
   const sWeight = quake.phase === 'p-wave' ? 0.35 : 1.0;
 
@@ -418,7 +438,6 @@ export function computeQuakeGroundAccel(quake, x = 0, z = 0, y = 0) {
   const az = waveZ * quake.peakAccel * env * sWeight * 0.88 * driftAmp;
   const ay = waveY * quake.peakAccel * env * (0.48 + 0.32 * pWeight);
 
-  // Visual elastic building sway displacement (meters)
   const dispScale = 0.0115 * env * driftAmp;
   const dispX = waveX * dispScale * sWeight;
   const dispZ = waveZ * dispScale * 0.82 * sWeight;
@@ -431,29 +450,42 @@ export function computeQuakeGroundAccel(quake, x = 0, z = 0, y = 0) {
     dispX,
     dispY,
     dispZ,
-    accelMag: Math.hypot(ax, ay, az),
+    accelMag: Math.sqrt(ax * ax + ay * ay + az * az),
     intensity: env
   };
 }
 
 /**
- * Computes inertial seismic shaking impulse & rocking torque for a dynamic rigid body.
+ * Computes inertial seismic shaking impulse & rocking torque for a grounded/supported dynamic rigid body.
+ * Skips high-velocity airborne debris so flying objects aren't shaken in mid-air.
  */
 export function computeQuakeBodyForce({
   quake,
   pos,
+  vel = null,
   mass = 1.0,
-  halfExtents = { x: 0.2, y: 0.2, z: 0.2 },
+  halfExtents = DEFAULT_HALF_EXTENTS,
   dt = 1 / 60
 }) {
   if (!quake || !quake.active || quake.intensity <= 0.04 || !pos) return null;
-  if (pos.y > 12.0) return null;
+  if (pos.y > 10.5) return null;
 
-  const g = computeQuakeGroundAccel(quake, pos.x, pos.z, Math.max(0, pos.y));
+  // Skip clearly airborne flying debris (high vertical velocity far from floor slabs)
+  if (vel && Math.abs(vel.y ?? 0) > 2.4) {
+    const halfH = halfExtents.y ?? 0.2;
+    const bottomY = pos.y - halfH;
+    const nearFloor =
+      Math.abs(bottomY + 0.18) < 0.45 ||
+      Math.abs(bottomY) < 0.45 ||
+      Math.abs(bottomY - 2.8) < 0.45 ||
+      Math.abs(bottomY - 5.6) < 0.45;
+    if (!nearFloor) return null;
+  }
+
+  const g = computeQuakeGroundAccel(quake, pos.x, pos.z, pos.y > 0 ? pos.y : 0);
   if (g.accelMag < 0.8) return null;
 
-  const safeMass = Math.max(0.08, mass);
-  // Pseudo-force F = -m * a_ground; vertical component gives realistic rattling hops
+  const safeMass = mass > 0.08 ? mass : 0.08;
   const fx = -g.ax * 0.72 * safeMass;
   const fy = Math.max(-4.0, g.ay * 0.52) * safeMass;
   const fz = -g.az * 0.72 * safeMass;
@@ -473,24 +505,29 @@ export function computeQuakeBodyForce({
 
 /**
  * Seismic shear damage to structural elements.
- * Lower-floor load-bearing walls bear maximum base shear from upper-story mass,
- * cracking and failing along shear lines to trigger realistic progressive collapses.
+ * Supports optional precomputed `groundAccel` to avoid duplicate trig calls per block.
  */
-export function computeQuakeStructuralDamage({ quake, block, dt }) {
+export function computeQuakeStructuralDamage({ quake, block, dt, groundAccel = null }) {
   if (!quake || !quake.active || quake.intensity <= 0.12 || !block || block.destroyed || dt <= 0) {
-    return { damage: 0, shearMag: 0, inRange: false };
+    return ZERO_QUAKE_DAMAGE;
   }
   const pos = block.origPos ?? block.mesh?.position;
-  if (!pos) return { damage: 0, shearMag: 0, inRange: false };
+  if (!pos) return ZERO_QUAKE_DAMAGE;
 
-  // Base shear depends on ground-level seismic acceleration transmitted into the foundation,
-  // weighted by cumulative upper-story mass carried by each floor (soft-story failure mechanism).
-  const g = computeQuakeGroundAccel(quake, pos.x, pos.z, 0);
-  const horizShear = Math.hypot(g.ax, g.az);
-  // Elastic masonry survives mild tremors below threshold; severe mainshock shear cracks walls
+  const g = groundAccel ?? computeQuakeGroundAccel(quake, pos.x, pos.z, 0);
+  // Directional out-of-plane + in-plane shear sensitivity relative to wall orientation
+  let horizShear;
+  if (block.wallSide === 'front' || block.wallSide === 'back') {
+    horizShear = Math.sqrt(g.ax * g.ax * 0.85 + g.az * g.az * 1.25);
+  } else if (block.wallSide === 'left' || block.wallSide === 'right') {
+    horizShear = Math.sqrt(g.ax * g.ax * 1.25 + g.az * g.az * 0.85);
+  } else {
+    horizShear = Math.sqrt(g.ax * g.ax + g.az * g.az);
+  }
+
   const yieldThreshold = 4.2;
   if (horizShear <= yieldThreshold) {
-    return { damage: 0, shearMag: horizShear, inRange: false };
+    return ZERO_QUAKE_DAMAGE;
   }
 
   const excess = (horizShear - yieldThreshold) / 9.5;
@@ -498,7 +535,6 @@ export function computeQuakeStructuralDamage({ quake, block, dt }) {
 
   let typeMult = 1.0;
   if (block.isLoadBearing) {
-    // Ground-floor walls carry highest cumulative base shear from upper stories
     typeMult = floor === 0 ? 1.65 : (floor === 1 ? 1.12 : 0.78);
   } else if (block.isRoof) {
     typeMult = 0.36;
@@ -506,9 +542,7 @@ export function computeQuakeStructuralDamage({ quake, block, dt }) {
     typeMult = 0.48;
   }
 
-  // Pre-damaged or fire-stressed masonry fails much faster under cyclic seismic loading
   const brittleMult = 1.0 + (1.0 - (block.integrity ?? 1.0)) * 0.85 + (block.stress ?? 0) * 0.45;
-  // Deterministic spatial variation so walls crack unevenly along realistic failure lines
   const spatialVar = 0.72 + 0.56 * Math.abs(Math.sin((block.id ?? 1) * 2.31 + quake.seed));
   const damage = Math.min(0.48, excess * excess * 0.165 * typeMult * brittleMult * spatialVar * dt);
 
@@ -541,7 +575,7 @@ export function createMeteor(targetX, targetY, targetZ, options = {}) {
   const dx = targetX - startX;
   const dy = targetY - startY;
   const dz = targetZ - startZ;
-  const totalDist = Math.max(1.0, Math.hypot(dx, dy, dz));
+  const totalDist = Math.max(1.0, Math.sqrt(dx * dx + dy * dy + dz * dz));
   const speed = options.entrySpeed ?? METEOR_DEFAULTS.entrySpeed;
 
   return {
@@ -573,7 +607,7 @@ export function createMeteor(targetX, targetY, targetZ, options = {}) {
     flashIntensity: 0,
     age: 0,
     impactAge: 0,
-    phase: 'descending', // 'descending' -> 'impacted' -> 'ended'
+    phase: 'descending',
     justImpacted: false,
     impacted: false,
     active: true
@@ -615,7 +649,6 @@ export function stepMeteor(meteor, dt) {
       meteor.active = false;
       return false;
     }
-    // Fast initial shockwave expansion slowing down nonlinearly (Sedov-Taylor blast scaling ~ t^0.45)
     meteor.shockwaveRadius = 0.8 + meteor.blastRadius * 1.25 * Math.pow(t, 0.48);
     meteor.flashIntensity = Math.pow(Math.max(0, 1.0 - t * 1.45), 2.2);
     return true;
@@ -635,30 +668,26 @@ export function computeMeteorImpactDamage({
   blastRadius = METEOR_DEFAULTS.blastRadius
 }) {
   if (!origin || !block || block.destroyed) {
-    return { damage: 0, inRange: false, dist: Infinity, blastDir: null };
+    return ZERO_METEOR_DAMAGE;
   }
   const pos = block.origPos ?? block.mesh?.position;
-  if (!pos) return { damage: 0, inRange: false, dist: Infinity, blastDir: null };
+  if (!pos) return ZERO_METEOR_DAMAGE;
 
   const dx = pos.x - origin.x;
-  const dy = (pos.y - origin.y) * 0.72; // Tall blast column tears roofs & upper floors cleanly
+  const dy = (pos.y - origin.y) * 0.72;
   const dz = pos.z - origin.z;
-  const dist = Math.hypot(dx, dy, dz);
-
-  if (dist >= blastRadius) {
-    return { damage: 0, inRange: false, dist, blastDir: null };
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq >= blastRadius * blastRadius) {
+    return ZERO_METEOR_DAMAGE;
   }
 
-  const safeDist = Math.max(0.1, dist);
-  const blastDir = {
-    x: dx / safeDist,
-    y: Math.max(0.28, (pos.y - origin.y) / safeDist + 0.42),
-    z: dz / safeDist
-  };
-  const dLen = Math.hypot(blastDir.x, blastDir.y, blastDir.z);
-  blastDir.x /= dLen;
-  blastDir.y /= dLen;
-  blastDir.z /= dLen;
+  const dist = Math.sqrt(distSq);
+  const safeDist = dist > 0.1 ? dist : 0.1;
+  let bdx = dx / safeDist;
+  let bdy = Math.max(0.28, (pos.y - origin.y) / safeDist + 0.42);
+  let bdz = dz / safeDist;
+  const invLen = 1.0 / Math.sqrt(bdx * bdx + bdy * bdy + bdz * bdz);
+  const blastDir = { x: bdx * invLen, y: bdy * invLen, z: bdz * invLen };
 
   if (dist <= craterRadius) {
     return { damage: 1.0, inRange: true, dist, blastDir };
@@ -685,13 +714,14 @@ export function computeMeteorBlastForce({
   const dx = pos.x - origin.x;
   const dy = pos.y - origin.y;
   const dz = pos.z - origin.z;
-  const dist = Math.hypot(dx, dy, dz);
-  if (dist >= blastRadius) return null;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq >= blastRadius * blastRadius) return null;
 
-  const safeDist = Math.max(0.35, dist);
+  const dist = Math.sqrt(distSq);
+  const safeDist = dist > 0.35 ? dist : 0.35;
   const falloff = 1.0 - dist / blastRadius;
-  const safeMass = Math.max(0.08, mass);
-  const safeDensity = Math.max(0.2, density);
+  const safeMass = mass > 0.08 ? mass : 0.08;
+  const safeDensity = density > 0.2 ? density : 0.2;
   const mobility = Math.min(2.0, Math.max(0.4, 1.15 / Math.pow(safeDensity, 0.45)));
 
   const dvMag = Math.min(24.0, strength * falloff * falloff * mobility);
@@ -699,11 +729,11 @@ export function computeMeteorBlastForce({
   const ny = dy / safeDist;
   const nz = dz / safeDist;
   const dirY = Math.max(0.38, ny * 0.55 + 0.58);
-  const dirLen = Math.hypot(nx, dirY, nz);
+  const invDirLen = 1.0 / Math.sqrt(nx * nx + dirY * dirY + nz * nz);
 
-  const dvx = (nx / dirLen) * dvMag;
-  const dvy = (dirY / dirLen) * dvMag;
-  const dvz = (nz / dirLen) * dvMag;
+  const dvx = nx * invDirLen * dvMag;
+  const dvy = dirY * invDirLen * dvMag;
+  const dvz = nz * invDirLen * dvMag;
 
   return {
     impulse: { x: dvx * safeMass, y: dvy * safeMass, z: dvz * safeMass },
@@ -719,6 +749,9 @@ export function computeMeteorBlastForce({
 
 export function shouldMeteorShatterWindow(origin, winPos, blastRadius = METEOR_DEFAULTS.blastRadius) {
   if (!origin || !winPos) return false;
-  const dist = Math.hypot(winPos.x - origin.x, (winPos.y - origin.y) * 0.8, winPos.z - origin.z);
-  return dist <= blastRadius * 1.32;
+  const dx = winPos.x - origin.x;
+  const dy = (winPos.y - origin.y) * 0.8;
+  const dz = winPos.z - origin.z;
+  const maxR = blastRadius * 1.32;
+  return dx * dx + dy * dy + dz * dz <= maxR * maxR;
 }

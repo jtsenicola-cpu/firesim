@@ -7,9 +7,11 @@ import {
   createModernRugTexture,
   createCardboardTexture,
   createBrushedMetalTexture,
+  createBrushedMetalBumpMap,
   createModernArtTexture,
   createFoliageTexture,
-  createLeatherTexture
+  createLeatherTexture,
+  createLeatherBumpMap
 } from './textures.js';
 
 import {
@@ -32,16 +34,120 @@ function getSharedTextures() {
       walnutTex: createWoodTextures('walnut', [2, 1]),
       birchTex: createWoodTextures('birch', [1, 1]),
       cardboardTex: createCardboardTexture(),
-      metalTex: createBrushedMetalTexture('#1e293b'),
+      metalTex: createBrushedMetalTexture('#334155', [2, 2]),
+      metalBump: createBrushedMetalBumpMap([2, 2]),
       plasterTex: createPlasterTextures(),
       fabricTex: createFabricTexture('#475569', [4, 4]),
-      rugTex: createModernRugTexture('#e2e8f0', '#334155'),
+      rugTex: createModernRugTexture(),
       foliageTex: createFoliageTexture(),
-      leatherTex: createLeatherTexture('#881337'),
-      artTex: createModernArtTexture('#f8fafc', '#0284c7', '#f97316')
+      leatherTex: createLeatherTexture('#7f1d1d', [2, 2]),
+      leatherBump: createLeatherBumpMap([2, 2])
     };
   }
   return sharedTextures;
+}
+
+let sharedGlassMat = null;
+function getSharedGlassMaterial() {
+  if (!sharedGlassMat) {
+    sharedGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.30,
+      roughness: 0.04,
+      metalness: 0.0,
+      ior: 1.5,
+      reflectivity: 0.92,
+      envMapIntensity: 1.35,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+  }
+  return sharedGlassMat;
+}
+
+let sharedHandleMat = null;
+function getSharedHandleMaterial() {
+  if (!sharedHandleMat) {
+    sharedHandleMat = new THREE.MeshStandardMaterial({
+      color: 0xd4af37,
+      roughness: 0.26,
+      metalness: 0.85
+    });
+  }
+  return sharedHandleMat;
+}
+
+/**
+ * Lightweight self-contained BufferGeometry merger for static transformed box/primitive pieces
+ * sharing one material. Cuts hundreds of draw calls without requiring external addon imports.
+ */
+function mergeBoxPieces(pieces) {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  const prepared = [];
+
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    const g = p.geom || new THREE.BoxGeometry(p.w, p.h, p.d);
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    const uv = g.attributes.uv;
+    const idx = g.index;
+    const vCount = pos.count;
+    const iCount = idx ? idx.count : vCount;
+    prepared.push({ g, pos, norm, uv, idx, vCount, iCount, x: p.x || 0, y: p.y || 0, z: p.z || 0, ownsGeom: !p.geom });
+    totalVerts += vCount;
+    totalIndices += iCount;
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  const outNorm = new Float32Array(totalVerts * 3);
+  const outUv = new Float32Array(totalVerts * 2);
+  const outIndex = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  let vOff = 0;
+  let iOff = 0;
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i];
+    const pa = item.pos.array;
+    const na = item.norm.array;
+    const ua = item.uv.array;
+    for (let v = 0; v < item.vCount; v++) {
+      const s3 = v * 3;
+      const d3 = (vOff + v) * 3;
+      outPos[d3] = pa[s3] + item.x;
+      outPos[d3 + 1] = pa[s3 + 1] + item.y;
+      outPos[d3 + 2] = pa[s3 + 2] + item.z;
+      outNorm[d3] = na[s3];
+      outNorm[d3 + 1] = na[s3 + 1];
+      outNorm[d3 + 2] = na[s3 + 2];
+      const s2 = v * 2;
+      const d2 = (vOff + v) * 2;
+      outUv[d2] = ua[s2];
+      outUv[d2 + 1] = ua[s2 + 1];
+    }
+    if (item.idx) {
+      const ia = item.idx.array;
+      for (let k = 0; k < item.iCount; k++) {
+        outIndex[iOff + k] = ia[k] + vOff;
+      }
+    } else {
+      for (let k = 0; k < item.iCount; k++) {
+        outIndex[iOff + k] = k + vOff;
+      }
+    }
+    vOff += item.vCount;
+    iOff += item.iCount;
+    if (item.ownsGeom) item.g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  merged.setIndex(new THREE.BufferAttribute(outIndex, 1));
+  return merged;
 }
 
 export function buildNeighborhood(scene, configs = HOUSE_CONFIGS) {
@@ -79,7 +185,7 @@ export function buildBuilding(scene, options = {}) {
     sofaTint: options.sofaTint ?? 0xffffff,
     rugTint: options.rugTint ?? 0xffffff,
     bedTint: options.bedTint ?? 0xffffff,
-    beanbagTint: options.beanbagTint ?? 0xffffff,
+    beanbagTint: options.beanbagTint ?? 0xd97757,
     bagTint: options.bagTint ?? 0xffffff,
     artAccentA: options.artAccentA ?? '#0284c7',
     artAccentB: options.artAccentB ?? '#f97316',
@@ -99,8 +205,15 @@ export function buildBuilding(scene, options = {}) {
   const floorLandingBlocks = [];
   let blockId = options.startBlockId ?? 0;
 
-  const { woodTex, walnutTex, birchTex, cardboardTex, metalTex, plasterTex } = getSharedTextures();
-  const trimMat = new THREE.MeshStandardMaterial({ color: theme.trimColor, roughness: 0.5 });
+  const { woodTex, walnutTex, birchTex, cardboardTex, metalTex, metalBump, plasterTex } = getSharedTextures();
+  const trimMat = new THREE.MeshStandardMaterial({ color: theme.trimColor, roughness: 0.45 });
+  const doorWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3a21,
+    map: walnutTex.map,
+    bumpMap: walnutTex.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.56
+  });
 
   for (let f = 0; f < NUM_FLOORS; f++) {
     const baseY = f * FLOOR_HEIGHT;
@@ -110,8 +223,8 @@ export function buildBuilding(scene, options = {}) {
         color: theme.slabTint,
         map: woodTex.map,
         bumpMap: woodTex.bumpMap,
-        bumpScale: 0.015,
-        roughness: 0.62
+        bumpScale: 0.018,
+        roughness: 0.58
       });
       const uniforms = applySurfacePhysicsShader(mat, {
         floorBaseY: baseY,
@@ -128,8 +241,8 @@ export function buildBuilding(scene, options = {}) {
         color: theme.wallTint,
         map: plasterTex.map,
         bumpMap: plasterTex.bumpMap,
-        bumpScale: 0.01,
-        roughness: 0.85
+        bumpScale: 0.014,
+        roughness: 0.84
       });
       const uniforms = applySurfacePhysicsShader(mat, {
         floorBaseY: baseY,
@@ -192,6 +305,16 @@ export function buildBuilding(scene, options = {}) {
       stairBase.position.set(wx(3.1), baseY - 0.09, wz(-1.15));
       stairBase.receiveShadow = true;
       scene.add(stairBase);
+
+      // Architectural front entry porch step outside entry door
+      const porchStep = new THREE.Mesh(
+        new THREE.BoxGeometry(1.42, 0.14, 0.56),
+        trimMat
+      );
+      porchStep.position.set(wx(3.075), baseY - 0.11, wz(3.18));
+      porchStep.receiveShadow = true;
+      porchStep.userData.noRaycast = true;
+      scene.add(porchStep);
     } else {
       // Flammable wooden staircase flights + handrail connecting floor f-1 to floor f
       const lowerSupports = [floorMainSlabBlocks[f - 1], floorLandingBlocks[f - 1]].filter(Boolean);
@@ -211,7 +334,7 @@ export function buildBuilding(scene, options = {}) {
       flammables.push(...stairSegments);
     }
 
-    // 2. Textured Plaster 4-Sided Walls + Per-Panel Baseboards (each panel has independent crack/stress uniforms)
+    // 2. Textured Plaster 4-Sided Walls + Merged Per-Panel Baseboards
     // Modular destructible load-bearing bays on all 4 sides:
     // Back (4 bays), Right (3 bays), Front (4 bays), Left (3 bays) = 14 panels per floor
     const backSegments = [
@@ -244,15 +367,10 @@ export function buildBuilding(scene, options = {}) {
       const depth = isXAligned ? thickness : span;
       const panelPos = new THREE.Vector3(wx(localX), baseY + FLOOR_HEIGHT / 2, wz(localZ));
 
-      let panel;
+      let panelGeom;
       if (!opening) {
-        panel = new THREE.Mesh(new THREE.BoxGeometry(width, FLOOR_HEIGHT, depth), wallMatObj.mat);
-        panel.position.copy(panelPos);
-        panel.castShadow = true;
-        panel.receiveShadow = true;
+        panelGeom = new THREE.BoxGeometry(width, FLOOR_HEIGHT, depth);
       } else {
-        panel = new THREE.Group();
-        panel.position.copy(panelPos);
         const halfH = FLOOR_HEIGHT / 2;
         const openBottom = Math.max(0, opening.centerY - opening.height / 2);
         const openTop = Math.min(FLOOR_HEIGHT, opening.centerY + opening.height / 2);
@@ -263,55 +381,59 @@ export function buildBuilding(scene, options = {}) {
         const jambOffset = opening.width / 2 + jambSpan / 2;
         const jambCenterY = (openBottom + openTop) / 2 - halfH;
 
-        const addPiece = (px, py, pz, bw, bh, bd) => {
-          const piece = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wallMatObj.mat);
-          piece.position.set(px, py, pz);
-          piece.castShadow = true;
-          piece.receiveShadow = true;
-          panel.add(piece);
-        };
-
+        const pieces = [];
         if (sillH > 0.02) {
-          addPiece(0, -halfH + sillH / 2, 0, width, sillH, depth);
+          pieces.push({ x: 0, y: -halfH + sillH / 2, z: 0, w: width, h: sillH, d: depth });
         }
         if (lintelH > 0.02) {
-          addPiece(0, halfH - lintelH / 2, 0, width, lintelH, depth);
+          pieces.push({ x: 0, y: halfH - lintelH / 2, z: 0, w: width, h: lintelH, d: depth });
         }
         for (const sideSign of [-1, 1]) {
           if (isXAligned) {
-            addPiece(sideSign * jambOffset, jambCenterY, 0, jambSpan, jambH, thickness);
+            pieces.push({ x: sideSign * jambOffset, y: jambCenterY, z: 0, w: jambSpan, h: jambH, d: thickness });
           } else {
-            addPiece(0, jambCenterY, sideSign * jambOffset, thickness, jambH, jambSpan);
+            pieces.push({ x: 0, y: jambCenterY, z: sideSign * jambOffset, w: thickness, h: jambH, d: jambSpan });
           }
         }
+        panelGeom = mergeBoxPieces(pieces);
       }
 
-      // Interior baseboard trim (split around floor-level door openings)
+      const panel = new THREE.Mesh(panelGeom, wallMatObj.mat);
+      panel.position.copy(panelPos);
+      panel.castShadow = true;
+      panel.receiveShadow = true;
+
+      // Interior baseboard trim (merged per panel, no shadow casting for small trims)
       const trimInward = wallSide === 'back' ? 0.10 : (wallSide === 'front' ? -0.10 : (wallSide === 'right' ? -0.10 : 0.10));
-      const addTrimPiece = (trimSpan, offsetAlong = 0) => {
-        const trimGeom = isXAligned
-          ? new THREE.BoxGeometry(trimSpan, 0.14, 0.04)
-          : new THREE.BoxGeometry(0.04, 0.14, trimSpan);
-        const trim = new THREE.Mesh(trimGeom, trimMat);
+      const trimPieces = [];
+      const pushTrimPiece = (trimSpan, offsetAlong = 0) => {
         if (isXAligned) {
-          trim.position.set(offsetAlong, -FLOOR_HEIGHT / 2 + 0.07, trimInward);
+          trimPieces.push({ x: offsetAlong, y: -FLOOR_HEIGHT / 2 + 0.07, z: trimInward, w: trimSpan, h: 0.14, d: 0.04 });
         } else {
-          trim.position.set(trimInward, -FLOOR_HEIGHT / 2 + 0.07, offsetAlong);
+          trimPieces.push({ x: trimInward, y: -FLOOR_HEIGHT / 2 + 0.07, z: offsetAlong, w: 0.04, h: 0.14, d: trimSpan });
         }
-        trim.userData.noRaycast = true;
-        trim.userData.isTrim = true;
-        panel.add(trim);
-        thisFloorTrims.push(trim);
       };
 
       if (opening && opening.centerY - opening.height / 2 <= 0.16) {
         const jambSpan = Math.max(0.08, (span - opening.width) / 2);
         const jambOffset = opening.width / 2 + jambSpan / 2;
-        addTrimPiece(jambSpan, -jambOffset);
-        addTrimPiece(jambSpan, jambOffset);
+        pushTrimPiece(jambSpan, -jambOffset);
+        pushTrimPiece(jambSpan, jambOffset);
       } else {
-        addTrimPiece(span, 0);
+        pushTrimPiece(span, 0);
       }
+      const trimGeom = trimPieces.length === 1
+        ? new THREE.BoxGeometry(trimPieces[0].w, trimPieces[0].h, trimPieces[0].d)
+        : mergeBoxPieces(trimPieces);
+      const trim = new THREE.Mesh(trimGeom, trimMat);
+      if (trimPieces.length === 1) {
+        trim.position.set(trimPieces[0].x, trimPieces[0].y, trimPieces[0].z);
+      }
+      trim.receiveShadow = true;
+      trim.userData.noRaycast = true;
+      trim.userData.isTrim = true;
+      panel.add(trim);
+      thisFloorTrims.push(trim);
 
       scene.add(panel);
       const b = {
@@ -325,11 +447,6 @@ export function buildBuilding(scene, options = {}) {
         origPos: panel.position.clone(), color: theme.wallRubbleColor
       };
       panel.userData.structuralBlock = b;
-      panel.traverse((child) => {
-        if (child.isMesh && !child.userData.isTrim) {
-          child.userData.structuralBlock = b;
-        }
-      });
       structuralBlocks.push(b);
 
       // Fit real window or glazed entry door inside panel opening
@@ -347,8 +464,8 @@ export function buildBuilding(scene, options = {}) {
               rotationY,
               wallSide,
               outwardDir,
-              trimColor: theme.trimColor,
-              doorTex: walnutTex
+              frameMat: trimMat,
+              doorMat: doorWoodMat
             })
           : createWindow(scene, wx(localX), baseY + opening.centerY, wz(localZ), f, houseIndex, {
               width: opening.width,
@@ -356,7 +473,7 @@ export function buildBuilding(scene, options = {}) {
               rotationY,
               wallSide,
               outwardDir,
-              trimColor: theme.trimColor
+              frameMat: trimMat
             });
         winObj.supportBlock = b;
         winObj.fallen = false;
@@ -422,7 +539,7 @@ export function buildBuilding(scene, options = {}) {
     scene.add(smokeLayer);
     smokeLayers.push({ houseIndex, floor: f, baseY, mesh: smokeLayer, mat: smokeLayerMat });
 
-    // 4. Lived-In Multi-Part Furniture & Everyday Props (#4) — per-house layout & color variations
+    // 4. Lived-In Multi-Part Furniture & Everyday Props — per-house layout & color variations
     const deskTex = variant === 2 ? birchTex : walnutTex;
     if (f === 0) {
       const sofaX = variant === 1 ? -1.4 : (variant === 2 ? -2.0 : -1.7);
@@ -436,17 +553,15 @@ export function buildBuilding(scene, options = {}) {
       const rug = createRug(scene, wx(sofaX), baseY, wz(rugZ), f, '#e2e8f0', 'Woven Rug', ctx);
       const bookStack = createSupportedProp(scene, wx(tableX), baseY + 0.46, wz(tableZ), f, table, {
         name: 'Magazines', color: 0xfef08a, size: [0.38, 0.06, 0.28], density: 0.42,
-        materialType: 'cardboard', ignitionTemp: 215, burnRate: 1.45, heatYield: 0.9, absorbency: 0.55
+        materialType: 'cardboard', ignitionTemp: 215, burnRate: 1.45, heatYield: 0.9, absorbency: 0.55,
+        castShadow: false
       }, ctx);
-      const coffeeMug = createSupportedProp(scene, wx(tableX + 0.42), baseY + 0.46, wz(tableZ - 0.07), f, table, {
-        name: 'Coffee Mug', color: 0xf8fafc, size: [0.1, 0.11, 0.1], density: 2.1,
-        materialType: 'ceramic', ignitionTemp: 440, burnRate: 0.15, heatYield: 0.15, shatterType: 'ceramic'
-      }, ctx);
+      const coffeeMug = createCoffeeMug(scene, wx(tableX + 0.42), baseY + 0.46, wz(tableZ - 0.07), f, table, ctx);
       const bookshelf = createBookshelf(scene, wx(variant === 2 ? -0.45 : -3.3), baseY, wz(variant === 2 ? -2.15 : -1.9), f, deskTex, ctx);
       const plant = createPottedPlant(scene, wx(-3.45), baseY, wz(variant === 1 ? -0.25 : -0.55), f, 1.0, null, ctx);
       const tvStand = createTVStand(scene, wx(-3.35), baseY, wz(variant === 2 ? 1.05 : 1.45), f, deskTex, ctx);
-      const tv = createSupportedProp(scene, wx(-3.35), baseY + 0.52, wz(variant === 2 ? 1.05 : 1.45), f, tvStand, {
-        name: 'Living Room TV', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.1, 0.68, 1.15], density: 1.8,
+      const tv = createScreenProp(scene, wx(-3.35), baseY + 0.52, wz(variant === 2 ? 1.05 : 1.45), f, tvStand, {
+        name: 'Living Room TV', size: [0.09, 0.68, 1.15], screenAxis: 'x', density: 1.8,
         materialType: 'metal', ignitionTemp: 330, burnRate: 0.55, heatYield: 0.75, sootYield: 1.5, shatterType: 'electronics'
       }, ctx);
       const floorLamp = createFloorLamp(scene, wx(variant === 1 ? -2.95 : -0.32), baseY, wz(variant === 1 ? 0.45 : -0.25), f, ctx);
@@ -469,19 +584,19 @@ export function buildBuilding(scene, options = {}) {
       const bed = createDetailedBed(scene, wx(bedX), baseY, wz(bedZ), f, ctx);
       const bedRug = createRug(scene, wx(bedX), baseY, wz(bedZ + 0.15), f, '#cbd5e1', 'Bedroom Rug', ctx);
       const desk = createDetailedDesk(scene, wx(deskX), baseY, wz(-1.8), f, 'Study Desk', deskTex, ctx);
-      const monitor = createSupportedProp(scene, wx(deskX), baseY + 0.78, wz(-1.85), f, desk, {
-        name: 'PC Monitor', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.65, 0.44, 0.06], density: 1.9,
+      const monitor = createScreenProp(scene, wx(deskX), baseY + 0.78, wz(-1.85), f, desk, {
+        name: 'PC Monitor', size: [0.65, 0.44, 0.06], screenAxis: 'z', density: 1.9,
         materialType: 'metal', ignitionTemp: 330, burnRate: 0.5, heatYield: 0.7, sootYield: 1.4, shatterType: 'electronics'
       }, ctx);
       const keyboard = createSupportedProp(scene, wx(deskX), baseY + 0.78, wz(-1.55), f, desk, {
-        name: 'Keyboard', map: metalTex, roughness: 0.35, metalness: 0.35, size: [0.42, 0.03, 0.15], density: 0.48,
-        materialType: 'metal', ignitionTemp: 280, burnRate: 0.85, heatYield: 0.65, sootYield: 1.35
+        name: 'Keyboard', map: metalTex, bumpMap: metalBump, color: 0x334155, roughness: 0.38, metalness: 0.35, size: [0.42, 0.03, 0.15], density: 0.48,
+        materialType: 'metal', ignitionTemp: 280, burnRate: 0.85, heatYield: 0.65, sootYield: 1.35, castShadow: false
       }, ctx);
       const officeChair = createOfficeChair(scene, wx(deskX), baseY, wz(-1.05), f, ctx);
       const nightstand = createNightstand(scene, wx(nightX), baseY, wz(nightZ), f, deskTex, ctx);
       const lamp = createSupportedProp(scene, wx(nightX), baseY + 0.56, wz(nightZ), f, nightstand, {
         name: 'Bedside Lamp', map: getSharedTextures().fabricTex.map, color: 0xfef3c7, roughness: 0.75, size: [0.24, 0.34, 0.24], density: 0.48,
-        materialType: 'glass', ignitionTemp: 245, burnRate: 1.1, heatYield: 0.7, shatterType: 'ceramic'
+        materialType: 'glass', ignitionTemp: 245, burnRate: 1.1, heatYield: 0.7, shatterType: 'ceramic', castShadow: false
       }, ctx);
       const dresser = createDresser(scene, wx(-3.45), baseY, wz(variant === 2 ? -1.65 : 0.85), f, deskTex, ctx);
       const laundry = createLaundryBasket(scene, wx(-3.05), baseY, wz(1.95), f, ctx);
@@ -499,12 +614,9 @@ export function buildBuilding(scene, options = {}) {
       const bagZ = variant === 2 ? 0.45 : 0.85;
 
       const workbench = createDetailedDesk(scene, wx(benchX), baseY, wz(-1.8), f, 'Workbench', birchTex, ctx);
-      const paintCans = createSupportedProp(scene, wx(benchX - 0.2), baseY + 0.78, wz(-1.8), f, workbench, {
-        name: 'Solvent Cans', map: metalTex, color: 0xdc2626, roughness: 0.3, metalness: 0.5, size: [0.35, 0.28, 0.22], density: 0.72,
-        materialType: 'metal', ignitionTemp: 225, burnRate: 1.6, heatYield: 1.8, sootYield: 1.8, explosive: true, ruptureTemp: 305
-      }, ctx);
+      const paintCans = createSolventCans(scene, wx(benchX - 0.2), baseY + 0.78, wz(-1.8), f, workbench, ctx);
       const toolbox = createSupportedProp(scene, wx(benchX + 0.35), baseY + 0.78, wz(-1.78), f, workbench, {
-        name: 'Tool Box', map: metalTex, color: 0xb91c1c, roughness: 0.32, metalness: 0.55, size: [0.42, 0.22, 0.24], density: 2.6,
+        name: 'Tool Box', map: metalTex, bumpMap: metalBump, color: 0xb91c1c, roughness: 0.32, metalness: 0.58, size: [0.42, 0.22, 0.24], density: 2.6,
         materialType: 'metal', ignitionTemp: 410, burnRate: 0.2, heatYield: 0.25
       }, ctx);
       const crates = createDetailedCrates(scene, wx(cratesX), baseY, wz(-0.8), f, 'Timber Crates', 1.0, birchTex, 0.38, 'wood', ctx);
@@ -520,20 +632,27 @@ export function buildBuilding(scene, options = {}) {
     }
   }
 
-  // Roof slab (supported by top floor walls) + subtle per-house architectural rooftop feature
-  const roofMat = new THREE.MeshStandardMaterial({ color: theme.roofColor, roughness: 0.9 });
+  // Roof slab (supported by top floor walls) + subtle per-house architectural parapet & rooftop feature
+  const roofMat = new THREE.MeshStandardMaterial({ color: theme.roofColor, roughness: 0.88 });
   const roofUniforms = applySurfacePhysicsShader(roofMat, {
     floorBaseY: NUM_FLOORS * FLOOR_HEIGHT,
     ceilingHeight: FLOOR_HEIGHT,
     offsetX,
     offsetZ
   });
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(8.35, 0.22, 5.95), roofMat);
+  // Merge roof slab + perimeter parapet coping into 1 draw call
+  const roofGeom = mergeBoxPieces([
+    { x: 0, y: 0, z: 0, w: 8.35, h: 0.22, d: 5.95 },
+    { x: 0, y: 0.16, z: -2.92, w: 8.42, h: 0.14, d: 0.16 },
+    { x: 0, y: 0.16, z: 2.92, w: 8.42, h: 0.14, d: 0.16 },
+    { x: -4.13, y: 0.16, z: 0, w: 0.16, h: 0.14, d: 5.72 },
+    { x: 4.13, y: 0.16, z: 0, w: 0.16, h: 0.14, d: 5.72 }
+  ]);
+  const roof = new THREE.Mesh(roofGeom, roofMat);
   roof.position.set(wx(0), NUM_FLOORS * FLOOR_HEIGHT + 0.11, wz(0));
   roof.castShadow = true;
   roof.receiveShadow = true;
 
-  // Attach subtle roof silhouette details to distinguish each house (falls away when roof collapses)
   if (theme.roofFeature === 'chimney') {
     const chimney = new THREE.Mesh(
       new THREE.BoxGeometry(0.95, 1.35, 0.95),
@@ -552,7 +671,7 @@ export function buildBuilding(scene, options = {}) {
     frame.userData.noRaycast = true;
     const pane = new THREE.Mesh(
       new THREE.BoxGeometry(2.15, 0.08, 1.35),
-      new THREE.MeshPhysicalMaterial({ color: 0x7dd3fc, roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.65 })
+      getSharedGlassMaterial()
     );
     pane.position.set(0, 0.14, 0);
     pane.userData.noRaycast = true;
@@ -561,7 +680,7 @@ export function buildBuilding(scene, options = {}) {
   } else if (theme.roofFeature === 'hvac') {
     const unit = new THREE.Mesh(
       new THREE.BoxGeometry(1.35, 0.72, 1.1),
-      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.55, metalness: 0.4 })
+      new THREE.MeshStandardMaterial({ color: 0x64748b, map: metalTex, roughness: 0.45, metalness: 0.5 })
     );
     unit.position.set(-2.3, 0.46, -1.45);
     unit.castShadow = true;
@@ -594,38 +713,37 @@ function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex, lowe
   const upperGroup = new THREE.Group();
   upperGroup.position.set(x, baseY + height * 0.5, zStart + 1.2);
 
+  // Merge the 5 stair steps + post per flight into 1 draw call (down from 14 draw calls per staircase!)
+  const lowerStepPieces = [];
+  const upperStepPieces = [];
   for (let i = 0; i < steps; i++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.09, dz * 1.18));
     if (i < 5) {
-      step.position.set(0, (i + 0.5) * dy, i * dz);
-      lowerGroup.add(step);
+      lowerStepPieces.push({ x: 0, y: (i + 0.5) * dy, z: i * dz, w: 1.35, h: 0.09, d: dz * 1.18 });
     } else {
-      step.position.set(0, (i - 5 + 0.5) * dy, (i - 5) * dz);
-      upperGroup.add(step);
+      upperStepPieces.push({ x: 0, y: (i - 5 + 0.5) * dy, z: (i - 5) * dz, w: 1.35, h: 0.09, d: dz * 1.18 });
     }
   }
+  lowerStepPieces.push({ x: -0.62, y: 0.45, z: 0.1, w: 0.07, h: 0.9, d: 0.07 });
+  upperStepPieces.push({ x: -0.62, y: 0.45, z: 1.0, w: 0.07, h: 0.9, d: 0.07 });
 
-  // Wooden handrail posts + angled stair stringers
-  const postL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.9, 0.07));
-  postL.position.set(-0.62, 0.45, 0.1);
-  const postU = postL.clone();
-  postU.position.set(-0.62, 0.45, 1.0);
+  lowerGroup.add(new THREE.Mesh(mergeBoxPieces(lowerStepPieces)));
+  upperGroup.add(new THREE.Mesh(mergeBoxPieces(upperStepPieces)));
+
   const stringerLen = Math.sqrt(1.2 * 1.2 + (height * 0.5) * (height * 0.5));
   const stringerAngle = -Math.atan2(height * 0.5, 1.2);
   const stringerL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, stringerLen));
   stringerL.position.set(-0.65, height * 0.25 - 0.06, 0.55);
   stringerL.rotation.x = stringerAngle;
   const stringerU = stringerL.clone();
-  stringerU.position.set(-0.65, height * 0.25 - 0.06, 0.55);
-  lowerGroup.add(postL, stringerL);
-  upperGroup.add(postU, stringerU);
+  lowerGroup.add(stringerL);
+  upperGroup.add(stringerU);
 
   const lowerNode = makeFlammableNode(scene, lowerGroup, {
     name: `Stairs F${lowerFloor + 1} Lower`,
     floor: lowerFloor,
     map: woodTex.map,
     bumpMap: woodTex.bumpMap,
-    roughness: 0.6,
+    roughness: 0.58,
     supportBlocks: lowerSupportBlocks,
     density: 0.72,
     isStructural: true
@@ -635,7 +753,7 @@ function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex, lowe
     floor: lowerFloor + 1,
     map: woodTex.map,
     bumpMap: woodTex.bumpMap,
-    roughness: 0.6,
+    roughness: 0.58,
     supportedBy: lowerNode,
     supportBlock: upperSupportBlock,
     density: 0.72,
@@ -652,23 +770,21 @@ function createRunnerRug(scene, x, y, z, floor, ctx = null) {
   matMesh.position.y = 0.013;
   g.add(matMesh);
   return makeFlammableNode(scene, g, {
-    name: 'Hallway Runner', floor, color: ctx?.theme?.rugTint ?? 0xffffff, map: tex, roughness: 0.92, density: 1.3
+    name: 'Hallway Runner', floor, color: ctx?.theme?.rugTint ?? 0xffffff, map: tex, roughness: 0.92, density: 1.3,
+    castShadow: false
   }, ctx);
 }
 
 function createWoodenBench(scene, x, y, z, floor, woodTex, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.48));
-  seat.position.y = 0.44;
-  g.add(seat);
-  for (const lx of [-0.48, 0.48]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.44));
-    leg.position.set(lx, 0.21, 0);
-    g.add(leg);
-  }
+  g.add(new THREE.Mesh(mergeBoxPieces([
+    { x: 0, y: 0.44, z: 0, w: 1.15, h: 0.08, d: 0.48 },
+    { x: -0.48, y: 0.21, z: 0, w: 0.08, h: 0.42, d: 0.44 },
+    { x: 0.48, y: 0.21, z: 0, w: 0.08, h: 0.42, d: 0.44 }
+  ])));
   return makeFlammableNode(scene, g, {
-    name: 'Landing Bench', floor, map: woodTex.map, bumpMap: woodTex.bumpMap, roughness: 0.58, density: 0.62
+    name: 'Landing Bench', floor, map: woodTex.map, bumpMap: woodTex.bumpMap, roughness: 0.56, density: 0.62
   }, ctx);
 }
 
@@ -681,29 +797,22 @@ function createWindow(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
   g.position.set(x, y, z);
   if (opts.rotationY) g.rotation.y = opts.rotationY;
 
-  const frameMat = new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.42 });
-  const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, frameThick, frameDepth), frameMat);
-  top.position.y = h / 2 - frameThick / 2;
-  const bot = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, frameThick, frameDepth + 0.03), frameMat);
-  bot.position.y = -h / 2 + frameThick / 2;
-  const left = new THREE.Mesh(new THREE.BoxGeometry(frameThick, h, frameDepth), frameMat);
-  left.position.x = -w / 2 + frameThick / 2;
-  const right = left.clone();
-  right.position.x = w / 2 - frameThick / 2;
-  const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.045, h - frameThick, 0.06), frameMat);
-  const transom = new THREE.Mesh(new THREE.BoxGeometry(w - frameThick, 0.04, 0.06), frameMat);
-  transom.position.y = h * 0.08;
+  const frameMat = opts.frameMat ?? new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.42 });
+  // Merge all 6 window frame bars + subtle outer sill lip into 1 draw call
+  const frameGeom = mergeBoxPieces([
+    { x: 0, y: h / 2 - frameThick / 2, z: 0, w: w + 0.04, h: frameThick, d: frameDepth },
+    { x: 0, y: -h / 2 + frameThick / 2, z: 0, w: w + 0.10, h: frameThick, d: frameDepth + 0.05 },
+    { x: -w / 2 + frameThick / 2, y: 0, z: 0, w: frameThick, h, d: frameDepth },
+    { x: w / 2 - frameThick / 2, y: 0, z: 0, w: frameThick, h, d: frameDepth },
+    { x: 0, y: 0, z: 0, w: 0.045, h: h - frameThick, d: 0.06 },
+    { x: 0, y: h * 0.08, z: 0, w: w - frameThick, h: 0.04, d: 0.06 }
+  ]);
+  const frameMesh = new THREE.Mesh(frameGeom, frameMat);
+  frameMesh.castShadow = true;
+  frameMesh.receiveShadow = true;
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xbae6fd,
-    transparent: true,
-    opacity: 0.34,
-    roughness: 0.05,
-    metalness: 0.12,
-    side: THREE.DoubleSide
-  });
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - frameThick, h - frameThick), glassMat);
-  g.add(top, bot, left, right, mullion, transom, glass);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - frameThick, h - frameThick), getSharedGlassMaterial());
+  g.add(frameMesh, glass);
   scene.add(g);
 
   const winObj = {
@@ -715,13 +824,8 @@ function createWindow(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
     glass,
     broken: false
   };
-  g.traverse((child) => {
-    if (child.isMesh) {
-      child.castShadow = child !== glass;
-      child.receiveShadow = child !== glass;
-      child.userData.windowObj = winObj;
-    }
-  });
+  frameMesh.userData.windowObj = winObj;
+  glass.userData.windowObj = winObj;
 
   return winObj;
 }
@@ -735,66 +839,59 @@ function createEntryDoor(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
   g.position.set(x, y, z);
   if (opts.rotationY) g.rotation.y = opts.rotationY;
 
-  const frameMat = new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.45 });
-  const doorMat = new THREE.MeshStandardMaterial({
+  const frameMat = opts.frameMat ?? new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.45 });
+  const doorMat = opts.doorMat ?? new THREE.MeshStandardMaterial({
     color: 0x5c3a21,
     map: opts.doorTex?.map ?? null,
     bumpMap: opts.doorTex?.bumpMap ?? null,
     bumpScale: 0.012,
     roughness: 0.58
   });
-  const handleMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.28, metalness: 0.82 });
 
-  // Outer door frame
-  const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, frameThick, frameDepth), frameMat);
-  top.position.y = h / 2 - frameThick / 2;
-  const left = new THREE.Mesh(new THREE.BoxGeometry(frameThick, h, frameDepth), frameMat);
-  left.position.x = -w / 2 + frameThick / 2;
-  const right = left.clone();
-  right.position.x = w / 2 - frameThick / 2;
+  // Merged outer door frame (1 draw call)
+  const frameGeom = mergeBoxPieces([
+    { x: 0, y: h / 2 - frameThick / 2, z: 0, w: w + 0.06, h: frameThick, d: frameDepth },
+    { x: -w / 2 + frameThick / 2, y: 0, z: 0, w: frameThick, h, d: frameDepth },
+    { x: w / 2 - frameThick / 2, y: 0, z: 0, w: frameThick, h, d: frameDepth }
+  ]);
+  const frameMesh = new THREE.Mesh(frameGeom, frameMat);
+  frameMesh.castShadow = true;
+  frameMesh.receiveShadow = true;
 
-  // Solid wood door leaf (lower panel + stiles + top rail framing an upper shatterable glass lite)
+  // Merged solid wood door leaf (1 draw call)
   const leafW = w - frameThick * 2;
   const leafH = h - frameThick;
   const leafThick = 0.07;
   const lowerH = leafH * 0.52;
-  const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowerH, leafThick), doorMat);
-  lowerPanel.position.y = -h / 2 + lowerH / 2;
-
   const upperH = leafH - lowerH;
   const topRailH = 0.14;
   const stileW = 0.12;
-  const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, topRailH, leafThick), doorMat);
-  topRail.position.y = h / 2 - frameThick - topRailH / 2;
   const stileH = upperH - topRailH;
   const stileY = -h / 2 + lowerH + stileH / 2;
-  const stileL = new THREE.Mesh(new THREE.BoxGeometry(stileW, stileH, leafThick), doorMat);
-  stileL.position.set(-leafW / 2 + stileW / 2, stileY, 0);
-  const stileR = stileL.clone();
-  stileR.position.x = leafW / 2 - stileW / 2;
 
-  // Door handles (interior & exterior)
-  for (const dz of [-0.055, 0.055]) {
-    const knob = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.04), handleMat);
-    knob.position.set(leafW * 0.34, -h / 2 + 0.96, dz);
-    g.add(knob);
-  }
+  const leafGeom = mergeBoxPieces([
+    { x: 0, y: -h / 2 + lowerH / 2, z: 0, w: leafW, h: lowerH, d: leafThick },
+    { x: 0, y: h / 2 - frameThick - topRailH / 2, z: 0, w: leafW, h: topRailH, d: leafThick },
+    { x: -leafW / 2 + stileW / 2, y: stileY, z: 0, w: stileW, h: stileH, d: leafThick },
+    { x: leafW / 2 - stileW / 2, y: stileY, z: 0, w: stileW, h: stileH, d: leafThick }
+  ]);
+  const leafMesh = new THREE.Mesh(leafGeom, doorMat);
+  leafMesh.castShadow = true;
+  leafMesh.receiveShadow = true;
 
-  // Upper glass door lite (shatters on heat/breach/blast)
+  // Merged interior & exterior brass handles (1 draw call)
+  const handleGeom = mergeBoxPieces([
+    { x: leafW * 0.34, y: -h / 2 + 0.96, z: -0.055, w: 0.11, h: 0.035, d: 0.04 },
+    { x: leafW * 0.34, y: -h / 2 + 0.96, z: 0.055, w: 0.11, h: 0.035, d: 0.04 }
+  ]);
+  const handleMesh = new THREE.Mesh(handleGeom, getSharedHandleMaterial());
+
   const glassW = Math.max(0.2, leafW - stileW * 2);
   const glassH = Math.max(0.2, stileH);
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xbae6fd,
-    transparent: true,
-    opacity: 0.34,
-    roughness: 0.05,
-    metalness: 0.12,
-    side: THREE.DoubleSide
-  });
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassH), glassMat);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassH), getSharedGlassMaterial());
   glass.position.set(0, stileY, 0);
 
-  g.add(top, left, right, lowerPanel, topRail, stileL, stileR, glass);
+  g.add(frameMesh, leafMesh, handleMesh, glass);
   scene.add(g);
 
   const winObj = {
@@ -807,13 +904,10 @@ function createEntryDoor(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
     glass,
     broken: false
   };
-  g.traverse((child) => {
-    if (child.isMesh) {
-      child.castShadow = child !== glass;
-      child.receiveShadow = child !== glass;
-      child.userData.windowObj = winObj;
-    }
-  });
+  frameMesh.userData.windowObj = winObj;
+  leafMesh.userData.windowObj = winObj;
+  handleMesh.userData.windowObj = winObj;
+  glass.userData.windowObj = winObj;
 
   return winObj;
 }
@@ -839,7 +933,8 @@ function makeFlammableNode(scene, group, opts, ctx = null) {
     floorBaseY: opts.floor * FLOOR_HEIGHT,
     ceilingHeight: FLOOR_HEIGHT,
     offsetX,
-    offsetZ
+    offsetZ,
+    isFurniture: true
   });
 
   const item = {
@@ -879,26 +974,56 @@ function makeFlammableNode(scene, group, opts, ctx = null) {
     floating: false,
     vx: 0,
     vy: 0,
-    vz: 0
+    vz: 0,
+    lastDeformChar: 0,
+    deformNormalTick: 0
   };
 
+  const defaultCastShadow = opts.castShadow ?? true;
+  const accentMatCache = new Map();
+
   group.traverse((child) => {
-    if (child.isMesh) {
-      if (child.geometry.type === 'BoxGeometry' && child.geometry.parameters) {
-        const p = child.geometry.parameters;
-        if ((p.widthSegments ?? 1) < 8) {
-          child.geometry.dispose();
-          child.geometry = new THREE.BoxGeometry(p.width, p.height, p.depth, 8, 8, 8);
-        }
-      } else {
-        child.geometry = child.geometry.clone();
+    if (!child.isMesh) return;
+
+    // Adaptive subdivision: only subdivide medium/large deformable boxes moderately (3x3x3 max)
+    // instead of 8x8x8 on every tiny leg/book/mug -> >88% triangle reduction!
+    if (child.geometry.type === 'BoxGeometry' && child.geometry.parameters) {
+      const p = child.geometry.parameters;
+      const maxDim = Math.max(p.width, p.height, p.depth);
+      const sx = p.width >= 0.8 ? 3 : (p.width >= 0.35 ? 2 : 1);
+      const sy = p.height >= 0.6 ? 3 : (p.height >= 0.25 ? 2 : 1);
+      const sz = p.depth >= 0.8 ? 3 : (p.depth >= 0.35 ? 2 : 1);
+      if (maxDim >= 0.35 && ((p.widthSegments ?? 1) < sx || (p.heightSegments ?? 1) < sy || (p.depthSegments ?? 1) < sz)) {
+        child.geometry.dispose();
+        child.geometry = new THREE.BoxGeometry(p.width, p.height, p.depth, sx, sy, sz);
       }
-      child.geometry.userData.origPos = child.geometry.attributes.position.array.slice();
-      child.material = mat;
-      child.castShadow = true;
-      child.receiveShadow = true;
-      child.userData.flammableItem = item;
+    } else if (!child.geometry.userData._unique) {
+      child.geometry = child.geometry.clone();
+      child.geometry.userData._unique = true;
     }
+
+    child.geometry.userData.origPos = child.geometry.attributes.position.array.slice();
+
+    // Multi-material support: preserve custom accent material while sharing exact same physics uniforms
+    if (child.userData.accentMatOpts) {
+      const key = child.userData.accentMatKey || JSON.stringify(child.userData.accentMatOpts.color ?? '');
+      let accentMat = accentMatCache.get(key);
+      if (!accentMat) {
+        accentMat = new THREE.MeshStandardMaterial(child.userData.accentMatOpts);
+        applySurfacePhysicsShader(accentMat, {
+          sharedUniforms: uniforms,
+          isFurniture: true
+        });
+        accentMatCache.set(key, accentMat);
+      }
+      child.material = accentMat;
+    } else {
+      child.material = mat;
+    }
+
+    child.castShadow = child.userData.castShadow ?? defaultCastShadow;
+    child.receiveShadow = true;
+    child.userData.flammableItem = item;
   });
 
   scene.add(group);
@@ -929,14 +1054,98 @@ function createSupportedProp(scene, x, y, z, floor, supportNode, opts, ctx = nul
     shatterType: opts.shatterType,
     explosive: opts.explosive,
     ruptureTemp: opts.ruptureTemp,
+    supportedBy: supportNode,
+    castShadow: opts.castShadow ?? true
+  }, ctx);
+}
+
+function createCoffeeMug(scene, x, y, z, floor, supportNode, ctx = null) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.042, 0.11, 10));
+  body.position.y = 0.055;
+  g.add(body);
+  return makeFlammableNode(scene, g, {
+    name: 'Coffee Mug', floor, color: 0xf8fafc, roughness: 0.25, metalness: 0.02, density: 2.1,
+    materialType: 'ceramic', ignitionTemp: 440, burnRate: 0.15, heatYield: 0.15, shatterType: 'ceramic',
+    supportedBy: supportNode, castShadow: false
+  }, ctx);
+}
+
+function createScreenProp(scene, x, y, z, floor, supportNode, opts, ctx = null) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const [sx, sy, sz] = opts.size;
+  const { metalTex, metalBump } = getSharedTextures();
+
+  // Metallic frame/bezel + stand
+  const frameGeom = mergeBoxPieces([
+    { x: 0, y: sy * 0.5 + 0.04, z: 0, w: sx, h: sy, d: sz },
+    { x: 0, y: 0.02, z: 0, w: Math.max(0.14, sx * 0.5), h: 0.04, d: Math.max(0.14, sz * 0.5) }
+  ]);
+  const bezel = new THREE.Mesh(frameGeom);
+
+  // Dark glossy glass screen panel
+  const screenW = opts.screenAxis === 'x' ? 0.015 : sx * 0.92;
+  const screenD = opts.screenAxis === 'x' ? sz * 0.92 : 0.015;
+  const screen = new THREE.Mesh(new THREE.BoxGeometry(screenW, sy * 0.88, screenD));
+  screen.position.set(
+    opts.screenAxis === 'x' ? sx * 0.5 : 0,
+    sy * 0.5 + 0.04,
+    opts.screenAxis === 'z' ? sz * 0.5 : 0
+  );
+  screen.userData.accentMatKey = 'glass-screen';
+  screen.userData.accentMatOpts = { color: 0x0b1220, roughness: 0.08, metalness: 0.25 };
+  screen.userData.castShadow = false;
+  g.add(bezel, screen);
+
+  return makeFlammableNode(scene, g, {
+    name: opts.name,
+    floor,
+    color: 0x1e293b,
+    map: metalTex,
+    bumpMap: metalBump,
+    roughness: 0.34,
+    metalness: 0.58,
+    density: opts.density,
+    materialType: opts.materialType,
+    ignitionTemp: opts.ignitionTemp,
+    burnRate: opts.burnRate,
+    heatYield: opts.heatYield,
+    sootYield: opts.sootYield,
+    shatterType: opts.shatterType,
     supportedBy: supportNode
+  }, ctx);
+}
+
+function createSolventCans(scene, x, y, z, floor, supportNode, ctx = null) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const { metalTex, metalBump } = getSharedTextures();
+
+  const can1 = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.26, 10));
+  can1.position.set(-0.08, 0.13, 0);
+  const can2 = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.22, 10));
+  can2.position.set(0.09, 0.11, 0.02);
+  const cap1 = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.04, 8));
+  cap1.position.set(-0.08, 0.28, 0);
+  cap1.userData.accentMatKey = 'can-cap';
+  cap1.userData.accentMatOpts = { color: 0xfacc15, roughness: 0.35, metalness: 0.2 };
+  cap1.userData.castShadow = false;
+
+  g.add(can1, can2, cap1);
+  return makeFlammableNode(scene, g, {
+    name: 'Solvent Cans', floor, map: metalTex, bumpMap: metalBump, color: 0xdc2626,
+    roughness: 0.30, metalness: 0.58, density: 0.72,
+    materialType: 'metal', ignitionTemp: 225, burnRate: 1.6, heatYield: 1.8, sootYield: 1.8,
+    explosive: true, ruptureTemp: 305, supportedBy: supportNode
   }, ctx);
 }
 
 function createDetailedSofa(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const tex = getSharedTextures().fabricTex;
+  const { fabricTex, walnutTex } = getSharedTextures();
 
   const frame = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.24, 0.96));
   frame.position.y = 0.18;
@@ -951,17 +1160,20 @@ function createDetailedSofa(scene, x, y, z, floor, ctx = null) {
   const armR = armL.clone();
   armR.position.x = 1.02;
 
-  // 4 wooden legs
-  for (const lx of [-0.95, 0.95]) {
-    for (const lz of [-0.38, 0.38]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.08));
-      leg.position.set(lx, 0.05, lz);
-      g.add(leg);
-    }
-  }
-  g.add(frame, c1, c2, back, armL, armR);
+  // 4 merged walnut wooden legs (1 draw call + authentic wood material!)
+  const legsMesh = new THREE.Mesh(mergeBoxPieces([
+    { x: -0.95, y: 0.05, z: -0.38, w: 0.08, h: 0.1, d: 0.08 },
+    { x: 0.95, y: 0.05, z: -0.38, w: 0.08, h: 0.1, d: 0.08 },
+    { x: -0.95, y: 0.05, z: 0.38, w: 0.08, h: 0.1, d: 0.08 },
+    { x: 0.95, y: 0.05, z: 0.38, w: 0.08, h: 0.1, d: 0.08 }
+  ]));
+  legsMesh.userData.accentMatKey = 'sofa-wood';
+  legsMesh.userData.accentMatOpts = { color: 0x5c3d28, map: walnutTex.map, roughness: 0.55 };
+  legsMesh.userData.castShadow = false;
+
+  g.add(frame, c1, c2, back, armL, armR, legsMesh);
   return makeFlammableNode(scene, g, {
-    name: 'Fabric Sofa', floor, color: ctx?.theme?.sofaTint ?? 0xffffff, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88, density: 1.25,
+    name: 'Fabric Sofa', floor, color: ctx?.theme?.sofaTint ?? 0xffffff, map: fabricTex.map, bumpMap: fabricTex.bumpMap, roughness: 0.88, density: 1.25,
     materialType: 'fabric', ignitionTemp: 245, burnRate: 0.95, heatYield: 1.28, sootYield: 1.45, absorbency: 0.35
   }, ctx);
 }
@@ -972,16 +1184,15 @@ function createDetailedCoffeeTable(scene, x, y, z, floor, ctx = null) {
   const wood = getSharedTextures().walnutTex;
   const top = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.07, 0.72));
   top.position.y = 0.42;
-  g.add(top);
-  for (const lx of [-0.58, 0.58]) {
-    for (const lz of [-0.28, 0.28]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.4, 0.07));
-      leg.position.set(lx, 0.2, lz);
-      g.add(leg);
-    }
-  }
+  const legs = new THREE.Mesh(mergeBoxPieces([
+    { x: -0.58, y: 0.2, z: -0.28, w: 0.07, h: 0.4, d: 0.07 },
+    { x: 0.58, y: 0.2, z: -0.28, w: 0.07, h: 0.4, d: 0.07 },
+    { x: -0.58, y: 0.2, z: 0.28, w: 0.07, h: 0.4, d: 0.07 },
+    { x: 0.58, y: 0.2, z: 0.28, w: 0.07, h: 0.4, d: 0.07 }
+  ]));
+  g.add(top, legs);
   return makeFlammableNode(scene, g, {
-    name: 'Oak Coffee Table', floor, map: wood.map, bumpMap: wood.bumpMap, roughness: 0.5, density: 0.58,
+    name: 'Oak Coffee Table', floor, map: wood.map, bumpMap: wood.bumpMap, roughness: 0.48, density: 0.58,
     materialType: 'wood', ignitionTemp: 270, burnRate: 0.8, heatYield: 1.05, absorbency: 0.14, shatterType: 'wood'
   }, ctx);
 }
@@ -995,34 +1206,52 @@ function createRug(scene, x, y, z, floor, _hex = '#e2e8f0', label = 'Woven Rug',
   g.add(mesh);
   return makeFlammableNode(scene, g, {
     name: label, floor, color: ctx?.theme?.rugTint ?? 0xffffff, map: tex, roughness: 0.92, density: 1.3,
-    materialType: 'fabric', ignitionTemp: 230, burnRate: 1.35, heatYield: 1.1, sootYield: 1.3, absorbency: 0.42
+    materialType: 'fabric', ignitionTemp: 230, burnRate: 1.35, heatYield: 1.1, sootYield: 1.3, absorbency: 0.42,
+    castShadow: false
   }, ctx);
 }
 
 function createBookshelf(scene, x, y, z, floor, woodTex, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.75, 0.38));
-  sideL.position.set(-0.42, 0.875, 0);
-  const sideR = sideL.clone();
-  sideR.position.x = 0.42;
-  g.add(sideL, sideR);
+
+  // Merge wooden carcass (2 sides + 4 shelves) into 1 draw call (down from 18!)
+  const carcassPieces = [
+    { x: -0.42, y: 0.875, z: 0, w: 0.06, h: 1.75, d: 0.38 },
+    { x: 0.42, y: 0.875, z: 0, w: 0.06, h: 1.75, d: 0.38 }
+  ];
   for (let s = 0; s < 4; s++) {
-    const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.05, 0.38));
-    shelf.position.set(0, 0.1 + s * 0.52, 0);
-    g.add(shelf);
-    if (s < 3) {
-      for (let b = 0; b < 4; b++) {
-        const bh = 0.24 + (b % 2) * 0.07;
-        const book = new THREE.Mesh(new THREE.BoxGeometry(0.11, bh, 0.24));
-        book.position.set(-0.26 + b * 0.15, 0.125 + s * 0.52 + bh / 2, 0.02);
-        g.add(book);
-      }
+    carcassPieces.push({ x: 0, y: 0.1 + s * 0.52, z: 0, w: 0.84, h: 0.05, d: 0.38 });
+  }
+  g.add(new THREE.Mesh(mergeBoxPieces(carcassPieces)));
+
+  // Group books into 3 vibrant color batches (3 draw calls total instead of 12 wooden books!)
+  const bookBatches = [[], [], []];
+  const bookColors = [0x991b1b, 0x1d4ed8, 0x0f766e];
+  for (let s = 0; s < 3; s++) {
+    for (let b = 0; b < 4; b++) {
+      const bh = 0.24 + (b % 2) * 0.07;
+      bookBatches[(s + b) % 3].push({
+        x: -0.26 + b * 0.15,
+        y: 0.125 + s * 0.52 + bh / 2,
+        z: 0.02,
+        w: 0.11,
+        h: bh,
+        d: 0.24
+      });
     }
   }
+  for (let c = 0; c < 3; c++) {
+    const bookMesh = new THREE.Mesh(mergeBoxPieces(bookBatches[c]));
+    bookMesh.userData.accentMatKey = `book-${c}`;
+    bookMesh.userData.accentMatOpts = { color: bookColors[c], roughness: 0.78 };
+    bookMesh.userData.castShadow = false;
+    g.add(bookMesh);
+  }
+
   const tex = woodTex ?? getSharedTextures().walnutTex;
   return makeFlammableNode(scene, g, {
-    name: 'Bookshelf', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.58, density: 1.35,
+    name: 'Bookshelf', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.56, density: 1.35,
     materialType: 'wood', ignitionTemp: 255, burnRate: 0.88, heatYield: 1.25, absorbency: 0.2, shatterType: 'wood'
   }, ctx);
 }
@@ -1030,20 +1259,32 @@ function createBookshelf(scene, x, y, z, floor, woodTex, ctx = null) {
 function createDetailedBed(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const tex = getSharedTextures().fabricTex;
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.22, 2.16));
-  frame.position.y = 0.16;
+  const { fabricTex, walnutTex } = getSharedTextures();
+
+  // Wooden frame + headboard (merged, 1 draw call)
+  const woodFrame = new THREE.Mesh(mergeBoxPieces([
+    { x: 0, y: 0.16, z: 0, w: 1.86, h: 0.22, d: 2.16 },
+    { x: 0, y: 0.48, z: -1.04, w: 1.9, h: 0.92, d: 0.12 }
+  ]));
+  woodFrame.userData.accentMatKey = 'bed-wood';
+  woodFrame.userData.accentMatOpts = { map: walnutTex.map, bumpMap: walnutTex.bumpMap, bumpScale: 0.014, roughness: 0.55 };
+
+  // Tinted duvet/mattress
   const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.24, 2.04));
   mattress.position.y = 0.38;
-  const pillow1 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.12, 0.42));
-  pillow1.position.set(-0.42, 0.54, -0.72);
-  const pillow2 = pillow1.clone();
-  pillow2.position.x = 0.42;
-  const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.92, 0.12));
-  headboard.position.set(0, 0.48, -1.04);
-  g.add(frame, mattress, pillow1, pillow2, headboard);
+
+  // Crisp off-white pillows (merged, 1 draw call)
+  const pillows = new THREE.Mesh(mergeBoxPieces([
+    { x: -0.42, y: 0.54, z: -0.72, w: 0.65, h: 0.12, d: 0.42 },
+    { x: 0.42, y: 0.54, z: -0.72, w: 0.65, h: 0.12, d: 0.42 }
+  ]));
+  pillows.userData.accentMatKey = 'bed-pillows';
+  pillows.userData.accentMatOpts = { color: 0xf8fafc, map: fabricTex.map, roughness: 0.92 };
+  pillows.userData.castShadow = false;
+
+  g.add(woodFrame, mattress, pillows);
   return makeFlammableNode(scene, g, {
-    name: 'Queen Bed', floor, color: ctx?.theme?.bedTint ?? 0xffffff, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88, density: 1.25,
+    name: 'Queen Bed', floor, color: ctx?.theme?.bedTint ?? 0xffffff, map: fabricTex.map, bumpMap: fabricTex.bumpMap, roughness: 0.88, density: 1.25,
     materialType: 'fabric', ignitionTemp: 240, burnRate: 0.95, heatYield: 1.35, sootYield: 1.5, absorbency: 0.38
   }, ctx);
 }
@@ -1053,14 +1294,13 @@ function createDetailedDesk(scene, x, y, z, floor, label = 'Study Desk', woodTex
   g.position.set(x, y, z);
   const top = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.07, 0.78));
   top.position.y = 0.74;
-  g.add(top);
-  for (const lx of [-0.68, 0.68]) {
-    for (const lz of [-0.3, 0.3]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.72, 0.07));
-      leg.position.set(lx, 0.36, lz);
-      g.add(leg);
-    }
-  }
+  const legs = new THREE.Mesh(mergeBoxPieces([
+    { x: -0.68, y: 0.36, z: -0.3, w: 0.07, h: 0.72, d: 0.07 },
+    { x: 0.68, y: 0.36, z: -0.3, w: 0.07, h: 0.72, d: 0.07 },
+    { x: -0.68, y: 0.36, z: 0.3, w: 0.07, h: 0.72, d: 0.07 },
+    { x: 0.68, y: 0.36, z: 0.3, w: 0.07, h: 0.72, d: 0.07 }
+  ]));
+  g.add(top, legs);
   const tex = woodTex ?? getSharedTextures().walnutTex;
   return makeFlammableNode(scene, g, {
     name: label, floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5, density: 1.18,
@@ -1073,7 +1313,14 @@ function createNightstand(scene, x, y, z, floor, woodTex, ctx = null) {
   g.position.set(x, y, z);
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.54, 0.46));
   body.position.y = 0.28;
-  g.add(body);
+  const pulls = new THREE.Mesh(mergeBoxPieces([
+    { x: 0, y: 0.40, z: 0.24, w: 0.12, h: 0.025, d: 0.025 },
+    { x: 0, y: 0.18, z: 0.24, w: 0.12, h: 0.025, d: 0.025 }
+  ]));
+  pulls.userData.accentMatKey = 'brass-pulls';
+  pulls.userData.accentMatOpts = { color: 0xd4af37, roughness: 0.28, metalness: 0.85 };
+  pulls.userData.castShadow = false;
+  g.add(body, pulls);
   const tex = woodTex ?? getSharedTextures().walnutTex;
   return makeFlammableNode(scene, g, {
     name: 'Nightstand', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.55, density: 0.62,
@@ -1099,7 +1346,7 @@ function createDetailedCrates(scene, x, y, z, floor, label = 'Timber Crates', sc
     floor,
     map: tex.map ?? tex,
     bumpMap: tex.bumpMap,
-    roughness: 0.8,
+    roughness: isCardboard ? 0.88 : 0.76,
     density,
     materialType,
     ignitionTemp: isCardboard ? 220 : 265,
@@ -1113,39 +1360,37 @@ function createDetailedCrates(scene, x, y, z, floor, label = 'Timber Crates', sc
 function createPunchingBag(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
+  const { leatherTex, leatherBump, metalTex } = getSharedTextures();
 
-  // Heavy leather bag body (subdivided for realistic blistering/sagging)
-  const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 1.18, 14, 6));
+  const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 1.18, 12, 4));
   bag.position.y = 1.48;
-
-  // Top & bottom reinforced caps
-  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.1, 14, 2));
+  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.1, 12, 1));
   topCap.position.y = 2.11;
-  const botCap = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.2, 0.08, 14, 2));
+  const botCap = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.2, 0.08, 12, 1));
   botCap.position.y = 0.86;
 
-  // Hanging chain/strap up to ceiling
-  const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8, 2));
+  // Metallic hanging chain
+  const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.65, 8, 1));
   strap.position.y = 2.48;
+  strap.userData.accentMatKey = 'bag-chain';
+  strap.userData.accentMatOpts = { color: 0x94a3b8, map: metalTex, roughness: 0.35, metalness: 0.78 };
+  strap.userData.castShadow = false;
 
-  const leatherTex = getSharedTextures().leatherTex;
   g.add(bag, topCap, botCap, strap);
   return makeFlammableNode(scene, g, {
-    name: 'Punching Bag', floor, color: ctx?.theme?.bagTint ?? 0xffffff, map: leatherTex, roughness: 0.45, isHanging: true, density: 1.6
+    name: 'Punching Bag', floor, color: ctx?.theme?.bagTint ?? 0xffffff, map: leatherTex, bumpMap: leatherBump,
+    bumpScale: 0.018, roughness: 0.44, isHanging: true, density: 1.6
   }, ctx);
 }
 
 function createTVStand(scene, x, y, z, floor, woodTex, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.42, 1.35));
-  body.position.y = 0.25;
-  g.add(body);
-  for (const lz of [-0.58, 0.58]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.08));
-    leg.position.set(0, 0.04, lz);
-    g.add(leg);
-  }
+  g.add(new THREE.Mesh(mergeBoxPieces([
+    { x: 0, y: 0.25, z: 0, w: 0.45, h: 0.42, d: 1.35 },
+    { x: 0, y: 0.04, z: -0.58, w: 0.38, h: 0.08, d: 0.08 },
+    { x: 0, y: 0.04, z: 0.58, w: 0.38, h: 0.08, d: 0.08 }
+  ])));
   const tex = woodTex ?? getSharedTextures().walnutTex;
   return makeFlammableNode(scene, g, {
     name: 'TV Console', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5, density: 1.18
@@ -1155,16 +1400,25 @@ function createTVStand(scene, x, y, z, floor, woodTex, ctx = null) {
 function createFloorLamp(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.05, 12));
+  const { fabricTex, metalTex } = getSharedTextures();
+
+  // Brushed brass pole & weighted base
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.05, 10));
   base.position.y = 0.025;
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 1.48, 8));
+  base.userData.accentMatKey = 'lamp-metal';
+  base.userData.accentMatOpts = { color: 0xd4b483, map: metalTex, roughness: 0.32, metalness: 0.78 };
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.48, 8));
   pole.position.y = 0.76;
+  pole.userData.accentMatKey = 'lamp-metal';
+  pole.userData.accentMatOpts = { color: 0xd4b483, map: metalTex, roughness: 0.32, metalness: 0.78 };
+
+  // Warm linen shade
   const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.24, 0.34, 12));
   shade.position.y = 1.56;
   g.add(base, pole, shade);
-  const tex = getSharedTextures().fabricTex;
+
   return makeFlammableNode(scene, g, {
-    name: 'Floor Lamp', floor, color: 0xfef3c7, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.65, density: 1.5
+    name: 'Floor Lamp', floor, color: 0xfef3c7, map: fabricTex.map, bumpMap: fabricTex.bumpMap, roughness: 0.78, density: 1.5
   }, ctx);
 }
 
@@ -1172,19 +1426,26 @@ function createPottedPlant(scene, x, y, z, floor, scale = 1.0, supportedBy = nul
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.scale.setScalar(scale);
+
+  // Terracotta ceramic pot (authentic clay color instead of green fabric!)
   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.13, 0.28, 10));
   pot.position.y = 0.14;
+  pot.userData.accentMatKey = 'terracotta-pot';
+  pot.userData.accentMatOpts = { color: 0xb4533c, roughness: 0.68, metalness: 0.02 };
   g.add(pot);
+
+  // Botanical leaves
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2;
-    const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.38, 0.04));
+    const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.38, 0.03));
     leaf.position.set(Math.cos(a) * 0.11, 0.42, Math.sin(a) * 0.11);
     leaf.rotation.z = -Math.cos(a) * 0.45;
     leaf.rotation.x = Math.sin(a) * 0.45;
+    leaf.userData.castShadow = false;
     g.add(leaf);
   }
   return makeFlammableNode(scene, g, {
-    name: 'Potted Plant', floor, color: 0x86efac, map: getSharedTextures().foliageTex, roughness: 0.7, supportedBy, density: 1.45,
+    name: 'Potted Plant', floor, color: 0xffffff, map: getSharedTextures().foliageTex, roughness: 0.62, supportedBy, density: 1.45,
     materialType: 'ceramic', ignitionTemp: 250, burnRate: 1.05, shatterType: 'ceramic'
   }, ctx);
 }
@@ -1192,38 +1453,60 @@ function createPottedPlant(scene, x, y, z, floor, scale = 1.0, supportedBy = nul
 function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB = '#f97316', supportBlock = null, density = 0.42, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.64, 0.04));
-  g.add(frame);
+  const artTex = createModernArtTexture('#f8fafc', accentA, accentB);
+
+  // Outer wood frame (merged, 1 draw call)
+  const border = new THREE.Mesh(mergeBoxPieces([
+    { x: 0, y: 0.30, z: 0, w: 0.88, h: 0.04, d: 0.045 },
+    { x: 0, y: -0.30, z: 0, w: 0.88, h: 0.04, d: 0.045 },
+    { x: -0.42, y: 0, z: 0, w: 0.04, h: 0.64, d: 0.045 },
+    { x: 0.42, y: 0, z: 0, w: 0.04, h: 0.64, d: 0.045 }
+  ]));
+  border.userData.accentMatKey = 'art-frame';
+  border.userData.accentMatOpts = { color: 0x1e1b18, roughness: 0.5 };
+
+  // Painted canvas center
+  const canvas = new THREE.Mesh(new THREE.BoxGeometry(0.80, 0.56, 0.025));
+  g.add(border, canvas);
+
   return makeFlammableNode(scene, g, {
     name,
     floor,
-    color: new THREE.Color(accentA).lerp(new THREE.Color(accentB), 0.35).getHex(),
-    map: getSharedTextures().artTex,
-    roughness: 0.4,
+    color: 0xffffff,
+    map: artTex,
+    roughness: 0.45,
     supportBlock,
     density,
     materialType: 'wood',
     ignitionTemp: 225,
     burnRate: 1.35,
-    shatterType: 'wood'
+    shatterType: 'wood',
+    castShadow: false
   }, ctx);
 }
 
 function createOfficeChair(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
+  const { fabricTex, metalTex } = getSharedTextures();
+
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.06, 10));
   base.position.y = 0.03;
+  base.userData.accentMatKey = 'chair-metal';
+  base.userData.accentMatOpts = { color: 0x334155, map: metalTex, roughness: 0.35, metalness: 0.72 };
   const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.38, 8));
   stem.position.y = 0.24;
+  stem.userData.accentMatKey = 'chair-metal';
+  stem.userData.accentMatOpts = { color: 0x334155, map: metalTex, roughness: 0.35, metalness: 0.72 };
+
   const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.48));
   seat.position.y = 0.45;
   const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.08));
   back.position.set(0, 0.74, 0.21);
   g.add(base, stem, seat, back);
-  const tex = getSharedTextures().fabricTex;
+
   return makeFlammableNode(scene, g, {
-    name: 'Office Chair', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.7, density: 0.48,
+    name: 'Office Chair', floor, color: 0x475569, map: fabricTex.map, bumpMap: fabricTex.bumpMap, roughness: 0.78, density: 0.48,
     materialType: 'fabric', ignitionTemp: 245, burnRate: 1.15, sootYield: 1.4, absorbency: 0.25
   }, ctx);
 }
@@ -1233,7 +1516,18 @@ function createDresser(scene, x, y, z, floor, woodTex, ctx = null) {
   g.position.set(x, y, z);
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.52, 1.05, 1.15));
   body.position.y = 0.525;
-  g.add(body);
+  const pulls = new THREE.Mesh(mergeBoxPieces([
+    { x: 0.27, y: 0.85, z: -0.25, w: 0.025, h: 0.03, d: 0.14 },
+    { x: 0.27, y: 0.85, z: 0.25, w: 0.025, h: 0.03, d: 0.14 },
+    { x: 0.27, y: 0.55, z: -0.25, w: 0.025, h: 0.03, d: 0.14 },
+    { x: 0.27, y: 0.55, z: 0.25, w: 0.025, h: 0.03, d: 0.14 },
+    { x: 0.27, y: 0.25, z: -0.25, w: 0.025, h: 0.03, d: 0.14 },
+    { x: 0.27, y: 0.25, z: 0.25, w: 0.025, h: 0.03, d: 0.14 }
+  ]));
+  pulls.userData.accentMatKey = 'brass-pulls';
+  pulls.userData.accentMatOpts = { color: 0xd4af37, roughness: 0.28, metalness: 0.85 };
+  pulls.userData.castShadow = false;
+  g.add(body, pulls);
   const tex = woodTex ?? getSharedTextures().walnutTex;
   return makeFlammableNode(scene, g, {
     name: 'Oak Dresser', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.52, density: 1.35,
@@ -1260,32 +1554,47 @@ function createGymMat(scene, x, y, z, floor, ctx = null) {
   const matMesh = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.03, 1.7));
   matMesh.position.y = 0.015;
   g.add(matMesh);
+  const { leatherBump } = getSharedTextures();
   return makeFlammableNode(scene, g, {
-    name: 'Gym Floor Mat', floor, color: 0x334155, map: getSharedTextures().metalTex, roughness: 0.88, density: 1.25,
-    materialType: 'fabric', ignitionTemp: 255, burnRate: 1.1, sootYield: 1.75
+    name: 'Gym Floor Mat', floor, color: 0x263345, bumpMap: leatherBump, bumpScale: 0.01, roughness: 0.84, density: 1.25,
+    materialType: 'fabric', ignitionTemp: 255, burnRate: 1.1, sootYield: 1.75, castShadow: false
   }, ctx);
 }
 
 function createWeightBench(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
+  const { metalTex, metalBump, leatherTex, leatherBump } = getSharedTextures();
+
+  // Padded dark leather bench cushion
   const pad = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.34));
   pad.position.y = 0.44;
-  const legF = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.3));
-  legF.position.set(-0.45, 0.21, 0);
-  const legB = legF.clone();
-  legB.position.x = 0.45;
+  pad.userData.accentMatKey = 'bench-leather';
+  pad.userData.accentMatOpts = { color: 0x1e2430, map: leatherTex, bumpMap: leatherBump, bumpScale: 0.012, roughness: 0.55 };
+
+  // Merged steel support legs
+  const legs = new THREE.Mesh(mergeBoxPieces([
+    { x: -0.45, y: 0.21, z: 0, w: 0.08, h: 0.42, d: 0.3 },
+    { x: 0.45, y: 0.21, z: 0, w: 0.08, h: 0.42, d: 0.3 }
+  ]));
+
+  // Chrome barbell + dark cast-iron plates
   const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.3, 8));
   bar.rotation.x = Math.PI / 2;
   bar.position.set(0.38, 0.92, 0);
   const plateL = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.05, 12));
   plateL.rotation.x = Math.PI / 2;
   plateL.position.set(0.38, 0.92, -0.55);
+  plateL.userData.accentMatKey = 'iron-plate';
+  plateL.userData.accentMatOpts = { color: 0x181c24, roughness: 0.48, metalness: 0.75 };
   const plateR = plateL.clone();
   plateR.position.z = 0.55;
-  g.add(pad, legF, legB, bar, plateL, plateR);
+  plateR.userData.accentMatKey = 'iron-plate';
+  plateR.userData.accentMatOpts = { color: 0x181c24, roughness: 0.48, metalness: 0.75 };
+
+  g.add(pad, legs, bar, plateL, plateR);
   return makeFlammableNode(scene, g, {
-    name: 'Weight Bench', floor, color: 0x475569, map: getSharedTextures().metalTex, roughness: 0.35, metalness: 0.45, density: 3.2,
+    name: 'Weight Bench', floor, color: 0x94a3b8, map: metalTex, bumpMap: metalBump, roughness: 0.28, metalness: 0.72, density: 3.2,
     materialType: 'metal', ignitionTemp: 380, burnRate: 0.25, heatYield: 0.35, absorbency: 0
   }, ctx);
 }
@@ -1294,7 +1603,7 @@ function createBeanbag(scene, x, y, z, floor, ctx = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   const tex = getSharedTextures().fabricTex;
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.48, 0.52, 12, 4));
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.48, 0.52, 12, 3));
   body.position.y = 0.26;
   g.add(body);
   return makeFlammableNode(scene, g, {

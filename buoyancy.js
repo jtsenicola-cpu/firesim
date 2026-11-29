@@ -1,6 +1,7 @@
 /**
- * Pure Archimedes buoyancy, hydrodynamic drag, current advection, waterlogging,
- * and righting stability calculations (no Three.js, Rapier, or DOM dependencies).
+ * Pure Archimedes buoyancy, quadratic hydrodynamic drag, added-mass inertia,
+ * current advection, waterlogging, and righting stability calculations
+ * (no Three.js, Rapier, or DOM dependencies).
  *
  * Specific gravity convention:
  *   WATER_DENSITY = 1.0  (1000 kg/m^3)
@@ -11,6 +12,8 @@
 export const WATER_DENSITY = 1.0;
 export const GRAVITY = 9.81;
 
+const ZERO_VEC = Object.freeze({ x: 0, y: 0, z: 0 });
+
 /**
  * Computes effective density taking porous water absorption (waterlogging) into account.
  * Porous materials like cardboard or fabric become heavier when saturated, riding lower in water.
@@ -20,7 +23,6 @@ export function computeEffectiveDensity(baseDensity = 1.2, wetness = 0, absorben
   if (wetness <= 0 || absorbency <= 0) return safeBase;
   const w = Math.max(0, Math.min(1, wetness));
   const abs = Math.max(0, Math.min(0.65, absorbency));
-  // Saturated porous objects approach water density from below without exceeding realistic soggy weight
   return safeBase + Math.max(0, WATER_DENSITY * 0.94 - safeBase) * w * abs;
 }
 
@@ -40,7 +42,6 @@ export function computeOrientedHalfHeight(halfExtents, quat) {
   const qz = quat.z ?? 0;
   const qw = quat.w ?? 1;
 
-  // World Y components of the 3 rotated local basis vectors (row 1 of rotation matrix)
   const r10 = 2 * (qx * qy + qw * qz);
   const r11 = 1 - 2 * (qx * qx + qz * qz);
   const r12 = 2 * (qy * qz - qw * qx);
@@ -89,8 +90,8 @@ export function shouldFloatRelease({
 
 /**
  * Computes the linear velocity delta (dv) and target angular velocity (nextAngVel)
- * produced by Archimedes buoyancy, hydrodynamic drag, water current advection,
- * and righting stability over timestep dt.
+ * produced by Archimedes buoyancy (with added-mass inertia), quadratic hydrodynamic drag,
+ * water current advection, and righting stability over timestep dt.
  *
  * Returns null if the body is not meaningfully interacting with water.
  */
@@ -100,7 +101,7 @@ export function computeBuoyancyStep({
   density = 1.2,
   wetness = 0,
   absorbency = 0,
-  linvel = { x: 0, y: 0, z: 0 },
+  linvel = ZERO_VEC,
   angvel = null,
   quat = null,
   waterDepth = 0,
@@ -114,8 +115,8 @@ export function computeBuoyancyStep({
 }) {
   if (dt <= 0 || waterDepth <= 0.012) return null;
 
-  const effHalfH = Math.max(0.02, halfH);
-  const fullH = Math.max(0.05, effHalfH * 2);
+  const effHalfH = halfH > 0.02 ? halfH : 0.02;
+  const fullH = effHalfH * 2 > 0.05 ? effHalfH * 2 : 0.05;
   const safeDensity = computeEffectiveDensity(density, wetness, absorbency);
   const isBuoyant = safeDensity < WATER_DENSITY;
 
@@ -129,24 +130,32 @@ export function computeBuoyancyStep({
   const submerged = effectiveSurfaceY - bottomY;
   if (submerged <= 0) return null;
 
-  const submergedFraction = Math.min(1.0, submerged / fullH);
+  const submergedFraction = submerged < fullH ? submerged / fullH : 1.0;
   const buoyancyRatio = WATER_DENSITY / safeDensity;
 
-  // Upward Archimedes acceleration (capped smoothly so ultra-light objects stay numerically stable)
-  const rawBuoyAccel = Math.min(GRAVITY * 4.5, buoyancyRatio * GRAVITY) * submergedFraction;
+  // Added-mass virtual fluid inertia: naturally bounds ultra-light upward acceleration
+  // while preserving exact Archimedes equilibrium at submergedFraction = density / WATER_DENSITY
+  const displacedRatio = buoyancyRatio * submergedFraction;
+  const netAccel = ((displacedRatio - 1.0) * GRAVITY) / (1.0 + 0.32 * displacedRatio);
+  const rawBuoyAccel = Math.max(0, Math.min(GRAVITY * 4.5, GRAVITY + netAccel));
   const isFloating = isBuoyant && rawBuoyAccel > GRAVITY * 0.92;
 
+  const relVx = linvel.x - waterVx;
+  const relVy = linvel.y;
+  const relVz = linvel.z - waterVz;
+  const relSpeed = Math.sqrt(relVx * relVx + relVy * relVy * 0.64 + relVz * relVz);
+
   // Natural frequency of vertical bobbing around equilibrium: omega0 = sqrt(g / (rho * H))
-  // Scale vertical drag to ~0.75 critical damping so floating objects bob briefly then settle cleanly.
+  // Blend linear viscous damping with quadratic hydrodynamic splash drag for fast entries
   const omega0 = Math.sqrt(GRAVITY / Math.max(0.04, safeDensity * fullH));
-  const vertDragRate = (isBuoyant ? Math.min(18.0, 1.45 * omega0) : 3.2) * submergedFraction;
-  const horizDragRate = (isBuoyant ? 2.8 : 1.6) * submergedFraction;
+  const quadBoost = 1.0 + Math.min(3.5, relSpeed * 0.35);
+  const vertDragRate = (isBuoyant ? Math.min(18.0, 1.45 * omega0) : 3.2) * submergedFraction * quadBoost;
+  const horizDragRate = (isBuoyant ? 2.8 : 1.6) * submergedFraction * (1.0 + Math.min(2.5, relSpeed * 0.28));
 
   // Exponential damping factors guarantee unconditional stability for any dt
   const vertDampFactor = 1.0 - Math.exp(-vertDragRate * dt);
   const horizDampFactor = 1.0 - Math.exp(-horizDragRate * dt);
 
-  // Horizontal current advection pushes submerged bodies toward the water's horizontal velocity
   const currentCoupling = isBuoyant ? 1.0 : 0.35;
   const targetVx = waterVx * currentCoupling;
   const targetVz = waterVz * currentCoupling;
@@ -154,9 +163,6 @@ export function computeBuoyancyStep({
   const dvx = (targetVx - linvel.x) * horizDampFactor;
   const dvz = (targetVz - linvel.z) * horizDampFactor;
   const dvy = rawBuoyAccel * dt - linvel.y * vertDampFactor;
-
-  // Relative motion speed through water (used for two-way wake coupling)
-  const relSpeed = Math.hypot(linvel.x - waterVx, linvel.y * 0.8, linvel.z - waterVz);
 
   // Angular damping + gentle self-righting torque aligned with wave surface normal
   let nextAngVel = null;
@@ -167,21 +173,32 @@ export function computeBuoyancyStep({
     let az = angvel.z * angDamp;
 
     if (isBuoyant && quat) {
-      const up = computeLocalUp(quat);
-      // Target surface normal from shallow-water wave gradient (clamped to avoid extreme flips)
+      const qx = quat.x ?? 0;
+      const qy = quat.y ?? 0;
+      const qz = quat.z ?? 0;
+      const qw = quat.w ?? 1;
+      const upX = 2 * (qx * qy - qw * qz);
+      const upY = 1 - 2 * (qx * qx + qz * qz);
+      const upZ = 2 * (qy * qz + qw * qx);
+
       const clampedSx = Math.max(-0.45, Math.min(0.45, slopeX));
       const clampedSz = Math.max(-0.45, Math.min(0.45, slopeZ));
-      const invLen = 1.0 / Math.hypot(-clampedSx, 1.0, -clampedSz);
+      const invLen = 1.0 / Math.sqrt(clampedSx * clampedSx + 1.0 + clampedSz * clampedSz);
       const nx = -clampedSx * invLen;
       const ny = invLen;
       const nz = -clampedSz * invLen;
 
       // Cross product: localUp x targetNormal -> righting angular acceleration
-      const cx = up.y * nz - up.z * ny;
-      const cy = up.z * nx - up.x * nz;
-      const cz = up.x * ny - up.y * nx;
+      let cx = upY * nz - upZ * ny;
+      const cy = upZ * nx - upX * nz;
+      const cz = upX * ny - upY * nx;
 
-      // Strength peaks when partially submerged (straddling the waterline)
+      // Break inverted upside-down singularity so capsized buoyant objects roll upright
+      const alignDot = upX * nx + upY * ny + upZ * nz;
+      if (alignDot < -0.94 && cx * cx + cz * cz < 0.01) {
+        cx += 0.38;
+      }
+
       const rightingStrength = 6.5 * submergedFraction * dt;
       ax += cx * rightingStrength;
       ay += cy * rightingStrength * 0.25;
@@ -199,6 +216,6 @@ export function computeBuoyancyStep({
     relSpeed,
     dv: { x: dvx, y: dvy, z: dvz },
     nextAngVel,
-    shouldWake: isBuoyant && (rawBuoyAccel > GRAVITY * 1.02 || Math.hypot(waterVx, waterVz) > 0.12)
+    shouldWake: isBuoyant && (rawBuoyAccel > GRAVITY * 1.02 || (waterVx * waterVx + waterVz * waterVz) > 0.0144)
   };
 }

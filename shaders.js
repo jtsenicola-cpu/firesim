@@ -1,10 +1,18 @@
 import * as THREE from 'three';
 
-const DUMMY_WETNESS_TEX = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+const DUMMY_WETNESS_TEX = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat);
 DUMMY_WETNESS_TEX.needsUpdate = true;
 
+// Shared time uniform updated in O(1) once per frame across all ~300+ surface materials
+export const SHARED_SURFACE_TIME = { value: 0.0 };
+
+export function updateSharedSurfaceTime(t) {
+  SHARED_SURFACE_TIME.value = t;
+}
+
 export function applySurfacePhysicsShader(material, options = {}) {
-  const uniforms = {
+  const isFurniture = Boolean(options.isFurniture);
+  const uniforms = options.sharedUniforms ?? {
     uWetness: { value: options.wetness ?? 0.0 },
     uWetnessMap: { value: options.wetnessMap ?? DUMMY_WETNESS_TEX },
     uUseWetnessMap: { value: options.wetnessMap ? 1.0 : 0.0 },
@@ -17,10 +25,11 @@ export function applySurfacePhysicsShader(material, options = {}) {
     uFloorBaseY: { value: options.floorBaseY ?? 0.0 },
     uCeilingHeight: { value: options.ceilingHeight ?? 2.8 },
     uHouseOrigin: { value: new THREE.Vector2(options.offsetX ?? 0.0, options.offsetZ ?? 0.0) },
-    uTime: { value: 0.0 }
+    uTime: SHARED_SURFACE_TIME
   };
 
   material.userData.physicsUniforms = uniforms;
+  material.customProgramCacheKey = () => (isFurniture ? 'surface-physics-furn-v2' : 'surface-physics-arch-v2');
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -29,12 +38,14 @@ export function applySurfacePhysicsShader(material, options = {}) {
       .replace(
         '#include <common>',
         `#include <common>
-         varying vec3 vWorldPos;`
+         varying vec3 vWorldPos;
+         varying vec3 vSamplePos;`
       )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vSamplePos = ${isFurniture ? 'position' : 'vWorldPos'};`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -55,6 +66,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform vec2 uHouseOrigin;
          uniform float uTime;
          varying vec3 vWorldPos;
+         varying vec3 vSamplePos;
 
          float hash31(vec3 p) {
            p = fract(p * 0.1031);
@@ -92,7 +104,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
            float w = uWetness;
            if (uUseWetnessMap > 0.5) {
              vec2 localXZ = wp.xz - uHouseOrigin;
-             vec2 wetUv = clamp((localXZ + vec2(4.0, 2.8)) / vec2(8.0, 5.6), 0.0, 1.0);
+             vec2 wetUv = clamp((localXZ + vec2(4.1, 2.9)) / vec2(8.2, 5.8), 0.0, 1.0);
              float mapW = texture2D(uWetnessMap, wetUv).r;
              w = max(w, smoothstep(0.03, 0.55, mapW));
            }
@@ -108,52 +120,79 @@ export function applySurfacePhysicsShader(material, options = {}) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         float n = noise3D(vWorldPos * 6.5);
-         float crack = smoothstep(0.45, 0.78, noise3D(vWorldPos * 18.0));
+         // Compute shared surface physics fields ONCE per pixel (reused in normal/roughness/emissive)
+         float surfActive = uSootLevel + uWetness + uUseWetnessMap + uWallFloodHeight + uBurnAmount + uEmberGlow + uDamage + uStress;
+         float surfN = surfActive > 0.004 ? noise3D(vSamplePos * 6.5) : 0.5;
+         float surfWet = (uWetness > 0.004 || uUseWetnessMap > 0.5 || uWallFloodHeight > 0.002)
+           ? computeSurfaceWetness(vWorldPos, surfN)
+           : 0.0;
+         float surfCrack = (uDamage > 0.04 || uStress > 0.055)
+           ? structuralCrackField(vSamplePos, uDamage, uStress)
+           : 0.0;
 
          // Ceiling soot gradient
-         float relH = clamp((vWorldPos.y - uFloorBaseY) / uCeilingHeight, 0.0, 1.0);
-         float sootMask = smoothstep(0.35, 1.0, relH) * uSootLevel * (0.65 + 0.35 * n);
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.04, 0.045), clamp(sootMask, 0.0, 0.92));
+         if (uSootLevel > 0.004) {
+           float relH = clamp((vWorldPos.y - uFloorBaseY) / uCeilingHeight, 0.0, 1.0);
+           float sootMask = smoothstep(0.35, 1.0, relH) * uSootLevel * (0.65 + 0.35 * surfN);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.038, 0.038, 0.044), clamp(sootMask, 0.0, 0.92));
+         }
 
-         // Localized porous wetness darkening (hardwood puddles, receding damp trails, wall waterlines)
-         float wetMask = computeSurfaceWetness(vWorldPos, n);
-         diffuseColor.rgb *= mix(1.0, 0.42, wetMask);
+         // Localized porous wetness darkening (damp wood/plaster darkens; metals less porous)
+         if (surfWet > 0.004) {
+           float porosity = mix(0.58, 0.18, metalness);
+           diffuseColor.rgb *= (1.0 - porosity * surfWet);
+         }
 
          // Charring
-         float charMask = smoothstep(0.1, 0.9, uBurnAmount * (0.6 + 0.5 * n));
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.02, 0.02), charMask);
+         if (uBurnAmount > 0.004) {
+           float charMask = smoothstep(0.1, 0.9, uBurnAmount * (0.6 + 0.5 * surfN));
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.018, 0.018), charMask);
+         }
 
          // Progressive structural fracture cracks & plaster/masonry spalling
-         float structCrack = structuralCrackField(vWorldPos, uDamage, uStress);
-         if (structCrack > 0.01) {
-           float spallHalo = smoothstep(0.05, 0.45, structCrack) * clamp(uDamage * 1.15 + uStress * 0.35, 0.0, 1.0);
-           vec3 spallCol = vec3(0.36, 0.35, 0.34) * (0.8 + 0.35 * n);
+         if (surfCrack > 0.01) {
+           float spallHalo = smoothstep(0.05, 0.45, surfCrack) * clamp(uDamage * 1.15 + uStress * 0.35, 0.0, 1.0);
+           vec3 spallCol = vec3(0.36, 0.35, 0.34) * (0.8 + 0.35 * surfN);
            diffuseColor.rgb = mix(diffuseColor.rgb, spallCol, spallHalo * 0.55);
-           float deepFissure = smoothstep(0.45, 0.92, structCrack);
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.038, 0.042), deepFissure * 0.92);
+           float deepFissure = smoothstep(0.45, 0.92, surfCrack);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.033, 0.038), deepFissure * 0.92);
+         }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         if (surfWet > 0.004) {
+           roughnessFactor = mix(roughnessFactor, 0.075, surfWet);
+         }
+         if (uBurnAmount > 0.004 || surfCrack > 0.01) {
+           roughnessFactor = mix(roughnessFactor, 0.95, clamp(max(uBurnAmount, surfCrack), 0.0, 1.0));
+         }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+         // Flatten micro-bump under pooled water film for glossy puddle reflections
+         if (surfWet > 0.05) {
+           normal = normalize(mix(normal, geometryNormal, surfWet * 0.65));
+         }
+         // Screen-space beveled normal perturbation along deep structural cracks
+         if (surfCrack > 0.03) {
+           float cDx = dFdx(surfCrack);
+           float cDy = dFdy(surfCrack);
+           normal = normalize(normal + vec3(cDx, cDy, 0.0) * 1.85);
          }`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-         float emberN = noise3D(vWorldPos * 6.5);
-         float emberCrack = smoothstep(0.45, 0.78, noise3D(vWorldPos * 18.0));
-         float emberWet = computeSurfaceWetness(vWorldPos, emberN);
-         float pulse = 0.75 + 0.25 * sin(uTime * 7.5 + emberN * 6.28);
-         vec3 emberCol = vec3(1.0, 0.28, 0.03) * uEmberGlow * emberCrack * pulse * 2.8 * (1.0 - emberWet * 0.85);
-         float hotFissure = structuralCrackField(vWorldPos, uDamage, uStress) * clamp(uEmberGlow * 0.85 + uBurnAmount * 0.45, 0.0, 1.0);
-         emberCol += vec3(1.0, 0.34, 0.05) * hotFissure * pulse * 1.6 * (1.0 - emberWet * 0.9);
-         totalEmissiveRadiance += emberCol;`
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-         float roughN = noise3D(vWorldPos * 6.5);
-         float roughWet = computeSurfaceWetness(vWorldPos, roughN);
-         float roughCrack = structuralCrackField(vWorldPos, uDamage, uStress);
-         roughnessFactor = mix(roughnessFactor, 0.08, roughWet);
-         roughnessFactor = mix(roughnessFactor, 0.95, clamp(max(uBurnAmount, roughCrack), 0.0, 1.0));`
+         if (uEmberGlow > 0.004 || (surfCrack > 0.01 && uBurnAmount > 0.04)) {
+           float emberCrack = uEmberGlow > 0.004 ? smoothstep(0.45, 0.78, noise3D(vSamplePos * 18.0)) : 0.0;
+           float pulse = 0.75 + 0.25 * sin(uTime * 7.5 + surfN * 6.283);
+           vec3 emberCol = vec3(1.0, 0.28, 0.03) * uEmberGlow * emberCrack * pulse * 2.8 * (1.0 - surfWet * 0.85);
+           float hotFissure = surfCrack * clamp(uEmberGlow * 0.85 + uBurnAmount * 0.45, 0.0, 1.0);
+           emberCol += vec3(1.0, 0.34, 0.05) * hotFissure * pulse * 1.6 * (1.0 - surfWet * 0.9);
+           totalEmissiveRadiance += emberCol;
+         }`
       );
   };
 
@@ -180,7 +219,7 @@ const NOISE_2D_GLSL = `
   float fbm2D(vec2 p) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
       v += a * noise2D(p);
       p = p * 2.05 + vec2(17.1, 31.7);
       a *= 0.5;
@@ -189,98 +228,81 @@ const NOISE_2D_GLSL = `
   }
 `;
 
-export function createFlameMaterial(seed = 0.0) {
+export function createSkyDomeMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0.0 },
-      uLife: { value: 1.0 },
-      uSeed: { value: seed },
-      uIntensity: { value: 1.0 }
+      uFireHaze: { value: 0.0 },
+      uStormDarken: { value: 0.0 },
+      uLightning: { value: 0.0 }
     },
     vertexShader: `
-      varying vec2 vUv;
+      varying vec3 vDir;
       void main() {
-        vUv = uv;
+        vDir = normalize(position);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: `
       uniform float uTime;
-      uniform float uLife;
-      uniform float uSeed;
-      uniform float uIntensity;
-      varying vec2 vUv;
+      uniform float uFireHaze;
+      uniform float uStormDarken;
+      uniform float uLightning;
+      varying vec3 vDir;
       ${NOISE_2D_GLSL}
 
       void main() {
-        vec2 uv = vUv;
-        float y = uv.y;
-        float x = (uv.x - 0.5) * 2.0;
+        vec3 d = normalize(vDir);
+        float elev = clamp(d.y, 0.0, 1.0);
 
-        // Upward scrolling FBM turbulence that intensifies toward the flame tip
-        float flow = uTime * 4.2 + uSeed * 10.0;
-        float n1 = fbm2D(vec2(uv.x * 3.2 + uSeed, y * 2.8 - flow));
-        float n2 = fbm2D(vec2(uv.x * 6.5 - uSeed, y * 5.2 - flow * 1.45));
-        float turb = (n1 * 0.65 + n2 * 0.35) - 0.48;
+        // Deep moonlit twilight zenith -> cool indigo mid-sky -> faint urban horizon glow
+        vec3 zenithCol = vec3(0.018, 0.028, 0.058);
+        vec3 midCol = vec3(0.042, 0.068, 0.125);
+        vec3 horizonCol = vec3(0.095, 0.125, 0.195);
 
-        // Tapered teardrop silhouette with licking flame tongues
-        float taper = mix(0.85, 0.12, pow(y, 0.72));
-        float dist = abs(x + turb * (0.35 + y * 0.85)) / max(0.08, taper);
-        float shape = smoothstep(1.0, 0.18, dist) * smoothstep(0.0, 0.16, y) * smoothstep(1.0, 0.62, y + n2 * 0.28);
+        vec3 sky = mix(horizonCol, midCol, smoothstep(0.0, 0.28, elev));
+        sky = mix(sky, zenithCol, smoothstep(0.24, 0.85, elev));
 
-        // Blackbody temperature gradient: white-yellow core -> orange -> crimson tip
-        float heat = clamp((1.0 - y * 0.75) * (0.75 + 0.5 * n1) * uLife * uIntensity, 0.0, 1.2);
-        vec3 col = mix(vec3(0.75, 0.08, 0.01), vec3(1.0, 0.42, 0.04), smoothstep(0.12, 0.55, heat));
-        col = mix(col, vec3(1.0, 0.95, 0.76), smoothstep(0.55, 0.98, heat));
+        // Subtle high-altitude night clouds illuminated by moonlight & neighborhood fire bounce
+        if (d.y > 0.02) {
+          vec2 cloudUv = d.xz / (d.y + 0.18) * 1.45 + vec2(uTime * 0.012, -uTime * 0.006);
+          float cl = fbm2D(cloudUv);
+          float cloudMask = smoothstep(0.46, 0.78, cl) * smoothstep(0.02, 0.22, d.y) * (1.0 - smoothstep(0.7, 1.0, d.y));
+          vec3 cloudCol = mix(vec3(0.08, 0.11, 0.17), vec3(0.04, 0.055, 0.08), uStormDarken);
+          cloudCol += vec3(0.55, 0.18, 0.04) * uFireHaze * 0.65;
+          cloudCol += vec3(0.5, 0.65, 0.88) * uLightning * 0.55;
+          sky = mix(sky, cloudCol, cloudMask * (0.35 + 0.4 * uStormDarken));
+        }
 
-        float alpha = shape * smoothstep(0.0, 0.25, uLife) * 0.92;
-        if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col * (1.15 + heat * 0.5), alpha);
+        // Moon disc & atmospheric halo aligned with scene keyLight direction
+        vec3 moonDir = normalize(vec3(0.32, 0.68, 0.66));
+        float mDot = max(dot(d, moonDir), 0.0);
+        float moonHalo = pow(mDot, 12.0) * 0.24 + pow(mDot, 96.0) * 0.55;
+        float moonDisc = smoothstep(0.9985, 0.9994, mDot) * 1.65;
+        sky += vec3(0.68, 0.80, 0.98) * (moonHalo + moonDisc) * (1.0 - uStormDarken * 0.75);
+
+        // Crisp procedural stars in clear upper sky
+        if (d.y > 0.12 && uStormDarken < 0.85) {
+          vec2 starCell = floor(d.xz / (d.y + 0.35) * 160.0);
+          float sh = hash21(starCell);
+          if (sh > 0.992) {
+            float twinkle = 0.65 + 0.35 * sin(uTime * 2.5 + sh * 250.0);
+            sky += vec3(0.75, 0.84, 1.0) * twinkle * smoothstep(0.12, 0.45, d.y) * (1.0 - uStormDarken) * 0.65;
+          }
+        }
+
+        // Dynamic warm horizon glow from active neighborhood fires + storm darkening
+        float horizonGlow = exp(-elev * 5.2);
+        sky = mix(sky, sky * 0.42, uStormDarken * 0.65);
+        sky += vec3(0.55, 0.18, 0.03) * horizonGlow * uFireHaze * 0.75;
+        sky += vec3(0.28, 0.38, 0.55) * uLightning * 0.4;
+
+        gl_FragColor = vec4(sky, 1.0);
       }
     `,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
-}
-
-export function createSmokeMaterial(seed = 0.0, isSteam = false) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0.0 },
-      uLife: { value: 1.0 },
-      uSeed: { value: seed },
-      uOpacity: { value: isSteam ? 0.55 : 0.65 }
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uLife;
-      uniform float uSeed;
-      uniform float uOpacity;
-      varying vec2 vUv;
-      ${NOISE_2D_GLSL}
-
-      void main() {
-        vec2 p = (vUv - 0.5) * 2.0;
-        float r = length(p);
-        float n = fbm2D(vUv * 3.4 + vec2(uSeed, -uTime * 0.7));
-        float mask = smoothstep(1.0, 0.15, r + (n - 0.5) * 0.55);
-        float alpha = mask * smoothstep(0.0, 0.2, uLife) * smoothstep(1.0, 0.85, uLife) * uOpacity;
-        if (alpha < 0.01) discard;
-        vec3 baseCol = ${isSteam ? 'vec3(0.9, 0.94, 0.98)' : 'vec3(0.09, 0.09, 0.11)'};
-        vec3 col = baseCol * (0.75 + 0.45 * n);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false
   });
 }
 
@@ -294,11 +316,13 @@ export function createHoseStreamMaterial() {
       varying vec2 vUv;
       varying vec3 vViewNormal;
       varying vec3 vViewPos;
+      varying vec3 vWorldNormal;
       void main() {
         vUv = uv;
         vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
         vViewPos = -mvPos.xyz;
         vViewNormal = normalize(normalMatrix * normal);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -308,28 +332,29 @@ export function createHoseStreamMaterial() {
       varying vec2 vUv;
       varying vec3 vViewNormal;
       varying vec3 vViewPos;
+      varying vec3 vWorldNormal;
       ${NOISE_2D_GLSL}
 
       void main() {
-        float t = vUv.x; // 0 = nozzle, 1 = impact target
+        float t = vUv.x;
         float speed = 16.0 + uPressure * 8.0;
 
-        // Fast-flowing helical water streaks + fine aerated spray breakup toward target
         float s1 = fbm2D(vec2(t * 7.0 - uTime * speed, vUv.y * 4.0 + t * 2.5));
         float s2 = noise2D(vec2(t * 18.0 - uTime * speed * 1.35, vUv.y * 8.0 - t * 3.0));
         float streak = s1 * 0.65 + s2 * 0.35;
 
-        // Fresnel rim highlight so the cylindrical stream catches light like pressurized glass/liquid
         vec3 N = normalize(vViewNormal);
         vec3 V = normalize(vViewPos);
         float rim = pow(1.0 - abs(dot(N, V)), 2.2);
 
-        // Cohesive translucent aqua core near nozzle -> frothy white aerated spray near impact
+        // Directional key-light specular glint on pressurized liquid jet
+        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
+        float spec = pow(max(dot(normalize(vWorldNormal), normalize(L + vec3(0.0, 0.25, 0.95))), 0.0), 24.0);
+
         float aerate = smoothstep(0.18, 0.92, t) * (0.5 + 0.5 * streak);
         vec3 coreCol = mix(vec3(0.42, 0.80, 0.96), vec3(0.92, 0.98, 1.0), clamp(aerate + rim * 0.65, 0.0, 1.0));
-        coreCol += vec3(0.25, 0.35, 0.42) * smoothstep(0.62, 0.92, streak);
+        coreCol += vec3(0.28, 0.38, 0.46) * smoothstep(0.62, 0.92, streak) + vec3(0.75, 0.9, 1.0) * spec * 0.65;
 
-        // Soft entry & feathered impact fade + natural breakup at high distance
         float ends = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.84, t);
         float density = mix(0.88, 0.52, t) * (0.68 + 0.48 * streak);
         float alpha = clamp(ends * (density + rim * 0.35), 0.0, 0.94);
@@ -353,9 +378,14 @@ export function createWaterfallMaterial(seed = 0.0) {
     },
     vertexShader: `
       varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
       void main() {
         vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
@@ -363,108 +393,35 @@ export function createWaterfallMaterial(seed = 0.0) {
       uniform float uIntensity;
       uniform float uSeed;
       varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
       ${NOISE_2D_GLSL}
 
       void main() {
-        // vUv.y = 1 at top lip, 0 at bottom impact floor
         float fallSpeed = 3.2 + (1.0 - vUv.y) * 1.4;
         float n1 = fbm2D(vec2(vUv.x * 5.0 + uSeed, vUv.y * 3.5 + uTime * fallSpeed));
         float n2 = noise2D(vec2(vUv.x * 13.0 - uSeed, vUv.y * 9.0 + uTime * fallSpeed * 1.4));
         float streaks = n1 * 0.62 + n2 * 0.38;
 
-        // Soft horizontal edge taper so waterfall looks like organic falling water sheets
         float horiz = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
         horiz = pow(horiz, 0.65);
 
-        // Top lip shimmer + heavy foaming splash mist near bottom impact
         float topLip = smoothstep(0.82, 0.98, vUv.y);
         float bottomFoam = smoothstep(0.32, 0.0, vUv.y);
         float foam = clamp(smoothstep(0.50, 0.82, streaks) * 0.72 + bottomFoam * 0.75 + topLip * 0.35, 0.0, 1.0);
 
-        vec3 waterCol = mix(vec3(0.28, 0.68, 0.86), vec3(0.92, 0.97, 1.0), foam);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 N = normalize(vWorldNormal);
+        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
+        float spec = pow(max(abs(dot(N, normalize(L + V))), 0.0), 28.0) * (1.0 - foam * 0.5);
+
+        vec3 waterCol = mix(vec3(0.24, 0.64, 0.84), vec3(0.92, 0.97, 1.0), foam);
+        waterCol += vec3(0.65, 0.85, 1.0) * spec * 0.55;
         float vertFade = smoothstep(1.0, 0.90, vUv.y) * smoothstep(0.0, 0.08, vUv.y);
         float alpha = horiz * vertFade * (0.34 + 0.56 * streaks + bottomFoam * 0.25) * clamp(uIntensity, 0.0, 1.0);
         if (alpha < 0.01) discard;
 
         gl_FragColor = vec4(waterCol, clamp(alpha, 0.0, 0.88));
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide
-  });
-}
-
-export function createWaterDropletMaterial(seed = 0.0) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0.0 },
-      uLife: { value: 1.0 },
-      uSeed: { value: seed }
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uLife;
-      uniform float uSeed;
-      varying vec2 vUv;
-
-      void main() {
-        vec2 p = (vUv - 0.5) * 2.0;
-        // Slightly tapered liquid droplet / motion-streak shape
-        float taper = mix(0.85, 1.15, vUv.y);
-        vec2 q = vec2(p.x / taper, p.y);
-        float r = length(q);
-        float body = smoothstep(1.0, 0.25, r);
-        if (body < 0.01) discard;
-
-        // Crisp specular glint + Fresnel rim on liquid bead
-        float glint = smoothstep(0.42, 0.05, length(p - vec2(-0.24, 0.28)));
-        float rim = smoothstep(0.45, 0.92, r) * body;
-        vec3 col = mix(vec3(0.45, 0.80, 0.96), vec3(0.95, 0.99, 1.0), clamp(glint * 0.9 + rim * 0.45, 0.0, 1.0));
-        float alpha = body * smoothstep(0.0, 0.22, uLife) * 0.86;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide
-  });
-}
-
-export function createRippleRingMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uLife: { value: 1.0 }
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uLife;
-      varying vec2 vUv;
-
-      void main() {
-        float r = length((vUv - 0.5) * 2.0);
-        float progress = 1.0 - uLife;
-        float r1 = mix(0.18, 0.92, progress);
-        float r2 = mix(0.05, 0.68, progress);
-        float ring1 = exp(-pow((r - r1) * 14.0, 2.0));
-        float ring2 = exp(-pow((r - r2) * 16.0, 2.0)) * 0.65;
-        float mask = (ring1 + ring2) * smoothstep(1.0, 0.78, r);
-        float alpha = mask * uLife * smoothstep(0.0, 0.12, progress) * 0.72;
-        if (alpha < 0.01) discard;
-        gl_FragColor = vec4(vec3(0.84, 0.95, 1.0), alpha);
       }
     `,
     transparent: true,
@@ -516,16 +473,18 @@ export function createInstancedFlameMaterial() {
 
         float taper = mix(0.86, 0.12, pow(y, 0.72));
         float dist = abs(x + turb * (0.35 + y * 0.88)) / max(0.08, taper);
-        float shape = smoothstep(1.0, 0.16, dist) * smoothstep(0.0, 0.15, y) * smoothstep(1.0, 0.60, y + n2 * 0.28);
+        float shape = smoothstep(1.0, 0.16, dist) * smoothstep(0.0, 0.14, y) * smoothstep(1.0, 0.58, y + n2 * 0.28);
 
-        // Blackbody thermal ramp: deep crimson -> blazing orange -> white-hot core
+        // Blackbody thermal ramp with realistic subtle blue oxygen-rich combustion core at base
         float heat = clamp((1.0 - y * 0.72) * (0.75 + 0.52 * n1) * vLife * vIntensity, 0.0, 1.35);
-        vec3 col = mix(vec3(0.72, 0.07, 0.01), vec3(1.0, 0.42, 0.04), smoothstep(0.10, 0.52, heat));
-        col = mix(col, vec3(1.0, 0.96, 0.78), smoothstep(0.54, 1.02, heat));
+        vec3 col = mix(vec3(0.68, 0.06, 0.01), vec3(1.0, 0.38, 0.03), smoothstep(0.08, 0.50, heat));
+        col = mix(col, vec3(1.0, 0.94, 0.72), smoothstep(0.54, 1.05, heat));
+        float blueBase = smoothstep(0.24, 0.05, y) * smoothstep(0.55, 0.08, dist) * smoothstep(0.45, 0.9, vIntensity);
+        col = mix(col, vec3(0.22, 0.52, 1.15), blueBase * 0.38);
 
-        float alpha = shape * smoothstep(0.0, 0.24, vLife) * 0.92;
+        float alpha = shape * smoothstep(0.0, 0.24, vLife) * 0.86;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col * (1.18 + heat * 0.55), alpha);
+        gl_FragColor = vec4(col * (1.05 + heat * 0.48), alpha);
       }
     `,
     transparent: true,
@@ -537,7 +496,8 @@ export function createInstancedFlameMaterial() {
 export function createInstancedSmokeMaterial(isSteam = false) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTime: { value: 0.0 }
+      uTime: { value: 0.0 },
+      uFireGlow: { value: 0.0 }
     },
     vertexShader: `
       attribute float aLife;
@@ -558,6 +518,7 @@ export function createInstancedSmokeMaterial(isSteam = false) {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform float uFireGlow;
       varying vec2 vUv;
       varying float vLife;
       varying float vSeed;
@@ -572,8 +533,17 @@ export function createInstancedSmokeMaterial(isSteam = false) {
         float mask = smoothstep(1.0, 0.14, r + (n - 0.5) * 0.56);
         float alpha = mask * smoothstep(0.0, 0.20, vLife) * smoothstep(1.0, 0.85, vLife) * vOpacity;
         if (alpha < 0.01) discard;
-        vec3 baseCol = ${isSteam ? 'vec3(0.90, 0.95, 0.99)' : 'vec3(0.085, 0.088, 0.105)'};
-        vec3 col = baseCol * (0.75 + 0.48 * n);
+
+        // Pseudo-3D spherical billow shading: moonlit key from upper-right + warm firelight under-scatter
+        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.65, p.y + (n - 0.5) * 0.55, sqrt(max(0.05, 1.0 - r * r))));
+        float keyLit = clamp(dot(billowN, normalize(vec3(0.38, 0.76, 0.52))) * 0.5 + 0.5, 0.0, 1.0);
+        float underLit = clamp(dot(billowN, vec3(0.0, -0.88, 0.45)), 0.0, 1.0);
+
+        vec3 baseCol = ${isSteam ? 'vec3(0.84, 0.91, 0.97)' : 'vec3(0.075, 0.080, 0.098)'};
+        vec3 col = baseCol * (0.62 + 0.58 * keyLit) * (0.78 + 0.36 * n);
+        ${isSteam
+          ? 'col += vec3(0.28, 0.14, 0.04) * underLit * uFireGlow * 0.35;'
+          : 'col += vec3(0.85, 0.28, 0.04) * underLit * uFireGlow * (0.35 + 0.45 * n) * smoothstep(0.2, 0.95, vLife);'}
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -585,7 +555,8 @@ export function createInstancedSmokeMaterial(isSteam = false) {
 export function createInstancedDustMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTime: { value: 0.0 }
+      uTime: { value: 0.0 },
+      uFireGlow: { value: 0.0 }
     },
     vertexShader: `
       attribute float aLife;
@@ -606,6 +577,7 @@ export function createInstancedDustMaterial() {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform float uFireGlow;
       varying vec2 vUv;
       varying float vLife;
       varying float vSeed;
@@ -621,9 +593,11 @@ export function createInstancedDustMaterial() {
         float mask = smoothstep(1.0, 0.12, r + (n - 0.5) * 0.62);
         float alpha = mask * smoothstep(0.0, 0.26, vLife) * smoothstep(1.0, 0.88, vLife) * vOpacity;
         if (alpha < 0.01) discard;
-        // Warm-grey pulverized gypsum / plaster / concrete dust palette with soft top lighting
-        float topShade = 0.72 + 0.32 * vUv.y;
-        vec3 dustCol = mix(vec3(0.46, 0.44, 0.41), vec3(0.76, 0.73, 0.69), n * 0.72 + fine * 0.28) * topShade;
+
+        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.5, p.y, sqrt(max(0.05, 1.0 - r * r))));
+        float keyLit = clamp(dot(billowN, normalize(vec3(0.38, 0.76, 0.52))) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 dustCol = mix(vec3(0.38, 0.36, 0.34), vec3(0.76, 0.73, 0.69), n * 0.72 + fine * 0.28) * (0.65 + 0.45 * keyLit);
+        dustCol += vec3(0.45, 0.16, 0.04) * clamp(-billowN.y, 0.0, 1.0) * uFireGlow * 0.35;
         gl_FragColor = vec4(dustCol, alpha);
       }
     `,
@@ -748,7 +722,7 @@ export function createInstancedSparkMaterial() {
         float flicker = 0.78 + 0.22 * sin(uTime * 22.0 + vSeed * 8.0);
         vec3 col = mix(vec3(1.0, 0.35, 0.02), vec3(1.0, 0.95, 0.72), smoothstep(0.25, 0.85, core));
         float alpha = core * smoothstep(0.0, 0.18, vLife) * 0.95;
-        gl_FragColor = vec4(col * (1.8 * flicker), alpha);
+        gl_FragColor = vec4(col * (1.85 * flicker), alpha);
       }
     `,
     transparent: true,
@@ -786,7 +760,6 @@ export function createCeilingSmokeLayerMaterial(seed = 0.0) {
 
       void main() {
         if (uSoot < 0.03) discard;
-        // Soft edge feathering inside the 8.0 x 0.55 x 5.5 smoke box
         float edgeX = smoothstep(4.0, 3.35, abs(vLocalPos.x));
         float edgeZ = smoothstep(2.75, 2.2, abs(vLocalPos.z));
         float vertNorm = clamp((vLocalPos.y + 0.275) / 0.55, 0.0, 1.0);
@@ -797,19 +770,18 @@ export function createCeilingSmokeLayerMaterial(seed = 0.0) {
         float n2 = fbm2D(p * 2.1 - vec2(uTime * 0.22, uTime * 0.16));
         float billow = n1 * 0.65 + n2 * 0.35;
 
-        vec3 sootCol = mix(vec3(0.04, 0.045, 0.06), vec3(0.11, 0.115, 0.135), billow);
-        // Warm firelight scattering along the billowing underside of the ceiling smoke layer
-        float underScatter = (1.0 - vertNorm) * smoothstep(0.32, 0.78, billow) * uFireGlow;
-        sootCol += vec3(0.95, 0.34, 0.06) * underScatter * 0.42;
+        vec3 sootCol = mix(vec3(0.035, 0.04, 0.055), vec3(0.11, 0.115, 0.135), billow);
+        float underScatter = (1.0 - vertNorm) * smoothstep(0.30, 0.78, billow) * uFireGlow;
+        sootCol += vec3(1.0, 0.36, 0.06) * underScatter * 0.52;
 
-        float alpha = edgeX * edgeZ * vertMask * (0.45 + 0.55 * billow) * min(0.68, uSoot * 0.68);
+        float alpha = edgeX * edgeZ * vertMask * (0.45 + 0.55 * billow) * min(0.70, uSoot * 0.70);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(sootCol, alpha);
       }
     `,
     transparent: true,
     depthWrite: false,
-    side: THREE.DoubleSide
+    side: THREE.FrontSide
   });
 }
 
@@ -855,7 +827,6 @@ export function createTornadoFunnelMaterial({ isOuter = false, seed = 0.0 } = {}
         if (uIntensity < 0.01) discard;
         float h = clamp(vUv.y, 0.0, 1.0);
 
-        // Seamless 360-degree helical coordinates (zero UV wrap seam)
         float theta1 = vUv.x * 6.2831853 + h * 9.5 - uTime * uSpinSpeed;
         vec2 p1 = vec2(cos(theta1), sin(theta1)) * (1.55 + h * 1.15);
         float n1 = fbm2D(p1 + vec2(h * 4.2 - uTime * 2.2, uSeed));
@@ -866,16 +837,12 @@ export function createTornadoFunnelMaterial({ isOuter = false, seed = 0.0 } = {}
 
         float ribbons = n1 * 0.62 + n2 * 0.38;
 
-        // Soft volumetric silhouette: dense inner core, feathered grazing edge
         vec3 N = normalize(vViewNormal);
         vec3 V = normalize(vViewPos);
         float ndotv = abs(dot(N, V));
         float softEdge = smoothstep(0.05, 0.62, ndotv);
-
-        // Smooth fade at ground touch-down and cloud-deck merge
         float endFade = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.86, 1.0, h));
 
-        // Stormy condensation funnel palette: dusty ground base -> brooding charcoal-slate -> lighter upper storm cloud
         vec3 dustCol = vec3(0.24, 0.21, 0.19);
         vec3 coreCol = vec3(0.20, 0.25, 0.32);
         vec3 cloudCol = vec3(0.36, 0.42, 0.50);
@@ -883,15 +850,12 @@ export function createTornadoFunnelMaterial({ isOuter = false, seed = 0.0 } = {}
         col = mix(col, cloudCol, smoothstep(0.45, 0.95, h));
         col *= (0.68 + 0.62 * ribbons);
 
-        // Waterspout sea-spray mist brightening
         col = mix(col, vec3(0.56, 0.74, 0.84) * (0.8 + 0.35 * ribbons), clamp(uWaterGlow * 0.55, 0.0, 0.55));
 
-        // Firenado incandescent swirling ember/flame veins when ingesting active fires
         float fireRibbons = smoothstep(0.42, 0.84, ribbons) * (1.0 - h * 0.45) * clamp(uFireGlow, 0.0, 1.0);
         vec3 fireCol = mix(vec3(1.0, 0.32, 0.04), vec3(1.0, 0.88, 0.45), smoothstep(0.55, 0.92, ribbons));
         col += fireCol * fireRibbons * 1.65;
 
-        // Storm lightning flash rim illumination
         col += vec3(0.75, 0.86, 1.0) * uLightning * (0.35 + 0.65 * (1.0 - ndotv)) * (0.4 + 0.6 * h);
 
         float alpha = softEdge * endFade * (0.36 + 0.72 * ribbons) * uOpacityScale * uIntensity;
@@ -936,7 +900,6 @@ export function createTornadoCloudCapMaterial(seed = 0.0) {
         float r = length(p);
         if (r > 1.0) discard;
 
-        // Swirl the mesocyclone cloud deck cyclonically
         float ang = atan(p.y, p.x) + (1.2 - r) * 2.6 - uTime * 1.45;
         vec2 swirlUv = vec2(cos(ang), sin(ang)) * (r * 2.6) + vec2(uSeed, -uSeed);
         float n1 = fbm2D(swirlUv + vec2(uTime * 0.25, -uTime * 0.18));
@@ -945,11 +908,8 @@ export function createTornadoCloudCapMaterial(seed = 0.0) {
 
         float radialFade = 1.0 - smoothstep(0.18, 1.0, r + (cloud - 0.5) * 0.28);
         vec3 col = mix(vec3(0.08, 0.11, 0.16), vec3(0.26, 0.31, 0.39), cloud);
-        // Dark eerie supercell wall-cloud core
         col = mix(col, vec3(0.05, 0.07, 0.10), (1.0 - smoothstep(0.0, 0.45, r)) * 0.55);
-        // Warm firenado under-glow on cloud belly
         col += vec3(0.95, 0.35, 0.05) * clamp(uFireGlow, 0.0, 1.0) * (1.0 - smoothstep(0.05, 0.75, r)) * cloud * 0.7;
-        // Internal sheet lightning flashes
         col += vec3(0.72, 0.85, 1.0) * uLightning * (0.4 + 0.6 * cloud) * 1.1;
 
         float alpha = radialFade * (0.48 + 0.52 * cloud) * 0.85 * uIntensity;
@@ -1083,7 +1043,6 @@ export function createFlashFloodWaveMaterial() {
         float n2 = fbm2D(flowUv * 2.35 - vec2(uTime * 1.8 * uDirection, sin(vWorldPos.x * 0.25)));
         float turb = n1 * 0.6 + n2 * 0.4;
 
-        // Silty, turbulent flash-flood water palette
         vec3 deepWater = vec3(0.04, 0.17, 0.24);
         vec3 murkyTeal = vec3(0.12, 0.33, 0.39);
         vec3 siltBrown = vec3(0.24, 0.28, 0.25);
@@ -1093,18 +1052,24 @@ export function createFlashFloodWaveMaterial() {
         vec3 baseCol = mix(murkyTeal, deepWater, depthMix);
         baseCol = mix(baseCol, siltBrown, smoothstep(0.35, 0.85, n1) * 0.36);
 
-        // Fresnel grazing sheen + churning crest whitewater foam
+        // Scene directional moonlight diffuse + crisp Blinn-Phong water specular + Fresnel
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 N = normalize(vApproxNormal + vec3((turb - 0.5) * 0.45, 0.0, (n2 - 0.5) * 0.45));
+        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
+        float ndotl = clamp(dot(N, L), 0.0, 1.0);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), 48.0);
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        baseCol += vec3(0.28, 0.44, 0.56) * fresnel * 0.55;
+
+        baseCol *= (0.65 + 0.55 * ndotl);
+        baseCol += vec3(0.28, 0.44, 0.56) * fresnel * 0.58 + vec3(0.85, 0.94, 1.0) * spec * 0.95;
 
         float crestFoam = smoothstep(0.18, 0.72, vCrest + turb * 0.42) * smoothstep(0.1, 0.45, vCrest);
         float streakFoam = smoothstep(0.68, 0.88, turb) * 0.55;
         float foam = clamp(crestFoam * 1.15 + streakFoam, 0.0, 1.0);
-        vec3 col = mix(baseCol, foamWhite, foam);
+        vec3 col = mix(baseCol, foamWhite * (0.78 + 0.28 * ndotl), foam);
 
-        float alpha = depthMask * mix(0.64, 0.9, clamp(vDepth * 0.55 + foam * 0.35, 0.0, 1.0));
+        float alpha = depthMask * mix(0.66, 0.92, clamp(vDepth * 0.55 + foam * 0.35, 0.0, 1.0));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -1146,12 +1111,10 @@ export function createSeismicFissureMaterial() {
         vec2 d = vWorldPos.xz - uEpicenter;
         float dist = length(d);
 
-        // Traveling Rayleigh surface wave rings sweeping across the street
         float waveArg = dist * 0.72 - uTime * 7.8;
         float ring = pow(0.5 + 0.5 * sin(waveArg), 5.0);
         float ringMask = smoothstep(32.0, 4.0, dist);
 
-        // Jagged ground fracture fissures along the neighborhood strip
         vec2 fp = vWorldPos.xz * 0.32;
         float n1 = abs(fbm2D(fp) * 2.0 - 1.0);
         float n2 = abs(fbm2D(fp * 2.1 + vec2(3.4, -1.9)) * 2.0 - 1.0);
@@ -1204,7 +1167,6 @@ export function createMeteorCoreMaterial() {
         vec3 V = normalize(vViewPos);
         float rim = pow(1.0 - max(dot(normalize(vNormal), V), 0.0), 1.8);
 
-        // Dark crusted meteor rock cracked open with HDR incandescent magma veins
         vec3 crust = vec3(0.14, 0.07, 0.04);
         vec3 magma = mix(vec3(1.6, 0.42, 0.04), vec3(2.8, 2.1, 1.1), smoothstep(0.5, 0.92, n));
         float crackMask = smoothstep(0.36, 0.72, n);
@@ -1243,7 +1205,7 @@ export function createMeteorTrailMaterial() {
       ${NOISE_2D_GLSL}
 
       void main() {
-        float h = clamp(vUv.y, 0.0, 1.0); // 0 = nose tip, 1 = tail end
+        float h = clamp(vUv.y, 0.0, 1.0);
         float theta = vUv.x * 6.2831853;
         vec2 p = vec2(cos(theta), sin(theta)) * 1.8 + vec2(h * 4.5 - uTime * 9.5, uTime * 2.2);
         float n = fbm2D(p);
