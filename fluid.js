@@ -486,11 +486,17 @@ export class FloorWaterSystem {
     const wetTex = this.wetnessData;
 
     let anyWet = false;
-    const visible = totalVolume > 0.005;
+    const breached = this.grid.breached;
+    let renderableVol = 0;
+    for (let i = 0; i < this.h.length; i++) {
+      const d = this.h[i];
+      if (!breached[i] || d > 0.002) renderableVol += d;
+    }
+    const visible = totalVolume > 0.005 && renderableVol > 0.005;
 
     for (let i = 0; i < this.h.length; i++) {
-      const depth = this.h[i];
-      const wVal = wetGrid[i];
+      const depth = breached[i] && this.h[i] <= 0.002 ? 0 : this.h[i];
+      const wVal = breached[i] ? 0 : wetGrid[i];
       if (wVal > 0.005) anyWet = true;
 
       const byteW = Math.min(255, Math.max(0, (wVal * 255) | 0));
@@ -504,7 +510,7 @@ export class FloorWaterSystem {
         this.depthAttr.setX(i, depth);
         flowArr[i * 2] = this.grid.vx[i];
         flowArr[i * 2 + 1] = this.grid.vz[i];
-        foamArr[i] = this.grid.foam[i];
+        foamArr[i] = breached[i] ? 0 : this.grid.foam[i];
 
         if (depth > 0.0004) {
           // Subtle live capillary micro-undulation on wet surface vertices
@@ -555,7 +561,8 @@ export class FloorWaterSystem {
       const frontDepth = this.frontSkirtGeom.attributes.aDepth;
       const lastRow = (nz - 1) * nx;
       for (let x = 0; x < nx; x++) {
-        const d = this.h[lastRow + x];
+        const idx = lastRow + x;
+        const d = breached[idx] ? 0 : this.h[idx];
         if (d > frontMax) frontMax = d;
         const topIdx = x * 2;
         const botIdx = topIdx + 1;
@@ -573,7 +580,8 @@ export class FloorWaterSystem {
       const leftPos = this.leftSkirtGeom.attributes.position;
       const leftDepth = this.leftSkirtGeom.attributes.aDepth;
       for (let z = 0; z < nz; z++) {
-        const d = this.h[z * nx];
+        const idx = z * nx;
+        const d = breached[idx] ? 0 : this.h[idx];
         if (d > leftMax) leftMax = d;
         const topIdx = z * 2;
         const botIdx = topIdx + 1;

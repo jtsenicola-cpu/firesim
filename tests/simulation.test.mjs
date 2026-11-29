@@ -490,6 +490,100 @@ test('breached exterior walls increase compartment ventilation and oxygen inflow
   assert.ok(breachedTemps[0] < sealedTemps[0] - 25, 'Breached exterior walls must vent compartment heat faster');
 });
 
+test('fully breached floor drains water completely to zero with no floating residual film or wetness', () => {
+  const upper = new WaterGrid();
+  const lower = new WaterGrid();
+
+  upper.addWaterAt(-1.2, 0.2, 0.45);
+  upper.addWaterAt(2.8, 1.5, 0.25);
+  const startVol = upper.getTotalVolume();
+
+  // Breach the entire upper floor slab
+  upper.setBreachedRect(-upper.width, upper.width, -upper.depth, upper.depth);
+  for (let i = 0; i < 80; i++) {
+    upper.step(0.03, lower, 22);
+    lower.step(0.03, null, 22);
+  }
+
+  assertFiniteGrid(upper);
+  assertFiniteGrid(lower);
+  assert.equal(upper.getTotalVolume(), 0, 'Fully breached upper floor must drain to exact zero with no floating film');
+  assert.equal(upper.getAverageWetness(), 0, 'Breached upper floor must have zero residual wetness');
+  assert.ok(Math.abs(lower.getTotalVolume() - startVol) < 1e-3, `Lower floor must catch all drained volume: ${startVol} -> ${lower.getTotalVolume()}`);
+});
+
+test('stepStructuralIntegrity distinguishes full floor collapse from localized collapse and reports collapse reason', () => {
+  const localBlocks = [
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -3.5, y: 1.4, z: 0 } },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 3.5, y: 1.4, z: 0 } },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 3.5, y: 1.4, z: 2.0 } },
+    { id: 3, floor: 1, isLoadBearing: false, isSlab: true, integrity: 1.0, destroyed: false, origPos: { x: -3.2, y: 2.7, z: 0 } },
+    { id: 4, floor: 1, isLoadBearing: false, isSlab: true, integrity: 1.0, destroyed: false, origPos: { x: 3.2, y: 2.7, z: 0 } }
+  ];
+  const localEvents = [];
+  const reasons = [];
+  damageBlock(localBlocks[0], 1.0);
+  stepStructuralIntegrity({
+    dt: 0.016,
+    blocks: localBlocks,
+    floorTemps: [22, 22, 22],
+    numFloors: 3,
+    onBlockDestroyed: (_b, reason) => reasons.push(reason),
+    onFloorCollapse: (f, isFullFloor) => localEvents.push({ f, isFullFloor })
+  });
+  assert.deepEqual(localEvents, [{ f: 1, isFullFloor: false }]);
+  assert.deepEqual(reasons, ['collapse']);
+
+  const fullEvents = [];
+  damageBlock(localBlocks[1], 1.0);
+  stepStructuralIntegrity({
+    dt: 0.016,
+    blocks: localBlocks,
+    floorTemps: [22, 22, 22],
+    numFloors: 3,
+    onFloorCollapse: (f, isFullFloor) => fullEvents.push({ f, isFullFloor })
+  });
+  assert.deepEqual(fullEvents, [{ f: 1, isFullFloor: true }]);
+});
+
+test('upper load-bearing wall over stairwell cutout collapses when lower wall beneath it is destroyed', () => {
+  const blocks = [
+    // Floor 0 back walls remain intact (4/7 >= 0.42), right walls under stairwell are destroyed
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -3.075, y: 1.4, z: -2.85 } },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -1.025, y: 1.4, z: -2.85 } },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 1.025, y: 1.4, z: -2.85 } },
+    { id: 3, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 3.075, y: 1.4, z: -2.85 } },
+    { id: 4, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 1.4, z: -1.93 } },
+    { id: 5, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 1.4, z: 0.0 } },
+    { id: 6, floor: 0, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 1.4, z: 1.93 } },
+    // Floor 1 slabs (stairwell cutout is x > 2.1, z < 0.6)
+    { id: 7, floor: 1, isLoadBearing: false, isSlab: true, width: 6.2, depth: 5.8, integrity: 1.0, destroyed: false, origPos: { x: -1.0, y: 2.71, z: 0 } },
+    { id: 8, floor: 1, isLoadBearing: false, isSlab: true, width: 2.0, depth: 2.3, integrity: 1.0, destroyed: false, origPos: { x: 3.1, y: 2.71, z: 1.75 } },
+    // Floor 1 upper right walls over stairwell cutout & back wall supported on mainSlab
+    { id: 9, floor: 1, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 4.2, z: -1.93 } },
+    { id: 10, floor: 1, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 4.2, z: 0.0 } },
+    { id: 11, floor: 1, isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -1.025, y: 4.2, z: -2.85 } }
+  ];
+
+  // Destroy all 3 Floor 0 right walls
+  damageBlock(blocks[4], 1.0);
+  damageBlock(blocks[5], 1.0);
+  damageBlock(blocks[6], 1.0);
+
+  stepStructuralIntegrity({
+    dt: 0.016,
+    blocks,
+    floorTemps: [22, 22, 22],
+    numFloors: 3
+  });
+
+  assert.equal(blocks[8].destroyed, true, 'Unsupported front landing must collapse');
+  assert.equal(blocks[9].destroyed, true, 'Upper right wall over stairwell cutout must not float');
+  assert.equal(blocks[10].destroyed, true, 'Upper right wall over stairwell cutout must not float');
+  assert.equal(blocks[7].destroyed, false, 'Main slab supported by intact back walls stays intact');
+  assert.equal(blocks[11].destroyed, false, 'Upper back wall directly above intact lower back wall stays intact');
+});
+
 
 
 

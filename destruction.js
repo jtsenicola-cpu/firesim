@@ -6,6 +6,7 @@
 export const COLLAPSE_HEAT_THRESHOLD = 460;
 export const SUPPORT_RATIO_THRESHOLD = 0.42;
 export const LOCAL_SUPPORT_SPAN = 3.8;
+export const DIRECT_WALL_SPAN = 0.75;
 
 /**
  * Applies localized damage to a structural block/panel.
@@ -135,7 +136,7 @@ export function stepStructuralIntegrity({
         }
       }
       if (triggeredNewCollapse && onFloorCollapse) {
-        onFloorCollapse(f + 1 < numFloors ? f + 1 : f);
+        onFloorCollapse(f + 1 < numFloors ? f + 1 : f, true);
       }
       break;
     } else if (hasSpatialWalls && totalSupport[f] > 0) {
@@ -149,11 +150,43 @@ export function stepStructuralIntegrity({
         const bPos = b.origPos ?? b.mesh?.position;
         if (!bPos) continue;
         let hasLocalSupport = false;
+        let hasDirectWallBelow = false;
         for (let k = 0; k < intactWallsOnF.length; k++) {
           const wp = intactWallsOnF[k];
-          if (Math.hypot(bPos.x - wp.x, bPos.z - wp.z) <= LOCAL_SUPPORT_SPAN) {
+          const dist = Math.hypot(bPos.x - wp.x, bPos.z - wp.z);
+          if (dist <= DIRECT_WALL_SPAN) {
+            hasDirectWallBelow = true;
             hasLocalSupport = true;
             break;
+          }
+          if (dist <= LOCAL_SUPPORT_SPAN) {
+            hasLocalSupport = true;
+          }
+        }
+        // A vertical load-bearing wall on an upper floor cannot hover over an open cutout
+        // (such as a stairwell) if no wall directly supports it below and no intact slab sits under it.
+        if (hasLocalSupport && b.isLoadBearing && !hasDirectWallBelow) {
+          let hasSpatialSlabsOnFloor = false;
+          let hasIntactSlabUnderWall = false;
+          for (let s = 0; s < blocks.length; s++) {
+            const slab = blocks[s];
+            if (!slab.isSlab || slab.isRoof || slab.floor !== b.floor) continue;
+            const sPos = slab.origPos ?? slab.mesh?.position;
+            const sw = slab.width;
+            const sd = slab.depth;
+            if (!sPos || !sw || !sd) continue;
+            hasSpatialSlabsOnFloor = true;
+            if (slab.destroyed || slab.collapsing) continue;
+            if (
+              Math.abs(bPos.x - sPos.x) <= sw * 0.5 + 0.12 &&
+              Math.abs(bPos.z - sPos.z) <= sd * 0.5 + 0.12
+            ) {
+              hasIntactSlabUnderWall = true;
+              break;
+            }
+          }
+          if (hasSpatialSlabsOnFloor && !hasIntactSlabUnderWall) {
+            hasLocalSupport = false;
           }
         }
         if (!hasLocalSupport) {
@@ -162,7 +195,7 @@ export function stepStructuralIntegrity({
         }
       }
       if (triggeredLocal && onFloorCollapse) {
-        onFloorCollapse(f + 1 < numFloors ? f + 1 : f);
+        onFloorCollapse(f + 1 < numFloors ? f + 1 : f, false);
       }
     }
   }

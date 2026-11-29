@@ -22,6 +22,8 @@ export function buildBuilding(scene) {
   const smokeLayers = [];
   const structuralBlocks = [];
   const floorTrims = [];
+  const floorMainSlabBlocks = [];
+  const floorLandingBlocks = [];
   let blockId = 0;
 
   const woodTex = createWoodTextures('oak', [3, 2]);
@@ -30,6 +32,7 @@ export function buildBuilding(scene) {
   const cardboardTex = createCardboardTexture();
   const metalTex = createBrushedMetalTexture('#1e293b');
   const plasterTex = createPlasterTextures();
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 });
 
   for (let f = 0; f < NUM_FLOORS; f++) {
     const baseY = f * FLOOR_HEIGHT;
@@ -51,8 +54,9 @@ export function buildBuilding(scene) {
     mainSlab.castShadow = true;
     mainSlab.receiveShadow = true;
     scene.add(mainSlab);
+    let slabBlock = null;
     if (f > 0) {
-      const slabBlock = {
+      slabBlock = {
         id: blockId++, floor: f, isLoadBearing: false, isSlab: true,
         width: 6.2, height: 0.18, depth: 5.8,
         integrity: 1.0, destroyed: false, mesh: mainSlab, origPos: mainSlab.position.clone(), color: 0x7c5332
@@ -60,14 +64,16 @@ export function buildBuilding(scene) {
       mainSlab.userData.structuralBlock = slabBlock;
       structuralBlocks.push(slabBlock);
     }
+    floorMainSlabBlocks[f] = slabBlock;
 
     const frontLanding = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.18, 2.3), slabMat);
     frontLanding.position.set(3.1, baseY - 0.09, 1.75);
     frontLanding.castShadow = true;
     frontLanding.receiveShadow = true;
     scene.add(frontLanding);
+    let landBlock = null;
     if (f > 0) {
-      const landBlock = {
+      landBlock = {
         id: blockId++, floor: f, isLoadBearing: false, isSlab: true,
         width: 2.0, height: 0.18, depth: 2.3,
         integrity: 1.0, destroyed: false, mesh: frontLanding, origPos: frontLanding.position.clone(), color: 0x7c5332
@@ -75,6 +81,7 @@ export function buildBuilding(scene) {
       frontLanding.userData.structuralBlock = landBlock;
       structuralBlocks.push(landBlock);
     }
+    floorLandingBlocks[f] = landBlock;
 
     if (f === 0) {
       // Solid ground under stairwell
@@ -84,13 +91,25 @@ export function buildBuilding(scene) {
       scene.add(stairBase);
     } else {
       // Flammable wooden staircase flights + handrail connecting floor f-1 to floor f
-      const stairSegments = addStaircase(scene, 3.0, baseY - FLOOR_HEIGHT, -0.8, FLOOR_HEIGHT, f - 1, walnutTex);
+      const lowerSupports = [floorMainSlabBlocks[f - 1], floorLandingBlocks[f - 1]].filter(Boolean);
+      if (f > 1 && landBlock) lowerSupports.push(landBlock);
+      const stairSegments = addStaircase(
+        scene,
+        3.0,
+        baseY - FLOOR_HEIGHT,
+        -0.8,
+        FLOOR_HEIGHT,
+        f - 1,
+        walnutTex,
+        lowerSupports,
+        landBlock
+      );
       flammables.push(...stairSegments);
     }
 
     floorSurfaces.push({ floor: f, uniforms: slabUniforms, isFloorSlab: true });
 
-    // 2. Textured Plaster Walls + Baseboards
+    // 2. Textured Plaster Walls + Per-Panel Baseboards (vanish cleanly with their wall panel)
     const wallMat = new THREE.MeshStandardMaterial({
       map: plasterTex.map,
       bumpMap: plasterTex.bumpMap,
@@ -110,15 +129,22 @@ export function buildBuilding(scene) {
       { x: 3.075, w: 2.05 }
     ];
     const floorBackPanels = [];
+    const thisFloorTrims = [];
     for (const seg of backSegments) {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(seg.w - 0.03, FLOOR_HEIGHT, 0.16), wallMat);
+      const panelW = seg.w - 0.03;
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW, FLOOR_HEIGHT, 0.16), wallMat);
       panel.position.set(seg.x, baseY + FLOOR_HEIGHT / 2, -2.85);
       panel.castShadow = true;
       panel.receiveShadow = true;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.14, 0.04), trimMat);
+      trim.position.set(0, -FLOOR_HEIGHT / 2 + 0.07, 0.10);
+      trim.userData.noRaycast = true;
+      panel.add(trim);
+      thisFloorTrims.push(trim);
       scene.add(panel);
       const b = {
         id: blockId++, floor: f, isLoadBearing: true, isSlab: false,
-        width: seg.w - 0.03, height: FLOOR_HEIGHT, depth: 0.16,
+        width: panelW, height: FLOOR_HEIGHT, depth: 0.16,
         integrity: 1.0, destroyed: false, mesh: panel,
         origPos: panel.position.clone(), color: 0xd1d6de
       };
@@ -133,29 +159,27 @@ export function buildBuilding(scene) {
       { z: 1.93, d: 1.93 }
     ];
     for (const seg of rightSegments) {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.16, FLOOR_HEIGHT, seg.d - 0.03), wallMat);
+      const panelD = seg.d - 0.03;
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.16, FLOOR_HEIGHT, panelD), wallMat);
       panel.position.set(4.05, baseY + FLOOR_HEIGHT / 2, seg.z);
       panel.castShadow = true;
       panel.receiveShadow = true;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, panelD), trimMat);
+      trim.position.set(-0.10, -FLOOR_HEIGHT / 2 + 0.07, 0);
+      trim.userData.noRaycast = true;
+      panel.add(trim);
+      thisFloorTrims.push(trim);
       scene.add(panel);
       const b = {
         id: blockId++, floor: f, isLoadBearing: true, isSlab: false,
-        width: 0.16, height: FLOOR_HEIGHT, depth: seg.d - 0.03,
+        width: 0.16, height: FLOOR_HEIGHT, depth: panelD,
         integrity: 1.0, destroyed: false, mesh: panel,
         origPos: panel.position.clone(), color: 0xd1d6de
       };
       panel.userData.structuralBlock = b;
       structuralBlocks.push(b);
     }
-
-    // Baseboard trim
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 });
-    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(8.1, 0.14, 0.04), trimMat);
-    backTrim.position.set(0, baseY + 0.07, -2.75);
-    const rightTrim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 5.7), trimMat);
-    rightTrim.position.set(3.95, baseY + 0.07, 0);
-    scene.add(backTrim, rightTrim);
-    floorTrims.push([backTrim, rightTrim]);
+    floorTrims.push(thisFloorTrims);
 
     // 3. Back Wall Window with Glass Pane (shatters at high heat, falls if back wall breaks)
     const winObj = createWindow(scene, -1.2, baseY + 1.45, -2.76, f);
@@ -197,7 +221,7 @@ export function buildBuilding(scene) {
       const consolePlant = createPottedPlant(scene, 0.65, baseY + 0.78, 0.55, f, 0.6, consoleTable);
       const runnerRug = createRunnerRug(scene, 1.45, baseY, 1.15, f);
       const entryBoxes = createDetailedCrates(scene, 2.75, baseY, 0.95, f, 'Entryway Boxes', 0.65, cardboardTex);
-      const wallArt = createWallArt(scene, 0.55, baseY + 1.65, -2.74, f, 'Framed Painting', '#0284c7', '#f97316');
+      const wallArt = createWallArt(scene, 0.55, baseY + 1.65, -2.74, f, 'Framed Painting', '#0284c7', '#f97316', floorBackPanels[2]);
       flammables.push(
         sofa, table, rug, bookStack, coffeeMug, bookshelf, plant,
         tvStand, tv, floorLamp, consoleTable, consolePlant, runnerRug, entryBoxes, wallArt
@@ -221,7 +245,7 @@ export function buildBuilding(scene) {
       const laundry = createLaundryBasket(scene, -3.05, baseY, 1.95, f);
       const landingBench = createWoodenBench(scene, 2.55, baseY, 1.85, f, walnutTex);
       const hallShelf = createBookshelf(scene, 1.85, baseY, -2.15, f, walnutTex);
-      const poster = createWallArt(scene, 0.65, baseY + 1.65, -2.74, f, 'Wall Poster', '#14b8a6', '#eab308');
+      const poster = createWallArt(scene, 0.65, baseY + 1.65, -2.74, f, 'Wall Poster', '#14b8a6', '#eab308', floorBackPanels[2]);
       flammables.push(
         bed, bedRug, desk, monitor, keyboard, officeChair, nightstand,
         lamp, dresser, laundry, landingBench, hallShelf, poster
@@ -267,7 +291,7 @@ export function buildBuilding(scene) {
   return { flammables, floorSurfaces, windows, smokeLayers, structuralBlocks, floorTrims };
 }
 
-function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex) {
+function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex, lowerSupportBlocks = [], upperSupportBlock = null) {
   const steps = 10;
   const dy = height / steps;
   const dz = 2.4 / steps;
@@ -307,14 +331,17 @@ function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex) {
     floor: lowerFloor,
     map: woodTex.map,
     bumpMap: woodTex.bumpMap,
-    roughness: 0.6
+    roughness: 0.6,
+    supportBlocks: lowerSupportBlocks
   });
   const upperNode = makeFlammableNode(scene, upperGroup, {
     name: `Stairs F${lowerFloor + 1} Upper`,
     floor: lowerFloor + 1,
     map: woodTex.map,
     bumpMap: woodTex.bumpMap,
-    roughness: 0.6
+    roughness: 0.6,
+    supportedBy: lowerNode,
+    supportBlock: upperSupportBlock
   });
   return [lowerNode, upperNode];
 }
@@ -419,6 +446,8 @@ function makeFlammableNode(scene, group, opts) {
     wetness: 0.0,
     burning: false,
     supportedBy: opts.supportedBy ?? null,
+    supportBlock: opts.supportBlock ?? null,
+    supportBlocks: opts.supportBlocks ?? null,
     isHanging: opts.isHanging ?? false,
     swingAngle: 0,
     swingVel: 0,
@@ -663,7 +692,7 @@ function createPottedPlant(scene, x, y, z, floor, scale = 1.0, supportedBy = nul
   return makeFlammableNode(scene, g, { name: 'Potted Plant', floor, map: createFoliageTexture(), roughness: 0.7, supportedBy });
 }
 
-function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB = '#f97316') {
+function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB = '#f97316', supportBlock = null) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   const frame = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.64, 0.04));
@@ -672,7 +701,8 @@ function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB
     name,
     floor,
     map: createModernArtTexture('#f8fafc', accentA, accentB),
-    roughness: 0.4
+    roughness: 0.4,
+    supportBlock
   });
 }
 

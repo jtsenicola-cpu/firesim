@@ -56,10 +56,13 @@ export class PhysicsWorld {
 
   syncStaticBlocks(blocks) {
     if (!this.world) return;
+    let removedMinY = Infinity;
     for (const block of blocks) {
       const existing = this.staticBlockBodies.get(block.id);
       if (block.destroyed) {
         if (existing) {
+          const t = existing.translation();
+          if (t.y < removedMinY) removedMinY = t.y;
           this.world.removeRigidBody(existing);
           this.staticBlockBodies.delete(block.id);
         }
@@ -98,6 +101,31 @@ export class PhysicsWorld {
           true
         );
       }
+    }
+    if (removedMinY < Infinity) {
+      this.wakeBodiesAbove(removedMinY - 0.5);
+    }
+  }
+
+  wakeBodiesAbove(minY = -Infinity) {
+    if (!this.ready || !this.world) return;
+    for (const body of this.dynamicBodies.values()) {
+      if (body.translation().y >= minY) {
+        body.wakeUp();
+      }
+    }
+  }
+
+  nudgeDynamicBody(id, linVel, angVel = null) {
+    if (!this.ready || !this.world || id == null) return;
+    const body = this.dynamicBodies.get(id);
+    if (!body) return;
+    body.wakeUp();
+    if (linVel) {
+      body.setLinvel({ x: linVel.x, y: linVel.y, z: linVel.z }, true);
+    }
+    if (angVel) {
+      body.setAngvel({ x: angVel.x, y: angVel.y, z: angVel.z }, true);
     }
   }
 
@@ -161,8 +189,10 @@ export class PhysicsWorld {
     if (!this.world || id == null) return;
     const body = this.fixedBodies.get(id);
     if (body) {
+      const y = body.translation().y;
       this.world.removeRigidBody(body);
       this.fixedBodies.delete(id);
+      this.wakeBodiesAbove(y - 0.5);
     }
   }
 

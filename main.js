@@ -456,15 +456,43 @@ function getSupportingFloorY(x, y, z) {
   return 0.0;
 }
 
-function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
+function isObjectVisible(obj) {
+  let cur = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function hasStableSlabSupport(x, floor, z) {
+  if (floor === 0) return true;
+  if (x > 2.1 && z < 0.6) return false;
+  const isLanding = x > 2.1 && z >= 0.6;
+  const slab = structuralBlocks.find((b) =>
+    b.isSlab && !b.isRoof && b.floor === floor && (isLanding ? b.width < 3.0 : b.width > 3.0)
+  );
+  return Boolean(slab && !slab.destroyed && !slab.collapsing);
+}
+
+function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason = 'breach') {
   block.mesh.visible = false;
+  block.mesh.userData.noRaycast = true;
+  block.mesh.traverse((child) => {
+    child.userData.noRaycast = true;
+  });
   const center = block.mesh.position;
+  const orig = block.origPos ?? center;
   const w = block.width ?? 1.8;
   const h = block.height ?? 2.4;
   const d = block.depth ?? 0.2;
 
-  // 1. Wake up any settled rubble/remnants at or above this block's floor so nothing ever floats
-  const wakeY = block.floor * FLOOR_HEIGHT - 0.1;
+  // Remove this block's static Rapier collider immediately before spawning dynamic fracture pieces
+  physics.syncStaticBlocks(structuralBlocks);
+
+  // 1. Wake up any settled rubble/remnants & sleeping Rapier bodies at or above this block's floor
+  const wakeY = block.floor * FLOOR_HEIGHT - 0.35;
+  physics.wakeBodiesAbove(wakeY);
   for (const r of rubbleChunks) {
     if (r.pos.y >= wakeY) r.settled = false;
   }
@@ -472,17 +500,27 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
     if (rem.mesh.position.y >= wakeY) {
       rem.settled = false;
       rem.spin.set((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3);
+      // Knock any wall stumps on a destroyed upper slab inward off the lower wall top so they never perch
+      if (block.isSlab && !block.isRoof && rem.isStump && rem.floor === block.floor) {
+        const pushX = rem.mesh.position.x > 3.5 ? -1.4 : (Math.random() - 0.5) * 0.5;
+        const pushZ = rem.mesh.position.z < -2.3 ? 1.4 : (Math.random() - 0.5) * 0.5;
+        const pushVel = new THREE.Vector3(pushX, -0.8, pushZ);
+        const pushSpin = new THREE.Vector3((Math.random() - 0.5) * 3.5, (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 3.5);
+        rem.vel.copy(pushVel);
+        rem.spin.copy(pushSpin);
+        physics.nudgeDynamicBody(rem.bodyId, pushVel, pushSpin);
+      }
     }
   }
 
-  const floorSupported = block.floor === 0 || getSupportingFloorY(center.x, block.floor * FLOOR_HEIGHT + 0.1, center.z) >= block.floor * FLOOR_HEIGHT - 0.05;
-  if (!block.isSlab && floorSupported) {
+  const floorSupported = hasStableSlabSupport(orig.x, block.floor, orig.z);
+  if (!block.isSlab && reason !== 'collapse' && floorSupported) {
     const stumpH = 0.25 + Math.random() * 0.28;
     const stump = new THREE.Mesh(
       new THREE.BoxGeometry(w, stumpH, d),
       new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.92 })
     );
-    stump.position.set(center.x, block.floor * FLOOR_HEIGHT + stumpH / 2, center.z);
+    stump.position.set(orig.x, block.floor * FLOOR_HEIGHT + stumpH / 2, orig.z);
     stump.rotation.z = (Math.random() - 0.5) * 0.08;
     stump.castShadow = true;
     stump.receiveShadow = true;
@@ -498,41 +536,53 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
       mesh: stump,
       bodyId: stumpBodyId,
       floor: block.floor,
+      isStump: true,
       halfH: stumpH / 2,
       vel: new THREE.Vector3(),
       spin: new THREE.Vector3(),
       settled: stumpBodyId == null
     });
   } else if (block.isSlab) {
-    // Mark slab footprint as breached so water pours down as a waterfall onto the floor below
+    // Mark slab footprint as breached so water drains cleanly onto the floor below with zero floating film
     if (!block.isRoof && waterFloors[block.floor]) {
-      waterFloors[block.floor].setBreachedRect(
-        center.x - w * 0.5,
-        center.x + w * 0.5,
-        center.z - d * 0.5,
-        center.z + d * 0.5
+      const wf = waterFloors[block.floor];
+      wf.setBreachedRect(
+        orig.x - w * 0.5 - 0.08,
+        orig.x + w * 0.5 + 0.08,
+        orig.z - d * 0.5 - 0.08,
+        orig.z + d * 0.5 + 0.08
       );
+      const anySlabLeft = structuralBlocks.some(
+        (b) => b.isSlab && !b.isRoof && b.floor === block.floor && !b.destroyed
+      );
+      if (!anySlabLeft) {
+        wf.setBreachedRect(-wf.width, wf.width, -wf.depth, wf.depth);
+      }
     }
     if (!block.isRoof && smokeLayers[block.floor]) {
       smokeLayers[block.floor].mesh.visible = false;
     }
-    // Break collapsed floor slabs and roof into 4 large falling slab sections (zero floating ledges)
+    // Break collapsed floor slabs and roof into 4 falling sections inset away from lower walls so nothing snags
     const slabSectionMat = new THREE.MeshStandardMaterial({
       color: block.isRoof ? block.color : 0x8b5a2b,
       roughness: 0.88
     });
-    const qw = w * 0.48;
-    const qd = d * 0.48;
+    const qw = w * 0.40;
+    const qd = d * 0.40;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const section = new THREE.Mesh(new THREE.BoxGeometry(qw, h, qd), slabSectionMat);
-        section.position.set(center.x + sx * (w * 0.25), center.y, center.z + sz * (d * 0.25));
+        const px = Math.min(orig.x + sx * (w * 0.23), 3.88 - qw * 0.5);
+        const pz = Math.max(orig.z + sz * (d * 0.23), -2.68 + qd * 0.5);
+        section.position.set(px, orig.y - 0.04, pz);
         section.castShadow = true;
         section.receiveShadow = true;
         section.userData.noRaycast = true;
         scene.add(section);
-        const secVel = new THREE.Vector3(sx * (0.4 + Math.random() * 0.6), -0.5, sz * (0.4 + Math.random() * 0.6));
-        const secSpin = new THREE.Vector3((Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 1.1);
+        const inwardX = px + qw * 0.5 > 3.2 ? -(0.45 + Math.random() * 0.4) : sx * (0.25 + Math.random() * 0.35);
+        const inwardZ = pz - qd * 0.5 < -1.8 ? (0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35);
+        const secVel = new THREE.Vector3(inwardX, -1.2, inwardZ);
+        const secSpin = new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.8);
         const secBodyId = physics.addDynamicBox({
           pos: section.position,
           quat: section.quaternion,
@@ -558,11 +608,12 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
     if (!block.isRoof) {
       for (const b of structuralBlocks) {
         if (!b.destroyed && b.isLoadBearing && b.floor === block.floor) {
-          const sy = getSupportingFloorY(b.mesh.position.x, block.floor * FLOOR_HEIGHT + 0.1, b.mesh.position.z);
+          const bp = b.origPos ?? b.mesh.position;
+          const sy = getSupportingFloorY(bp.x, block.floor * FLOOR_HEIGHT + 0.1, bp.z);
           if (sy < block.floor * FLOOR_HEIGHT - 0.1) {
             b.integrity = 0;
             b.destroyed = true;
-            spawnBlockFracture(b);
+            spawnBlockFracture(b, null, null, 'collapse');
           }
         }
       }
@@ -572,14 +623,17 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null) {
   // 2. Spawn persistent volumetric rubble chunks across the full block dimensions (batched in InstancedMesh)
   const count = block.isSlab ? 24 : 14;
   for (let i = 0; i < count; i++) {
-    const pos = new THREE.Vector3(
-      center.x + (Math.random() - 0.5) * w * 0.9,
-      center.y + (Math.random() - 0.5) * h * 0.9,
-      center.z + (Math.random() - 0.5) * d * 0.9
-    );
     const sx = block.isSlab ? (1.8 + Math.random() * 2.2) : (0.6 + Math.random() * 1.2);
     const sy = block.isSlab ? (0.45 + Math.random() * 0.35) : (0.4 + Math.random() * 0.9);
     const sz = block.isSlab ? (1.6 + Math.random() * 2.0) : (0.6 + Math.random() * 1.1);
+    let rx = orig.x + (Math.random() - 0.5) * w * 0.88;
+    const ry = orig.y + (Math.random() - 0.5) * h * 0.85;
+    let rz = orig.z + (Math.random() - 0.5) * d * 0.88;
+    if (block.isSlab) {
+      rx = Math.min(rx, 3.88 - 0.14 * sx);
+      rz = Math.max(rz, -2.68 + 0.12 * sz);
+    }
+    const pos = new THREE.Vector3(rx, ry, rz);
     const scale = new THREE.Vector3(sx, sy, sz);
     _rubbleEuler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
     const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
@@ -751,13 +805,13 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
     }
   } else if (tool === 'breach') {
     const hits = raycaster.intersectObjects(scene.children, true)
-      .filter((h) => !h.object.userData.noRaycast && h.object.userData.structuralBlock);
+      .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast && h.object.userData.structuralBlock && !h.object.userData.structuralBlock.destroyed);
     if (hits.length > 0) {
       const hit = hits[0];
       const block = hit.object.userData.structuralBlock;
       const fractured = damageBlock(block, 0.35 * dtScale);
       if (fractured) {
-        spawnBlockFracture(block, hit.point, raycaster.ray.direction);
+        spawnBlockFracture(block, hit.point, raycaster.ray.direction, 'breach');
         physics.applyImpulseAtPoint(hit.point, 2.8, 1.85, 0.4);
         addCameraShake(0.24);
         for (let i = 0; i < 5; i++) {
@@ -785,7 +839,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
     }
   } else if (tool === 'water') {
     const hits = raycaster.intersectObjects(scene.children, true)
-      .filter((h) => !h.object.userData.noRaycast);
+      .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast);
     if (hits.length > 0) {
       const hit = hits[0];
       const pt = hit.point;
@@ -1271,8 +1325,14 @@ function stepSimulation(dt, elapsed) {
   });
 
   for (const item of flammables) {
-    // Check supporting furniture collapse (#4), missing floor slab beneath object, or hanging strap failure
+    // Check supporting furniture collapse (#4), destroyed wall/landing supportBlock, missing floor slab, or hanging strap/roof failure
     if (item.supportedBy && !item.fallen && (item.supportedBy.fuel < 0.32 || item.supportedBy.fallen)) {
+      item.fallen = true;
+    }
+    if (item.supportBlock && !item.fallen && item.supportBlock.destroyed) {
+      item.fallen = true;
+    }
+    if (item.supportBlocks && !item.fallen && item.supportBlocks.some((b) => b.destroyed)) {
       item.fallen = true;
     }
     if (!item.fallen && !item.supportedBy && !item.isHanging && !item.name.startsWith('Stairs ') && item.floor > 0) {
@@ -1282,7 +1342,7 @@ function stepSimulation(dt, elapsed) {
       }
     }
     if (item.isHanging && !item.fallen) {
-      if (item.fuel < 0.38 || (item.thermalChar ?? 0) > 0.65) {
+      if (item.fuel < 0.38 || (item.thermalChar ?? 0) > 0.65 || !hasCeilingAbove(item.group.position.x, item.floor, item.group.position.z)) {
         item.fallen = true;
       } else {
         const draft = (floorTemps[item.floor] > 80 ? Math.sin(elapsed * 3.1) * 0.45 : 0);
@@ -1491,11 +1551,15 @@ function stepSimulation(dt, elapsed) {
       }
     }
 
-    // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter
+    // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter (hidden when floor/ceiling is breached)
     const sl = smokeLayers[f];
     if (sl) {
       const soot = floorSoot[f];
-      sl.mesh.visible = soot > 0.04;
+      const floorIntact = f === 0 || structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f && !b.destroyed);
+      const ceilingIntact = f === NUM_FLOORS - 1
+        ? structuralBlocks.some((b) => b.isRoof && !b.destroyed)
+        : structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f + 1 && !b.destroyed);
+      sl.mesh.visible = soot > 0.04 && floorIntact && ceilingIntact;
       if (sl.mat.uniforms) {
         sl.mat.uniforms.uTime.value = elapsed;
         sl.mat.uniforms.uSoot.value = soot;
@@ -1539,18 +1603,26 @@ function stepSimulation(dt, elapsed) {
     floorTemps,
     numFloors: NUM_FLOORS,
     stagedCollapse: true,
-    onBlockDestroyed: (block) => {
-      spawnBlockFracture(block);
+    onBlockDestroyed: (block, reason) => {
+      spawnBlockFracture(block, null, null, reason);
       spawnParticle('steam', block.mesh.position.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.5, 1.0, (Math.random() - 0.5) * 1.5), block.floor, 1.1);
     },
-    onFloorCollapse: (f) => {
+    onFloorCollapse: (f, isFullFloor = true) => {
       audio.playCollapseRumble();
       addCameraShake(0.55);
-      for (let cf = f; cf < NUM_FLOORS; cf++) {
-        if (floorTrims[cf]) floorTrims[cf].forEach((t) => { t.visible = false; });
-      }
-      for (const item of flammables) {
-        if (item.floor >= f) item.fallen = true;
+      if (isFullFloor) {
+        for (let cf = f; cf < NUM_FLOORS; cf++) {
+          if (floorTrims[cf]) floorTrims[cf].forEach((t) => { t.visible = false; });
+        }
+        for (const item of flammables) {
+          if (item.floor >= f) {
+            item.fallen = true;
+            if (item.fixedBodyId != null) {
+              physics.removeFixedBody(item.fixedBodyId);
+              item.fixedBodyId = null;
+            }
+          }
+        }
       }
     }
   });

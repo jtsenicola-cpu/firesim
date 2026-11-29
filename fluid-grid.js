@@ -448,11 +448,16 @@ export class WaterGrid {
 
           const wx = ((x + 0.5) / nx) * this.width - this.width * 0.5;
 
-          // Breached floor slab drainage directly to lower floor
-          if (lowerGrid && this.breached[i] && nextH > 0.002 && lowerCenterDepth < floorHeight * 0.95) {
-            const spill = Math.min(nextH, nextH * Math.min(0.92, 4.8 * subDt));
+          // Breached floor slab drainage directly to lower floor (drain completely to 0 so no ghost film floats)
+          if (lowerGrid && this.breached[i] && nextH > 0 && lowerCenterDepth < floorHeight * 0.95) {
+            const spill = nextH > 0.002
+              ? Math.min(nextH, nextH * Math.min(0.92, 4.8 * subDt))
+              : nextH;
             nextH -= spill;
-            lowerGrid.addWaterAt(wx, wz, spill, { impulse: Math.min(0.9, spill * 14.0), radius: 0.45 });
+            lowerGrid.addWaterAt(wx, wz, spill, {
+              impulse: spill > 0.001 ? Math.min(0.9, spill * 14.0) : 0,
+              radius: 0.45
+            });
             if (spill > 0.0007 && this.spillPoints.length < 20) {
               this.spillPoints.push({ x: wx, z: wz, amount: spill, isStairwell: false });
             }
@@ -507,7 +512,7 @@ export class WaterGrid {
           this.vz[i] = vz;
 
           // Dynamic foam from wave convergence, flow turbulence, and thermal boil-off
-          if (nextH > 0.0012) {
+          if (nextH > 0.0012 && !this.breached[i]) {
             const speed = Math.hypot(vx, vz);
             const convergence = Math.max(0, netRate) * 2.2;
             const shearFoam = Math.max(0, speed - 0.32) * 0.75;
@@ -517,6 +522,9 @@ export class WaterGrid {
 
             // Rapid surface wetting
             this.wetness[i] = Math.min(1.0, this.wetness[i] + subDt * 5.0);
+          } else if (this.breached[i]) {
+            this.foam[i] = 0;
+            this.wetness[i] = 0;
           } else {
             this.foam[i] *= foamDecay * 0.5;
             // Gradual floor drying accelerated by compartment heat
