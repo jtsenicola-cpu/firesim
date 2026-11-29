@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WaterGrid } from '../fluid-grid.js';
-import { stepThermalCompartments, FLASHOVER_TEMP } from '../thermal.js';
-import { damageBlock, stepStructuralIntegrity } from '../destruction.js';
+import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
+import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity } from '../destruction.js';
 import {
   WATER_DENSITY,
   GRAVITY,
+  computeEffectiveDensity,
   computeOrientedHalfHeight,
   computeBuoyancyStep,
   shouldFloatRelease
 } from '../buoyancy.js';
+import { MATERIAL_PHYSICS, detectBodyImpact } from '../impact.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -764,6 +766,135 @@ test('computeOrientedHalfHeight accounts for 3D box orientation and WaterGrid.sa
   assert.equal(grid.sampleSurfaceAt(-4.5, 0), null, 'Outside cutaway left edge must return null so objects never float in mid-air');
   assert.equal(grid.sampleSurfaceAt(0, 3.2), null, 'Outside cutaway front edge must return null');
   assert.equal(WATER_DENSITY, 1.0);
+});
+
+test('load redistribution raises wall stress and accelerates thermal weakening on overloaded supports', () => {
+  const intactFloor = [
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false },
+    { id: 3, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false }
+  ];
+  const overloadedFloor = [
+    { id: 0, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 0.0, destroyed: true },
+    { id: 1, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 0.0, destroyed: true },
+    { id: 2, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false },
+    { id: 3, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false }
+  ];
+
+  for (let i = 0; i < 60; i++) {
+    stepStructuralIntegrity({ dt: 0.1, blocks: intactFloor, floorTemps: [640, 22, 22], numFloors: 3 });
+    stepStructuralIntegrity({ dt: 0.1, blocks: overloadedFloor, floorTemps: [640, 22, 22], numFloors: 3 });
+  }
+
+  assert.ok(overloadedFloor[2].stress > intactFloor[2].stress + 0.15,
+    `Overloaded wall must carry higher redistributed stress (${overloadedFloor[2].stress} vs ${intactFloor[2].stress})`);
+  assert.ok(overloadedFloor[2].integrity < intactFloor[2].integrity,
+    `Overloaded wall should degrade faster under high heat (${overloadedFloor[2].integrity} vs ${intactFloor[2].integrity})`);
+});
+
+test('hydrostatic floodwater dead load stresses upper floor slabs and accelerates failure of damaged slabs', () => {
+  const drySlab = { id: 10, floor: 1, isLoadBearing: false, isSlab: true, materialType: 'timber_slab', integrity: 0.65, destroyed: false };
+  const floodedSlab = { id: 11, floor: 1, isLoadBearing: false, isSlab: true, materialType: 'timber_slab', integrity: 0.65, destroyed: false };
+
+  for (let i = 0; i < 40; i++) {
+    stepStructuralIntegrity({ dt: 0.1, blocks: [drySlab], floorTemps: [22, 22, 22], numFloors: 3, floorWaterVolumes: [0, 0, 0] });
+    stepStructuralIntegrity({ dt: 0.1, blocks: [floodedSlab], floorTemps: [22, 22, 22], numFloors: 3, floorWaterVolumes: [0, 140, 0] });
+  }
+
+  assert.ok(floodedSlab.stress > drySlab.stress + 0.2, 'Flooded slab should experience significant hydrostatic load stress');
+  assert.ok(floodedSlab.integrity < drySlab.integrity, 'Damaged slab under deep floodwater should creep and lose integrity');
+});
+
+test('applyCollapseImpactDamage cracks weakened lower slabs for progressive pancake collapse while sparing distant slabs', () => {
+  const blocks = [
+    { id: 1, floor: 1, isLoadBearing: false, isSlab: true, width: 6.2, depth: 5.8, integrity: 0.35, destroyed: false, origPos: { x: -1.0, y: 2.71, z: 0 } },
+    { id: 2, floor: 1, isLoadBearing: false, isSlab: true, width: 2.0, depth: 2.3, integrity: 1.0, destroyed: false, origPos: { x: 3.1, y: 2.71, z: 1.75 } }
+  ];
+  const reasons = [];
+  const destroyed = applyCollapseImpactDamage({
+    blocks,
+    targetFloor: 1,
+    impactPos: { x: -1.5, y: 2.8, z: 0.2 },
+    impactEnergy: 1.8,
+    radius: 2.5,
+    onBlockDestroyed: (_b, reason) => reasons.push(reason)
+  });
+
+  assert.equal(destroyed.length, 1, 'Weakened slab directly beneath heavy impact should fracture');
+  assert.equal(blocks[0].destroyed, true, 'Impacted weakened main slab should break');
+  assert.deepEqual(reasons, ['impact']);
+  assert.equal(blocks[1].destroyed, false, 'Intact landing outside impact zone should stay standing');
+});
+
+test('explosive solvent cans undergo BLEVE thermal rupture, spike compartment temp, and flash-ignite nearby items', () => {
+  const flammables = [
+    {
+      name: 'Solvent Cans', floor: 2, burning: false, temp: 295, ignitionTemp: 225, fuel: 1.0, wetness: 0,
+      explosive: true, ruptureTemp: 305, ruptured: false, pos: { x: 0.3, y: 5.6, z: -1.8 }
+    },
+    {
+      name: 'Workbench', floor: 2, burning: false, temp: 40, ignitionTemp: 275, fuel: 1.0, wetness: 0,
+      pos: { x: 0.5, y: 5.6, z: -1.8 }
+    }
+  ];
+  const floorTemps = [22, 22, 340];
+  const floorSoot = [0, 0, 0.1];
+  const windows = [{ broken: false }, { broken: false }, { broken: false }];
+  let rupturedName = null;
+
+  for (let i = 0; i < 40; i++) {
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables,
+      floorTemps,
+      floorSoot,
+      windows,
+      getPos: (item) => item.pos,
+      onRupture: (item) => { rupturedName = item.name; }
+    });
+  }
+
+  assert.equal(rupturedName, 'Solvent Cans', 'Heated solvent cans should trigger onRupture BLEVE event');
+  assert.equal(flammables[0].ruptured, true);
+  assert.equal(flammables[1].burning, true, 'Adjacent workbench should flash-ignite from BLEVE fireball');
+  assert.ok(floorTemps[2] > 420, 'BLEVE rupture should spike floor temperature');
+
+  const drop = coolCompartmentGas(floorTemps, 2, 1.0);
+  assert.ok(drop > 20, 'Water mist gas cooling should drop hot compartment air temperature');
+  assert.ok(floorTemps[2] >= AMBIENT_TEMP, 'Gas cooling must never drop below ambient temperature');
+});
+
+test('porous waterlogging raises effective density while keeping buoyant items below water density and detectBodyImpact captures hard collisions', () => {
+  const dryCardboard = computeEffectiveDensity(0.20, 0.0, 0.55);
+  const wetCardboard = computeEffectiveDensity(0.20, 1.0, 0.55);
+  assert.equal(dryCardboard, 0.20);
+  assert.ok(wetCardboard > 0.55 && wetCardboard < WATER_DENSITY, `Saturated cardboard should become heavier yet stay < 1.0, got ${wetCardboard}`);
+
+  const dryRelease = shouldFloatRelease({ density: 0.20, wetness: 0, absorbency: 0.55, bottomY: 0, height: 0.5, surfaceY: 0.18, waterDepth: 0.18 });
+  const wetRelease = shouldFloatRelease({ density: 0.20, wetness: 1, absorbency: 0.55, bottomY: 0, height: 0.5, surfaceY: 0.18, waterDepth: 0.18 });
+  assert.equal(dryRelease, true, 'Dry cardboard should lift in 0.18m water');
+  assert.equal(wetRelease, false, 'Waterlogged cardboard needs deeper water to lift');
+
+  // Impact detection ignores gentle motion/gravity and triggers on sudden high-speed floor collision
+  const gentle = detectBodyImpact({
+    prevVel: { x: 0.2, y: -0.5, z: 0 },
+    currVel: { x: 0.2, y: -0.66, z: 0 },
+    expectedDvY: -9.81 / 60,
+    mass: 4.0
+  });
+  assert.equal(gentle, null, 'Normal free-fall step should not register a collision impact');
+
+  const slam = detectBodyImpact({
+    prevVel: { x: 0.3, y: -6.2, z: -0.2 },
+    currVel: { x: 0.1, y: 0.5, z: -0.1 },
+    expectedDvY: -9.81 / 60,
+    mass: 5.0
+  });
+  assert.ok(slam && slam.deltaSpeed > 6.5, 'Sudden vertical stop should register a strong collision impact');
+  assert.ok(slam.downwardStop > 6.0, 'Downward stop speed should be accurately captured');
+  assert.ok(slam.impulse > 30, 'Impact impulse should scale with mass * deltaSpeed');
+  assert.ok(MATERIAL_PHYSICS.masonry.linearDamping < 0.1, 'Air damping for masonry should be crisp and non-floaty');
 });
 
 

@@ -1,10 +1,14 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { computeBuoyancyStep, computeOrientedHalfHeight } from './buoyancy.js';
+import { MATERIAL_PHYSICS, detectBodyImpact } from './impact.js';
+
+export { MATERIAL_PHYSICS, detectBodyImpact };
 
 /**
  * Lightweight Rapier3D rigid-body physics wrapper for Firesim.
  * Handles static structural block colliders (removed on breach/collapse),
- * dynamic tumbling rubble, burned remnants, and fallen/floating furniture.
+ * dynamic tumbling masonry/timber/remnants, collision impact detection,
+ * off-center blast torque, and two-way fluid-body buoyancy coupling.
  */
 export class PhysicsWorld {
   constructor() {
@@ -18,6 +22,7 @@ export class PhysicsWorld {
     this.nextId = 1;
     this.accumulator = 0;
     this.simTime = 0;
+    this.recentImpacts = [];
   }
 
   async init(blocks = []) {
@@ -42,7 +47,7 @@ export class PhysicsWorld {
       RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.43, 0)
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(30, 0.25, 30).setFriction(0.85).setRestitution(0.15),
+      RAPIER.ColliderDesc.cuboid(30, 0.25, 30).setFriction(0.88).setRestitution(0.10),
       groundBody
     );
 
@@ -51,7 +56,7 @@ export class PhysicsWorld {
       RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.09, 0)
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(4.1, 0.09, 2.9).setFriction(0.8).setRestitution(0.12),
+      RAPIER.ColliderDesc.cuboid(4.1, 0.09, 2.9).setFriction(0.82).setRestitution(0.10),
       floor0Body
     );
   }
@@ -83,7 +88,7 @@ export class PhysicsWorld {
         const hy = Math.max(0.04, h * 0.5);
         const hz = Math.max(0.05, d * 0.5);
         this.world.createCollider(
-          RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.75).setRestitution(0.12),
+          RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.78).setRestitution(0.10),
           body
         );
         this.staticBlockBodies.set(block.id, body);
@@ -131,13 +136,36 @@ export class PhysicsWorld {
     }
   }
 
-  addDynamicBox({ pos, quat, halfExtents, vel, angVel, restitution = 0.2, friction = 0.78, density = 1.2 }) {
+  setBodyWetness(id, wetness) {
+    const meta = this.dynamicMeta.get(id);
+    if (meta) {
+      meta.wetness = Math.max(0, Math.min(1, wetness));
+    }
+  }
+
+  addDynamicBox({
+    pos,
+    quat,
+    halfExtents,
+    vel,
+    angVel,
+    restitution,
+    friction,
+    linearDamping,
+    angularDamping,
+    density = 1.2,
+    materialType = 'default',
+    absorbency = 0,
+    wetness = 0,
+    tag = null
+  }) {
     if (!this.ready || !this.world) return null;
     const id = this.nextId++;
+    const matPreset = MATERIAL_PHYSICS[materialType] ?? MATERIAL_PHYSICS.default;
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(pos.x, pos.y, pos.z)
-      .setLinearDamping(0.35)
-      .setAngularDamping(0.45);
+      .setLinearDamping(linearDamping ?? matPreset.linearDamping)
+      .setAngularDamping(angularDamping ?? matPreset.angularDamping);
     if (quat) {
       bodyDesc.setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
     }
@@ -149,17 +177,18 @@ export class PhysicsWorld {
     }
 
     const body = this.world.createRigidBody(bodyDesc);
-    const hx = Math.max(0.04, halfExtents.x);
-    const hy = Math.max(0.04, halfExtents.y);
-    const hz = Math.max(0.04, halfExtents.z);
+    const hx = Math.max(0.03, halfExtents.x);
+    const hy = Math.max(0.03, halfExtents.y);
+    const hz = Math.max(0.03, halfExtents.z);
     this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(hx, hy, hz)
         .setDensity(density)
-        .setFriction(friction)
-        .setRestitution(restitution),
+        .setFriction(friction ?? matPreset.friction)
+        .setRestitution(restitution ?? matPreset.restitution),
       body
     );
 
+    const initV = vel ? { x: vel.x, y: vel.y, z: vel.z } : { x: 0, y: 0, z: 0 };
     this.dynamicBodies.set(id, body);
     this.dynamicMeta.set(id, {
       halfH: Math.max(0.02, halfExtents.y),
@@ -169,13 +198,21 @@ export class PhysicsWorld {
         z: Math.max(0.02, halfExtents.z)
       },
       density,
+      absorbency,
+      wetness,
+      materialType,
+      tag,
       floating: false,
-      inWater: false
+      inWater: false,
+      prevVel: initV,
+      lastBuoyDvY: 0,
+      lastImpactTime: -1,
+      lastWakeTime: -1
     });
     return id;
   }
 
-  addFixedBox({ pos, quat, halfExtents, friction = 0.78, restitution = 0.12 }) {
+  addFixedBox({ pos, quat, halfExtents, friction = 0.78, restitution = 0.10 }) {
     if (!this.ready || !this.world) return null;
     const id = this.nextId++;
     const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(pos.x, pos.y, pos.z);
@@ -232,10 +269,11 @@ export class PhysicsWorld {
     }
   }
 
-  applyBuoyancy(getWaterSurfaceAt, dt) {
+  applyBuoyancy(getWaterSurfaceAt, dt, onBodyWake = null) {
     if (!this.ready || !this.world || !getWaterSurfaceAt) return;
     for (const [id, body] of this.dynamicBodies.entries()) {
       const meta = this.dynamicMeta.get(id);
+      if (meta) meta.lastBuoyDvY = 0;
       const t = body.translation();
       const q = body.rotation();
       const halfH = meta?.halfExtents
@@ -257,6 +295,8 @@ export class PhysicsWorld {
         y: t.y,
         halfH,
         density: meta ? meta.density : 1.2,
+        wetness: meta ? meta.wetness : 0,
+        absorbency: meta ? meta.absorbency : 0,
         linvel: v,
         angvel: av,
         quat: q,
@@ -276,6 +316,11 @@ export class PhysicsWorld {
           meta.inWater = false;
         }
         continue;
+      }
+
+      // Gradually soak porous submerged bodies
+      if (meta && meta.absorbency > 0) {
+        meta.wetness = Math.min(1.0, meta.wetness + dt * 0.055 * res.submergedFraction);
       }
 
       if (body.isSleeping()) {
@@ -314,6 +359,8 @@ export class PhysicsWorld {
         }
       }
 
+      if (meta) meta.lastBuoyDvY = dvy;
+
       const mass = body.mass();
       body.applyImpulse(
         {
@@ -327,13 +374,30 @@ export class PhysicsWorld {
       if (res.nextAngVel && typeof body.setAngvel === 'function') {
         body.setAngvel(res.nextAngVel, res.isBuoyant);
       }
+
+      // Two-way fluid-body coupling: fast moving submerged bodies push ripples into the water grid
+      if (onBodyWake && res.relSpeed > 0.55 && meta && this.simTime - meta.lastWakeTime > 0.14) {
+        meta.lastWakeTime = this.simTime;
+        const wakeStrength = Math.min(0.65, res.relSpeed * 0.18 * res.submergedFraction);
+        if (wakeStrength > 0.06) {
+          onBodyWake({
+            floor: surf.floor,
+            x: t.x,
+            z: t.z,
+            vx: v.x,
+            vz: v.z,
+            strength: wakeStrength,
+            radius: Math.max(0.26, Math.min(0.75, halfH * 1.9))
+          });
+        }
+      }
     }
   }
 
   applyImpulseAtPoint(origin, radius = 2.6, strength = 1.4, upwardBias = 0.35) {
     if (!this.ready || !this.world || !origin) return;
     const r2 = radius * radius;
-    for (const body of this.dynamicBodies.values()) {
+    for (const [id, body] of this.dynamicBodies.entries()) {
       const t = body.translation();
       const dx = t.x - origin.x;
       const dy = t.y - origin.y;
@@ -342,16 +406,27 @@ export class PhysicsWorld {
       if (d2 > r2) continue;
       const d = Math.sqrt(d2) + 1e-4;
       const falloff = 1.0 - d / radius;
-      const mag = strength * falloff;
+      const mag = strength * falloff * falloff;
+      const ix = (dx / d) * mag;
+      const iy = ((dy / d) * 0.5 + upwardBias) * mag;
+      const iz = (dz / d) * mag;
       body.wakeUp();
-      body.applyImpulse(
-        {
-          x: (dx / d) * mag,
-          y: ((dy / d) * 0.5 + upwardBias) * mag,
-          z: (dz / d) * mag
-        },
-        true
-      );
+      body.applyImpulse({ x: ix, y: iy, z: iz }, true);
+
+      // Off-center blast torque makes rubble & furniture tumble realistically instead of pure sliding
+      if (typeof body.applyTorqueImpulse === 'function') {
+        const meta = this.dynamicMeta.get(id);
+        const lever = meta ? Math.min(0.45, meta.halfH * 0.85) : 0.18;
+        const torqueScale = lever * 0.65;
+        body.applyTorqueImpulse(
+          {
+            x: iz * torqueScale + ((id % 3) - 1) * mag * 0.08,
+            y: ((id % 5) - 2) * mag * 0.05,
+            z: -ix * torqueScale
+          },
+          true
+        );
+      }
     }
   }
 
@@ -362,7 +437,7 @@ export class PhysicsWorld {
     const nx = dir.x / len;
     const ny = dir.y / len;
     const nz = dir.z / len;
-    for (const body of this.dynamicBodies.values()) {
+    for (const [id, body] of this.dynamicBodies.entries()) {
       const t = body.translation();
       const dx = t.x - origin.x;
       const dy = t.y - origin.y;
@@ -373,22 +448,85 @@ export class PhysicsWorld {
       const mag = strength * falloff;
       body.wakeUp();
       body.applyImpulse({ x: nx * mag, y: (ny + 0.18) * mag, z: nz * mag }, true);
+
+      if (typeof body.applyTorqueImpulse === 'function') {
+        const meta = this.dynamicMeta.get(id);
+        const lever = meta ? Math.min(0.4, meta.halfH * 0.7) : 0.15;
+        body.applyTorqueImpulse(
+          {
+            x: nz * mag * lever * 0.55,
+            y: ((dx * nz - dz * nx) * mag * 0.35),
+            z: -nx * mag * lever * 0.55
+          },
+          true
+        );
+      }
     }
   }
 
-  step(dt, getWaterSurfaceAt = null) {
-    if (!this.ready || !this.world) return;
+  step(dt, getWaterSurfaceAt = null, callbacks = null) {
+    this.recentImpacts.length = 0;
+    if (!this.ready || !this.world) return this.recentImpacts;
     const FIXED_DT = 1 / 60;
     this.accumulator = Math.min(this.accumulator + Math.max(0, dt), FIXED_DT * 4);
     this.world.timestep = FIXED_DT;
+    const onImpact = callbacks?.onImpact ?? null;
+    const onBodyWake = callbacks?.onBodyWake ?? null;
+
     while (this.accumulator >= FIXED_DT) {
       this.simTime += FIXED_DT;
       if (getWaterSurfaceAt) {
-        this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT);
+        this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT, onBodyWake);
       }
+
+      // Snapshot pre-step velocities for collision impact detection
+      for (const [id, body] of this.dynamicBodies.entries()) {
+        const meta = this.dynamicMeta.get(id);
+        if (!meta) continue;
+        const v = body.linvel();
+        meta.prevVel.x = v.x;
+        meta.prevVel.y = v.y;
+        meta.prevVel.z = v.z;
+      }
+
       this.world.step();
+
+      // Detect high-energy rigid-body collisions from velocity discontinuities
+      for (const [id, body] of this.dynamicBodies.entries()) {
+        if (body.isSleeping()) continue;
+        const meta = this.dynamicMeta.get(id);
+        if (!meta || this.simTime - meta.lastImpactTime < 0.12) continue;
+        const v = body.linvel();
+        const hit = detectBodyImpact({
+          prevVel: meta.prevVel,
+          currVel: v,
+          expectedDvY: -9.81 * FIXED_DT + (meta.lastBuoyDvY ?? 0),
+          mass: body.mass(),
+          minDeltaSpeed: 2.15
+        });
+        if (hit) {
+          meta.lastImpactTime = this.simTime;
+          const t = body.translation();
+          const impactEvent = {
+            id,
+            pos: { x: t.x, y: t.y - meta.halfH * 0.7, z: t.z },
+            center: { x: t.x, y: t.y, z: t.z },
+            deltaSpeed: hit.deltaSpeed,
+            downwardStop: hit.downwardStop,
+            impulse: hit.impulse,
+            energy: hit.energy,
+            mass: body.mass(),
+            materialType: meta.materialType,
+            tag: meta.tag
+          };
+          this.recentImpacts.push(impactEvent);
+          if (onImpact) onImpact(impactEvent);
+        }
+      }
+
       this.accumulator -= FIXED_DT;
     }
+    return this.recentImpacts;
   }
 
   reset(blocks = []) {
@@ -398,6 +536,7 @@ export class PhysicsWorld {
     this.fixedBodies.clear();
     this.dynamicBodies.clear();
     this.dynamicMeta.clear();
+    this.recentImpacts.length = 0;
     this.accumulator = 0;
     this.simTime = 0;
     this._createGround();

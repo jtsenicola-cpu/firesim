@@ -1,6 +1,6 @@
 /**
- * Pure Archimedes buoyancy, hydrodynamic drag, current advection, and righting stability
- * calculations (no Three.js, Rapier, or DOM dependencies).
+ * Pure Archimedes buoyancy, hydrodynamic drag, current advection, waterlogging,
+ * and righting stability calculations (no Three.js, Rapier, or DOM dependencies).
  *
  * Specific gravity convention:
  *   WATER_DENSITY = 1.0  (1000 kg/m^3)
@@ -10,6 +10,19 @@
 
 export const WATER_DENSITY = 1.0;
 export const GRAVITY = 9.81;
+
+/**
+ * Computes effective density taking porous water absorption (waterlogging) into account.
+ * Porous materials like cardboard or fabric become heavier when saturated, riding lower in water.
+ */
+export function computeEffectiveDensity(baseDensity = 1.2, wetness = 0, absorbency = 0) {
+  const safeBase = Math.max(0.12, baseDensity);
+  if (wetness <= 0 || absorbency <= 0) return safeBase;
+  const w = Math.max(0, Math.min(1, wetness));
+  const abs = Math.max(0, Math.min(0.65, absorbency));
+  // Saturated porous objects approach water density from below without exceeding realistic soggy weight
+  return safeBase + Math.max(0, WATER_DENSITY * 0.94 - safeBase) * w * abs;
+}
 
 /**
  * Computes the world-space vertical half-extent of an oriented bounding box
@@ -57,17 +70,20 @@ export function computeLocalUp(quat) {
  */
 export function shouldFloatRelease({
   density = 1.2,
+  wetness = 0,
+  absorbency = 0,
   bottomY,
   height,
   surfaceY,
   waterDepth,
   minClearance = 0.012
 }) {
-  if (density >= WATER_DENSITY) return false;
+  const effDensity = computeEffectiveDensity(density, wetness, absorbency);
+  if (effDensity >= WATER_DENSITY) return false;
   if (!Number.isFinite(waterDepth) || waterDepth <= 0.015) return false;
   const h = Math.max(0.03, height);
   const submerged = surfaceY - bottomY;
-  const equilibriumDraft = (density / WATER_DENSITY) * h;
+  const equilibriumDraft = (effDensity / WATER_DENSITY) * h;
   return submerged > equilibriumDraft + minClearance;
 }
 
@@ -82,6 +98,8 @@ export function computeBuoyancyStep({
   y,
   halfH,
   density = 1.2,
+  wetness = 0,
+  absorbency = 0,
   linvel = { x: 0, y: 0, z: 0 },
   angvel = null,
   quat = null,
@@ -98,7 +116,7 @@ export function computeBuoyancyStep({
 
   const effHalfH = Math.max(0.02, halfH);
   const fullH = Math.max(0.05, effHalfH * 2);
-  const safeDensity = Math.max(0.12, density);
+  const safeDensity = computeEffectiveDensity(density, wetness, absorbency);
   const isBuoyant = safeDensity < WATER_DENSITY;
 
   // Subtle ambient capillary bobbing for floating objects in standing/rippling water
@@ -136,6 +154,9 @@ export function computeBuoyancyStep({
   const dvx = (targetVx - linvel.x) * horizDampFactor;
   const dvz = (targetVz - linvel.z) * horizDampFactor;
   const dvy = rawBuoyAccel * dt - linvel.y * vertDampFactor;
+
+  // Relative motion speed through water (used for two-way wake coupling)
+  const relSpeed = Math.hypot(linvel.x - waterVx, linvel.y * 0.8, linvel.z - waterVz);
 
   // Angular damping + gentle self-righting torque aligned with wave surface normal
   let nextAngVel = null;
@@ -175,6 +196,7 @@ export function computeBuoyancyStep({
     buoyancyAccel: rawBuoyAccel,
     isBuoyant,
     isFloating,
+    relSpeed,
     dv: { x: dvx, y: dvy, z: dvz },
     nextAngVel,
     shouldWake: isBuoyant && (rawBuoyAccel > GRAVITY * 1.02 || Math.hypot(waterVx, waterVz) > 0.12)

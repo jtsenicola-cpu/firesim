@@ -12,6 +12,8 @@ export function applySurfacePhysicsShader(material, options = {}) {
     uSootLevel: { value: options.soot ?? 0.0 },
     uBurnAmount: { value: options.burn ?? 0.0 },
     uEmberGlow: { value: options.ember ?? 0.0 },
+    uDamage: { value: options.damage ?? 0.0 },
+    uStress: { value: options.stress ?? 0.0 },
     uFloorBaseY: { value: options.floorBaseY ?? 0.0 },
     uCeilingHeight: { value: options.ceilingHeight ?? 2.8 },
     uTime: { value: 0.0 }
@@ -45,6 +47,8 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform float uSootLevel;
          uniform float uBurnAmount;
          uniform float uEmberGlow;
+         uniform float uDamage;
+         uniform float uStress;
          uniform float uFloorBaseY;
          uniform float uCeilingHeight;
          uniform float uTime;
@@ -65,6 +69,22 @@ export function applySurfacePhysicsShader(material, options = {}) {
              mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
                  mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z
            );
+         }
+         // Multi-scale jagged structural fracture ridge field (0 = intact, 1 = deep fissure)
+         float structuralCrackField(vec3 wp, float dmg, float stress) {
+           float totalLoad = clamp(max(dmg, stress * 0.72), 0.0, 1.0);
+           if (totalLoad < 0.04) return 0.0;
+           vec3 warp = vec3(
+             noise3D(wp * 4.2) - 0.5,
+             noise3D(wp * 4.2 + vec3(7.1, 3.3, 1.9)) - 0.5,
+             noise3D(wp * 4.2 + vec3(2.4, 9.7, 5.1)) - 0.5
+           ) * 0.42;
+           vec3 p1 = (wp + warp) * 2.6;
+           float r1 = 1.0 - abs(noise3D(p1) * 2.0 - 1.0);
+           float r2 = 1.0 - abs(noise3D(p1 * 2.35 + vec3(13.2, 5.7, 8.4)) * 2.0 - 1.0);
+           float primaryCrack = smoothstep(mix(0.955, 0.76, totalLoad), 0.995, r1);
+           float branchCrack = smoothstep(mix(0.96, 0.80, dmg), 0.995, r2) * smoothstep(0.18, 0.75, totalLoad);
+           return clamp(max(primaryCrack, branchCrack * 0.85), 0.0, 1.0);
          }
          float computeSurfaceWetness(vec3 wp, float n) {
            float w = uWetness;
@@ -99,7 +119,17 @@ export function applySurfacePhysicsShader(material, options = {}) {
 
          // Charring
          float charMask = smoothstep(0.1, 0.9, uBurnAmount * (0.6 + 0.5 * n));
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.02, 0.02), charMask);`
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.02, 0.02), charMask);
+
+         // Progressive structural fracture cracks & plaster/masonry spalling
+         float structCrack = structuralCrackField(vWorldPos, uDamage, uStress);
+         if (structCrack > 0.01) {
+           float spallHalo = smoothstep(0.05, 0.45, structCrack) * clamp(uDamage * 1.15 + uStress * 0.35, 0.0, 1.0);
+           vec3 spallCol = vec3(0.36, 0.35, 0.34) * (0.8 + 0.35 * n);
+           diffuseColor.rgb = mix(diffuseColor.rgb, spallCol, spallHalo * 0.55);
+           float deepFissure = smoothstep(0.45, 0.92, structCrack);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.038, 0.042), deepFissure * 0.92);
+         }`
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -109,6 +139,8 @@ export function applySurfacePhysicsShader(material, options = {}) {
          float emberWet = computeSurfaceWetness(vWorldPos, emberN);
          float pulse = 0.75 + 0.25 * sin(uTime * 7.5 + emberN * 6.28);
          vec3 emberCol = vec3(1.0, 0.28, 0.03) * uEmberGlow * emberCrack * pulse * 2.8 * (1.0 - emberWet * 0.85);
+         float hotFissure = structuralCrackField(vWorldPos, uDamage, uStress) * clamp(uEmberGlow * 0.85 + uBurnAmount * 0.45, 0.0, 1.0);
+         emberCol += vec3(1.0, 0.34, 0.05) * hotFissure * pulse * 1.6 * (1.0 - emberWet * 0.9);
          totalEmissiveRadiance += emberCol;`
       )
       .replace(
@@ -116,8 +148,9 @@ export function applySurfacePhysicsShader(material, options = {}) {
         `#include <roughnessmap_fragment>
          float roughN = noise3D(vWorldPos * 6.5);
          float roughWet = computeSurfaceWetness(vWorldPos, roughN);
+         float roughCrack = structuralCrackField(vWorldPos, uDamage, uStress);
          roughnessFactor = mix(roughnessFactor, 0.08, roughWet);
-         roughnessFactor = mix(roughnessFactor, 0.95, clamp(uBurnAmount, 0.0, 1.0));`
+         roughnessFactor = mix(roughnessFactor, 0.95, clamp(max(uBurnAmount, roughCrack), 0.0, 1.0));`
       );
   };
 
@@ -539,6 +572,56 @@ export function createInstancedSmokeMaterial(isSteam = false) {
         vec3 baseCol = ${isSteam ? 'vec3(0.90, 0.95, 0.99)' : 'vec3(0.085, 0.088, 0.105)'};
         vec3 col = baseCol * (0.75 + 0.48 * n);
         gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false
+  });
+}
+
+export function createInstancedDustMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 }
+    },
+    vertexShader: `
+      attribute float aLife;
+      attribute float aSeed;
+      attribute float aOpacity;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vOpacity;
+      void main() {
+        vUv = uv;
+        vLife = aLife;
+        vSeed = aSeed;
+        vOpacity = aOpacity;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vLife;
+      varying float vSeed;
+      varying float vOpacity;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        if (vLife <= 0.005) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float n = fbm2D(vUv * 3.8 + vec2(vSeed, -uTime * 0.35));
+        float fine = noise2D(vUv * 9.5 - vec2(vSeed * 2.0, uTime * 0.25));
+        float mask = smoothstep(1.0, 0.12, r + (n - 0.5) * 0.62);
+        float alpha = mask * smoothstep(0.0, 0.26, vLife) * smoothstep(1.0, 0.88, vLife) * vOpacity;
+        if (alpha < 0.01) discard;
+        // Warm-grey pulverized gypsum / plaster / concrete dust palette with soft top lighting
+        float topShade = 0.72 + 0.32 * vUv.y;
+        vec3 dustCol = mix(vec3(0.46, 0.44, 0.41), vec3(0.76, 0.73, 0.69), n * 0.72 + fine * 0.28) * topShade;
+        gl_FragColor = vec4(dustCol, alpha);
       }
     `,
     transparent: true,

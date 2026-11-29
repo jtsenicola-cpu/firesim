@@ -15,6 +15,8 @@ export class FireAudioEngine {
     this.noiseBuffer = null;
     this.lastSteamTime = 0;
     this.lastCreakTime = 0;
+    this.lastImpactTime = 0;
+    this.lastSnapTime = 0;
   }
 
   unlock() {
@@ -240,5 +242,122 @@ export class FireAudioEngine {
     osc.stop(now + 0.62);
 
     this.playCollapseRumble();
+  }
+
+  playExplosion() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Sharp initial blast crack
+    const crackSrc = this.ctx.createBufferSource();
+    crackSrc.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1100;
+    bp.Q.value = 0.6;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.42, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    crackSrc.connect(bp).connect(cg).connect(this.ctx.destination);
+    crackSrc.start(now);
+    crackSrc.stop(now + 0.26);
+
+    // Deep sub-bass BLEVE shockwave thump
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.72);
+    og.gain.setValueAtTime(0.5, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+    osc.connect(og).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.8);
+
+    this.playCollapseRumble();
+  }
+
+  playDebrisImpact(intensity = 0.5, materialType = 'masonry') {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastImpactTime < 0.065) return;
+    this.lastImpactTime = now;
+
+    const clamped = Math.max(0.12, Math.min(1.0, intensity));
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = materialType === 'metal' ? 'bandpass' : 'lowpass';
+    filt.frequency.value = materialType === 'metal'
+      ? 1450 + Math.random() * 500
+      : (materialType === 'wood' ? 520 + Math.random() * 240 : 320 + Math.random() * 220);
+
+    const g = this.ctx.createGain();
+    const peak = 0.08 + clamped * 0.24;
+    const dur = 0.12 + clamped * 0.22;
+    g.gain.setValueAtTime(peak, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(filt).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+
+    if (materialType === 'masonry' && clamped > 0.35) {
+      const thud = this.ctx.createOscillator();
+      const tg = this.ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(88 + Math.random() * 25, now);
+      thud.frequency.exponentialRampToValueAtTime(32, now + 0.16);
+      tg.gain.setValueAtTime(clamped * 0.22, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      thud.connect(tg).connect(this.ctx.destination);
+      thud.start(now);
+      thud.stop(now + 0.19);
+    } else if (materialType === 'metal') {
+      const ping = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(640 + Math.random() * 480, now);
+      ping.frequency.exponentialRampToValueAtTime(320, now + 0.18);
+      pg.gain.setValueAtTime(clamped * 0.08, now);
+      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      ping.connect(pg).connect(this.ctx.destination);
+      ping.start(now);
+      ping.stop(now + 0.22);
+    }
+  }
+
+  playWoodSnap() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSnapTime < 0.09) return;
+    this.lastSnapTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 950 + Math.random() * 400;
+    bp.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    src.connect(bp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.13);
+  }
+
+  playCeramicShatter() {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1900;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    src.connect(hp).connect(g).connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + 0.24);
   }
 }

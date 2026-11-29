@@ -11,14 +11,15 @@ import { FloorWaterSystem } from './fluid.js';
 import {
   createInstancedFlameMaterial,
   createInstancedSmokeMaterial,
+  createInstancedDustMaterial,
   createInstancedWaterDropletMaterial,
   createInstancedRippleMaterial,
   createInstancedSparkMaterial,
   createHoseStreamMaterial,
   createWaterfallMaterial
 } from './shaders.js';
-import { stepThermalCompartments } from './thermal.js';
-import { damageBlock, stepStructuralIntegrity } from './destruction.js';
+import { stepThermalCompartments, coolCompartmentGas } from './thermal.js';
+import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
 import { PhysicsWorld } from './physics.js';
 import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
@@ -424,29 +425,50 @@ function createParticlePool(maxCount, material, extraAttrs = []) {
   return { mesh, material, attrs, maxCount, active: 0 };
 }
 
-// GPU-Instanced Volumetric Particle Pools (6 total draw calls instead of 500+ individual Mesh/ShaderMaterials)
+// GPU-Instanced Volumetric Particle Pools (7 total draw calls)
 const particlePools = {
   fire: createParticlePool(420, createInstancedFlameMaterial(), ['aSeed', 'aIntensity']),
   smoke: createParticlePool(360, createInstancedSmokeMaterial(false), ['aSeed', 'aOpacity']),
+  dust: createParticlePool(260, createInstancedDustMaterial(), ['aSeed', 'aOpacity']),
   steam: createParticlePool(280, createInstancedSmokeMaterial(true), ['aSeed', 'aOpacity']),
   water: createParticlePool(320, createInstancedWaterDropletMaterial(), ['aSeed']),
   ripple: createParticlePool(96, createInstancedRippleMaterial(), []),
-  spark: createParticlePool(240, createInstancedSparkMaterial(), ['aSeed'])
+  spark: createParticlePool(260, createInstancedSparkMaterial(), ['aSeed'])
 };
 particlePools.ripple.mesh.renderOrder = 1;
 particlePools.smoke.mesh.renderOrder = 2;
+particlePools.dust.mesh.renderOrder = 2;
 particlePools.steam.mesh.renderOrder = 3;
 particlePools.water.mesh.renderOrder = 4;
 particlePools.fire.mesh.renderOrder = 5;
 particlePools.spark.mesh.renderOrder = 6;
 
 const particles = [];
-const particleTypeCounts = { fire: 0, smoke: 0, steam: 0, water: 0, ripple: 0, spark: 0 };
+const particleTypeCounts = { fire: 0, smoke: 0, dust: 0, steam: 0, water: 0, ripple: 0, spark: 0 };
 const debrisShards = [];
-const MAX_RUBBLE = 260;
+const MAX_RUBBLE = 280;
 const rubbleChunks = [];
-const rubbleGeom = new THREE.BoxGeometry(0.28, 0.22, 0.24);
-const rubbleInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.05 });
+let totalImpactCount = 0;
+
+// Irregular faceted masonry chunk geometry (looks like broken plaster/concrete/brick instead of uniform cubes)
+function createFracturedRubbleGeometry() {
+  const geom = new THREE.DodecahedronGeometry(0.17, 0);
+  const pos = geom.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const n = Math.sin(x * 23.1 + y * 17.7) * Math.cos(z * 19.3 - x * 11.4);
+    const s = 0.84 + 0.32 * (n * 0.5 + 0.5);
+    pos.setXYZ(i, x * s * 1.12, y * s * 0.86, z * s * 1.02);
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+  return geom;
+}
+
+const rubbleGeom = createFracturedRubbleGeometry();
+const rubbleInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04, flatShading: true });
 const rubbleInstMesh = new THREE.InstancedMesh(rubbleGeom, rubbleInstMat, MAX_RUBBLE);
 rubbleInstMesh.castShadow = true;
 rubbleInstMesh.receiveShadow = true;
@@ -454,10 +476,43 @@ rubbleInstMesh.userData.noRaycast = true;
 rubbleInstMesh.frustumCulled = false;
 rubbleInstMesh.count = 0;
 scene.add(rubbleInstMesh);
+
+// Elongated splintered wooden joists / beams / furniture planks (buoyant in floodwater!)
+const MAX_TIMBER = 150;
+const timberChunks = [];
+function createSplinteredTimberGeometry() {
+  const geom = new THREE.BoxGeometry(0.68, 0.085, 0.13, 3, 1, 1);
+  const pos = geom.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Taper and jaggedly angle ends like snapped wood joists
+    if (Math.abs(x) > 0.28) {
+      const sign = Math.sign(x);
+      const jag = Math.sin(y * 37.0 + z * 29.0) * 0.085;
+      pos.setX(i, x + sign * jag);
+      pos.setY(i, y * 0.85);
+    }
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+  return geom;
+}
+const timberGeom = createSplinteredTimberGeometry();
+const timberInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02, flatShading: true });
+const timberInstMesh = new THREE.InstancedMesh(timberGeom, timberInstMat, MAX_TIMBER);
+timberInstMesh.castShadow = true;
+timberInstMesh.receiveShadow = true;
+timberInstMesh.userData.noRaycast = true;
+timberInstMesh.frustumCulled = false;
+timberInstMesh.count = 0;
+scene.add(timberInstMesh);
+
 const _rubbleMat4 = new THREE.Matrix4();
 const _rubbleEuler = new THREE.Euler();
 
-function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin, bodyId, density = 1.8 }) {
+function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin, bodyId, density = 1.9, materialType = 'masonry' }) {
   if (rubbleChunks.length >= MAX_RUBBLE) {
     const oldest = rubbleChunks.shift();
     physics.removeDynamicBody(oldest.bodyId);
@@ -473,17 +528,54 @@ function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin,
     vel,
     spin,
     density,
+    materialType,
     settled: false,
     _wasInWater: false
   });
 }
-const shardGeom = new THREE.PlaneGeometry(0.16, 0.16);
+
+function pushTimberChunk({ pos, quat, scale, colorHex = 0x7c5332, halfH = 0.06, radius = 0.28, vel, spin, bodyId, density = 0.58 }) {
+  if (timberChunks.length >= MAX_TIMBER) {
+    const oldest = timberChunks.shift();
+    physics.removeDynamicBody(oldest.bodyId);
+  }
+  timberChunks.push({
+    pos,
+    quat,
+    scale,
+    color: new THREE.Color(colorHex),
+    bodyId,
+    halfH,
+    radius,
+    vel,
+    spin,
+    density,
+    materialType: 'wood',
+    settled: false,
+    _wasInWater: false
+  });
+}
+
+// Irregular jagged triangular glass shard geometries for authentic window shattering
+function createGlassShardGeometry(variant = 0) {
+  const geom = new THREE.BufferGeometry();
+  const verts = variant === 0
+    ? new Float32Array([-0.10, -0.07, 0,  0.13, -0.03, 0,  -0.02, 0.12, 0])
+    : (variant === 1
+      ? new Float32Array([-0.08, -0.09, 0,  0.11, 0.02, 0,  -0.06, 0.11, 0,  -0.08, -0.09, 0,  0.07, -0.10, 0,  0.11, 0.02, 0])
+      : new Float32Array([-0.12, -0.04, 0,  0.10, -0.08, 0,  0.03, 0.13, 0]));
+  geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geom.computeVertexNormals();
+  return geom;
+}
+const shardGeoms = [createGlassShardGeometry(0), createGlassShardGeometry(1), createGlassShardGeometry(2)];
 const shardMat = new THREE.MeshPhysicalMaterial({
-  color: 0xe0f2fe,
+  color: 0xdcf4ff,
   transparent: true,
-  opacity: 0.7,
-  roughness: 0.05,
-  metalness: 0.15,
+  opacity: 0.78,
+  roughness: 0.04,
+  metalness: 0.18,
+  reflectivity: 0.95,
   side: THREE.DoubleSide
 });
 
@@ -525,6 +617,66 @@ function hasStableSlabSupport(x, floor, z) {
   return Boolean(slab && !slab.destroyed && !slab.collapsing);
 }
 
+function spawnDustBurst(origin, floor, count = 6, scale = 0.85, radialSpeed = 1.6) {
+  for (let i = 0; i < count; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = (0.35 + Math.random() * 0.85) * radialSpeed;
+    spawnParticle(
+      'dust',
+      origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.45, (Math.random() - 0.2) * 0.35, (Math.random() - 0.5) * 0.45)),
+      new THREE.Vector3(Math.cos(ang) * spd, 0.35 + Math.random() * 0.85, Math.sin(ang) * spd),
+      floor,
+      scale * (0.75 + Math.random() * 0.55),
+      0.75 + Math.random() * 0.35
+    );
+  }
+}
+
+function spawnTimberSplinters(origin, count = 5, spread = 0.8, colorHex = 0x7c5332, impactDir = null, speedScale = 1.0) {
+  for (let i = 0; i < count; i++) {
+    const pos = origin.clone().add(new THREE.Vector3(
+      (Math.random() - 0.5) * spread,
+      (Math.random() - 0.3) * spread * 0.6,
+      (Math.random() - 0.5) * spread
+    ));
+    const sx = 0.55 + Math.random() * 1.15;
+    const sy = 0.75 + Math.random() * 0.55;
+    const sz = 0.75 + Math.random() * 0.65;
+    const scale = new THREE.Vector3(sx, sy, sz);
+    _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
+    const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
+    const vel = new THREE.Vector3(
+      (Math.random() - 0.5) * 3.4 * speedScale,
+      (0.7 + Math.random() * 1.9) * speedScale,
+      (Math.random() - 0.5) * 3.4 * speedScale
+    );
+    if (impactDir) vel.addScaledVector(impactDir, 1.8 * speedScale);
+    const spin = new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+    const bodyId = physics.addDynamicBox({
+      pos,
+      quat,
+      halfExtents: { x: 0.34 * sx, y: 0.045 * sy, z: 0.065 * sz },
+      vel,
+      angVel: spin,
+      density: 0.58,
+      materialType: 'wood',
+      absorbency: 0.16
+    });
+    pushTimberChunk({
+      pos,
+      quat,
+      scale,
+      colorHex,
+      halfH: 0.055 * sy,
+      radius: 0.32 * sx,
+      vel,
+      spin,
+      bodyId,
+      density: 0.58
+    });
+  }
+}
+
 function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason = 'breach') {
   block.mesh.visible = false;
   block.mesh.userData.noRaycast = true;
@@ -540,11 +692,14 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
   // Remove this block's static Rapier collider immediately before spawning dynamic fracture pieces
   physics.syncStaticBlocks(structuralBlocks);
 
-  // 1. Wake up any settled rubble/remnants & sleeping Rapier bodies at or above this block's floor
+  // 1. Wake up any settled rubble/timber/remnants & sleeping Rapier bodies at or above this block's floor
   const wakeY = block.floor * FLOOR_HEIGHT - 0.35;
   physics.wakeBodiesAbove(wakeY);
   for (const r of rubbleChunks) {
     if (r.pos.y >= wakeY) r.settled = false;
+  }
+  for (const t of timberChunks) {
+    if (t.pos.y >= wakeY) t.settled = false;
   }
   for (const rem of remnantMeshes) {
     if (rem.mesh.position.y >= wakeY) {
@@ -565,30 +720,49 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
 
   const floorSupported = hasStableSlabSupport(orig.x, block.floor, orig.z);
   if (!block.isSlab && reason !== 'collapse' && floorSupported) {
-    const stumpH = 0.25 + Math.random() * 0.28;
-    const stump = new THREE.Mesh(
-      new THREE.BoxGeometry(w, stumpH, d),
-      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.92 })
-    );
-    stump.position.set(orig.x, block.floor * FLOOR_HEIGHT + stumpH / 2, orig.z);
-    stump.rotation.z = (Math.random() - 0.5) * 0.08;
-    stump.castShadow = true;
-    stump.receiveShadow = true;
-    stump.userData.noRaycast = true;
-    scene.add(stump);
+    // Jagged stepped masonry stump along the panel base (3 uneven fractured teeth instead of a flat box)
+    const stumpGroup = new THREE.Group();
+    const maxStumpH = 0.34 + Math.random() * 0.18;
+    const isBackWall = w > d;
+    const span = isBackWall ? w : d;
+    const thick = isBackWall ? d : w;
+    const stumpMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.94 });
+    const innerMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.96 });
+    const teeth = 3;
+    for (let t = 0; t < teeth; t++) {
+      const segLen = (span / teeth) * (0.96 + Math.random() * 0.08);
+      const segH = maxStumpH * (0.48 + Math.random() * 0.62);
+      const offset = ((t + 0.5) / teeth - 0.5) * span;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(isBackWall ? segLen : thick, segH, isBackWall ? thick : segLen),
+        t === 1 ? innerMat : stumpMat
+      );
+      tooth.position.set(isBackWall ? offset : 0, segH * 0.5 - maxStumpH * 0.5, isBackWall ? 0 : offset);
+      tooth.rotation.z = isBackWall ? (Math.random() - 0.5) * 0.12 : 0;
+      tooth.rotation.x = isBackWall ? 0 : (Math.random() - 0.5) * 0.12;
+      tooth.castShadow = true;
+      tooth.receiveShadow = true;
+      tooth.userData.noRaycast = true;
+      stumpGroup.add(tooth);
+    }
+    stumpGroup.position.set(orig.x, block.floor * FLOOR_HEIGHT + maxStumpH * 0.5, orig.z);
+    stumpGroup.userData.noRaycast = true;
+    scene.add(stumpGroup);
     const stumpBodyId = physics.addDynamicBox({
-      pos: stump.position,
-      quat: stump.quaternion,
-      halfExtents: { x: w * 0.5, y: stumpH * 0.5, z: d * 0.5 },
-      density: 2.1
+      pos: stumpGroup.position,
+      quat: stumpGroup.quaternion,
+      halfExtents: { x: w * 0.48, y: maxStumpH * 0.45, z: d * 0.48 },
+      density: 2.2,
+      materialType: 'masonry'
     });
     remnantMeshes.push({
-      mesh: stump,
+      mesh: stumpGroup,
       bodyId: stumpBodyId,
       floor: block.floor,
       isStump: true,
-      halfH: stumpH / 2,
-      density: 2.1,
+      halfH: maxStumpH * 0.5,
+      density: 2.2,
+      materialType: 'masonry',
       vel: new THREE.Vector3(),
       spin: new THREE.Vector3(),
       settled: stumpBodyId == null,
@@ -614,49 +788,70 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
     if (!block.isRoof && smokeLayers[block.floor]) {
       smokeLayers[block.floor].mesh.visible = false;
     }
-    // Break collapsed floor slabs and roof into 4 falling sections inset away from lower walls so nothing snags
+    // Break collapsed floor slabs and roof into 4 uneven falling sections inset away from lower walls so nothing snags
     const slabSectionMat = new THREE.MeshStandardMaterial({
-      color: block.isRoof ? block.color : 0x8b5a2b,
-      roughness: 0.88
+      color: block.isRoof ? block.color : 0x7c502b,
+      roughness: 0.9
     });
-    const qw = w * 0.40;
-    const qd = d * 0.40;
+    const qw = w * 0.39;
+    const qd = d * 0.39;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const section = new THREE.Mesh(new THREE.BoxGeometry(qw, h, qd), slabSectionMat);
-        const px = Math.min(orig.x + sx * (w * 0.23), 3.88 - qw * 0.5);
-        const pz = Math.max(orig.z + sz * (d * 0.23), -2.68 + qd * 0.5);
+        const pieceW = qw * (0.88 + Math.random() * 0.22);
+        const pieceD = qd * (0.88 + Math.random() * 0.22);
+        const section = new THREE.Mesh(new THREE.BoxGeometry(pieceW, h, pieceD), slabSectionMat);
+        const px = Math.min(orig.x + sx * (w * 0.23), 3.88 - pieceW * 0.5);
+        const pz = Math.max(orig.z + sz * (d * 0.23), -2.68 + pieceD * 0.5);
         section.position.set(px, orig.y - 0.04, pz);
         section.castShadow = true;
         section.receiveShadow = true;
         section.userData.noRaycast = true;
         scene.add(section);
-        const inwardX = px + qw * 0.5 > 3.2 ? -(0.45 + Math.random() * 0.4) : sx * (0.25 + Math.random() * 0.35);
-        const inwardZ = pz - qd * 0.5 < -1.8 ? (0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35);
-        const secVel = new THREE.Vector3(inwardX, -1.2, inwardZ);
-        const secSpin = new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.8);
-        const secDensity = block.isRoof ? 1.85 : 0.65;
+        const inwardX = px + pieceW * 0.5 > 3.2 ? -(0.45 + Math.random() * 0.4) : sx * (0.25 + Math.random() * 0.35);
+        const inwardZ = pz - pieceD * 0.5 < -1.8 ? (0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35);
+        const secVel = new THREE.Vector3(inwardX, -1.25, inwardZ);
+        const secSpin = new THREE.Vector3((Math.random() - 0.5) * 2.1, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 2.1);
+        const secDensity = block.isRoof ? 1.95 : 0.66;
+        const secMatType = block.isRoof ? 'masonry' : 'wood';
+        const secTag = {
+          type: 'slabSection',
+          floor: block.floor,
+          isRoof: Boolean(block.isRoof),
+          fractured: false,
+          colorHex: block.isRoof ? 0x334155 : 0x7c502b
+        };
         const secBodyId = physics.addDynamicBox({
           pos: section.position,
           quat: section.quaternion,
-          halfExtents: { x: qw * 0.5, y: h * 0.5, z: qd * 0.5 },
+          halfExtents: { x: pieceW * 0.5, y: h * 0.5, z: pieceD * 0.5 },
           vel: secVel,
           angVel: secSpin,
-          density: secDensity
+          density: secDensity,
+          materialType: secMatType,
+          absorbency: block.isRoof ? 0 : 0.14,
+          tag: secTag
         });
         remnantMeshes.push({
           mesh: section,
           bodyId: secBodyId,
           floor: block.floor,
           halfH: h / 2 + 0.08,
-          radius: Math.min(qw, qd) * 0.35,
+          radius: Math.min(pieceW, pieceD) * 0.35,
           density: secDensity,
+          materialType: secMatType,
+          tag: secTag,
           vel: secVel,
           spin: secSpin,
           settled: false,
           _wasInWater: false
         });
       }
+    }
+
+    // Spawn snapped wooden floor joists when timber floor slabs fracture
+    if (!block.isRoof) {
+      spawnTimberSplinters(orig, 8, Math.min(w, d) * 0.75, 0x6b4423, impactDir, 0.75);
+      audio.playWoodSnap();
     }
 
     // Drop any walls on this floor that were standing directly on this destroyed slab
@@ -675,78 +870,147 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
     }
   }
 
-  // 2. Spawn persistent volumetric rubble chunks across the full block dimensions (batched in InstancedMesh)
-  const count = block.isSlab ? 24 : 14;
-  for (let i = 0; i < count; i++) {
-    const sx = block.isSlab ? (1.8 + Math.random() * 2.2) : (0.6 + Math.random() * 1.2);
-    const sy = block.isSlab ? (0.45 + Math.random() * 0.35) : (0.4 + Math.random() * 0.9);
-    const sz = block.isSlab ? (1.6 + Math.random() * 2.0) : (0.6 + Math.random() * 1.1);
-    let rx = orig.x + (Math.random() - 0.5) * w * 0.88;
-    const ry = orig.y + (Math.random() - 0.5) * h * 0.85;
-    let rz = orig.z + (Math.random() - 0.5) * d * 0.88;
-    if (block.isSlab) {
-      rx = Math.min(rx, 3.88 - 0.14 * sx);
-      rz = Math.max(rz, -2.68 + 0.12 * sz);
+  // 2. Coherent sub-panel fracture chunks: wall panels fracture across a 3x4 grid with impact-centered velocity gradation
+  if (!block.isSlab) {
+    const cols = 3;
+    const rows = 4;
+    const isBackWall = w > d;
+    const span = isBackWall ? w : d;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const u = ((c + 0.5) / cols - 0.5) + (Math.random() - 0.5) * 0.16;
+        const v = ((r + 0.5) / rows - 0.5) + (Math.random() - 0.5) * 0.12;
+        const rx = orig.x + (isBackWall ? u * span : (Math.random() - 0.5) * 0.08);
+        const ry = orig.y + v * h * 0.9;
+        const rz = orig.z + (isBackWall ? (Math.random() - 0.5) * 0.08 : u * span);
+        const pos = new THREE.Vector3(rx, ry, rz);
+
+        // Chunks closer to impact point shatter finer & blast faster; outer chunks stay larger
+        const distToImpact = impactPoint ? pos.distanceTo(impactPoint) : 1.5;
+        const proximity = Math.max(0, 1.0 - distToImpact / 2.2);
+        const sizeScale = (1.15 - proximity * 0.42) * (0.78 + Math.random() * 0.45);
+        const sx = (isBackWall ? 1.15 : 0.72) * sizeScale;
+        const sy = (0.95 + Math.random() * 0.45) * sizeScale;
+        const sz = (isBackWall ? 0.72 : 1.15) * sizeScale;
+        const scale = new THREE.Vector3(sx, sy, sz);
+
+        _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
+        const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
+
+        const blast = impactPoint
+          ? pos.clone().sub(impactPoint).normalize().multiplyScalar(1.8 + proximity * 3.6 + Math.random() * 1.4)
+          : new THREE.Vector3((Math.random() - 0.5) * 2.2, 0.4 + Math.random() * 1.0, (Math.random() - 0.5) * 2.2);
+        if (impactDir) blast.addScaledVector(impactDir, 1.4 + proximity * 2.4);
+
+        const spin = new THREE.Vector3(
+          (Math.random() - 0.5) * (6 + proximity * 6),
+          (Math.random() - 0.5) * (6 + proximity * 6),
+          (Math.random() - 0.5) * (6 + proximity * 6)
+        );
+        const bodyId = physics.addDynamicBox({
+          pos,
+          quat,
+          halfExtents: { x: 0.14 * sx, y: 0.12 * sy, z: 0.14 * sz },
+          vel: blast,
+          angVel: spin,
+          density: 2.0,
+          materialType: 'masonry'
+        });
+        const palette = [block.color, 0x94a3b8, 0x78716c, 0xb8bec8];
+        const colorHex = palette[(r * cols + c) % palette.length];
+        pushRubbleChunk({
+          pos,
+          quat,
+          scale,
+          colorHex,
+          halfH: 0.12 * sy,
+          radius: 0.15 * Math.max(sx, sz),
+          vel: blast,
+          spin,
+          bodyId,
+          density: 2.0,
+          materialType: 'masonry'
+        });
+      }
     }
-    const pos = new THREE.Vector3(rx, ry, rz);
-    const scale = new THREE.Vector3(sx, sy, sz);
-    _rubbleEuler.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
-
-    const blast = impactPoint
-      ? pos.clone().sub(impactPoint).normalize().multiplyScalar(2.2 + Math.random() * 2.5)
-      : new THREE.Vector3((Math.random() - 0.5) * 2.6, Math.random() * 1.2, (Math.random() - 0.5) * 2.6);
-    if (impactDir) blast.addScaledVector(impactDir, 1.5);
-
-    const spin = new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7);
-    const chunkDensity = block.isSlab ? (block.isRoof ? 1.8 : 0.58) : 1.9;
-    const bodyId = physics.addDynamicBox({
-      pos,
-      quat,
-      halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
-      vel: blast,
-      angVel: spin,
-      density: chunkDensity
-    });
-    const colorHex = block.isSlab ? (block.isRoof ? 0x334155 : 0x8b5a2b) : (i % 3 === 0 ? 0x64748b : block.color);
-    pushRubbleChunk({
-      pos,
-      quat,
-      scale,
-      colorHex,
-      halfH: 0.11 * sy,
-      radius: 0.14 * Math.max(sx, sz),
-      vel: blast,
-      spin,
-      bodyId,
-      density: chunkDensity
-    });
+    // Internal wall framing wood studs splintering out of breached plaster wall
+    spawnTimberSplinters(impactPoint ?? orig, 3, 0.7, 0x8b6239, impactDir, 0.9);
+  } else {
+    // Slab & roof irregular masonry/wood rubble chunks
+    const count = 18;
+    for (let i = 0; i < count; i++) {
+      const sx = 1.35 + Math.random() * 1.6;
+      const sy = 0.5 + Math.random() * 0.45;
+      const sz = 1.25 + Math.random() * 1.5;
+      let rx = orig.x + (Math.random() - 0.5) * w * 0.85;
+      const ry = orig.y + (Math.random() - 0.5) * h * 0.7;
+      let rz = orig.z + (Math.random() - 0.5) * d * 0.85;
+      rx = Math.min(rx, 3.88 - 0.14 * sx);
+      rz = Math.max(rz, -2.68 + 0.14 * sz);
+      const pos = new THREE.Vector3(rx, ry, rz);
+      const scale = new THREE.Vector3(sx, sy, sz);
+      _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
+      const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
+      const blast = new THREE.Vector3((Math.random() - 0.5) * 2.4, -0.4 + Math.random() * 1.2, (Math.random() - 0.5) * 2.4);
+      const spin = new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7);
+      const chunkDensity = block.isRoof ? 1.95 : 0.6;
+      const matType = block.isRoof ? 'masonry' : 'wood';
+      const bodyId = physics.addDynamicBox({
+        pos,
+        quat,
+        halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.14 * sz },
+        vel: blast,
+        angVel: spin,
+        density: chunkDensity,
+        materialType: matType,
+        absorbency: block.isRoof ? 0 : 0.15
+      });
+      const colorHex = block.isRoof ? (i % 2 === 0 ? 0x334155 : 0x475569) : (i % 2 === 0 ? 0x7c5332 : 0x5c3c22);
+      pushRubbleChunk({
+        pos,
+        quat,
+        scale,
+        colorHex,
+        halfH: 0.11 * sy,
+        radius: 0.15 * Math.max(sx, sz),
+        vel: blast,
+        spin,
+        bodyId,
+        density: chunkDensity,
+        materialType: matType
+      });
+    }
   }
+
+  // Billowing masonry / plaster demolition dust cloud
+  spawnDustBurst(impactPoint ?? orig, block.floor, block.isSlab ? 10 : 7, block.isSlab ? 1.25 : 0.95, block.isSlab ? 2.1 : 1.7);
 }
 
 const remnantMeshes = [];
 
-function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8) {
+function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8, density = 1.9, materialType = 'masonry') {
   for (let i = 0; i < count; i++) {
     const pos = origin.clone().add(new THREE.Vector3(
       (Math.random() - 0.5) * spread,
       (Math.random() - 0.5) * spread,
       (Math.random() - 0.5) * spread
     ));
-    const sx = 0.4 + Math.random() * 0.6;
-    const sy = 0.35 + Math.random() * 0.55;
-    const sz = 0.4 + Math.random() * 0.6;
+    const sx = 0.42 + Math.random() * 0.65;
+    const sy = 0.36 + Math.random() * 0.55;
+    const sz = 0.42 + Math.random() * 0.65;
     const scale = new THREE.Vector3(sx, sy, sz);
-    const quat = new THREE.Quaternion();
-    const vel = new THREE.Vector3((Math.random() - 0.5) * 3.5, 0.6 + Math.random() * 2.0, (Math.random() - 0.5) * 3.5);
-    const spin = new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+    _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
+    const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
+    const vel = new THREE.Vector3((Math.random() - 0.5) * 3.6, 0.7 + Math.random() * 2.1, (Math.random() - 0.5) * 3.6);
+    const spin = new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
     const bodyId = physics.addDynamicBox({
       pos,
       quat,
-      halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
+      halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.14 * sz },
       vel,
       angVel: spin,
-      density: 1.9
+      density,
+      materialType
     });
     pushRubbleChunk({
       pos,
@@ -754,34 +1018,214 @@ function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8)
       scale,
       colorHex,
       halfH: 0.11 * sy,
-      radius: 0.14 * Math.max(sx, sz),
+      radius: 0.15 * Math.max(sx, sz),
       vel,
       spin,
       bodyId,
-      density: 1.9
+      density,
+      materialType
     });
   }
 }
 
-function spawnGlassShards(origin, floor) {
+function spawnGlassShards(origin, floor, outwardDir = null, blastSpeed = 1.0) {
   const floorY = floor * FLOOR_HEIGHT + 0.02;
-  for (let i = 0; i < 12; i++) {
-    const mesh = new THREE.Mesh(shardGeom, shardMat);
-    mesh.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 1.3, (Math.random() - 0.5) * 1.0, 0.1));
-    mesh.scale.setScalar(0.6 + Math.random() * 0.9);
+  const dirZ = outwardDir ? outwardDir.z : 1.0;
+  const dirX = outwardDir ? outwardDir.x : 0.0;
+  for (let i = 0; i < 18; i++) {
+    const geom = shardGeoms[i % shardGeoms.length];
+    const mesh = new THREE.Mesh(geom, shardMat);
+    mesh.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.1, 0.06));
+    mesh.scale.set(0.65 + Math.random() * 0.95, 0.65 + Math.random() * 0.95, 1.0);
+    mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
     scene.add(mesh);
     debrisShards.push({
       mesh,
+      floor,
       floorY,
-      vel: new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.2) * 1.2, 1.2 + Math.random() * 2.2),
-      spin: new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, 0),
-      life: 1.0
+      vel: new THREE.Vector3(
+        dirX * (1.5 + Math.random() * 2.0) * blastSpeed + (Math.random() - 0.5) * 2.2 * blastSpeed,
+        (0.2 + Math.random() * 1.4) * blastSpeed,
+        dirZ * (1.3 + Math.random() * 2.6) * blastSpeed + (Math.random() - 0.5) * 0.8
+      ),
+      spin: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 12),
+      life: 1.0,
+      splashed: false
     });
+  }
+}
+
+function shatterWindow(win, outwardDir = null, cause = 'thermal') {
+  if (!win || win.broken) return false;
+  win.broken = true;
+  win.glass.visible = false;
+  const f = win.floor;
+  const blastSpeed = cause === 'blast' ? 1.65 : (cause === 'breach' ? 1.25 : 1.0);
+  spawnGlassShards(win.group.position, f, outwardDir, blastSpeed);
+  audio.playGlassShatter();
+
+  if (floorTemps[f] > 100) {
+    floorTemps[f] = Math.max(22, floorTemps[f] - 45);
+  }
+  if (floorTemps[f] > 320 && floorO2[f] < 0.175) {
+    triggerBackdraftShockwave(win.group.position, f, outwardDir);
+  }
+  return true;
+}
+
+function shatterFurnitureItem(item, impactPoint = null, impactDir = null) {
+  if (!item || item.shattered) return false;
+  item.shattered = true;
+  item.burning = false;
+  item.fuel = Math.min(item.fuel, 0.08);
+  item.group.visible = false;
+  item.group.traverse((child) => {
+    child.userData.noRaycast = true;
+  });
+  if (item.fixedBodyId != null) {
+    physics.removeFixedBody(item.fixedBodyId);
+    item.fixedBodyId = null;
+  }
+  if (item.bodyId != null) {
+    physics.removeDynamicBody(item.bodyId);
+    item.bodyId = null;
+  }
+
+  const origin = impactPoint ? impactPoint.clone() : item.group.position.clone().add(new THREE.Vector3(0, 0.35, 0));
+  const sType = item.shatterType ?? item.materialType;
+  if (sType === 'electronics') {
+    // TV / PC Monitor implodes with glass shards, dark plastic chunks, and electrical arc sparks
+    spawnGlassShards(origin, item.floor, impactDir, 0.9);
+    spawnRubbleChunks(origin, 0x1e293b, 6, 0.45, 1.4, 'metal');
+    for (let i = 0; i < 14; i++) {
+      spawnParticle(
+        'spark',
+        origin.clone(),
+        new THREE.Vector3((Math.random() - 0.5) * 3.8, 0.8 + Math.random() * 2.4, (Math.random() - 0.5) * 3.8),
+        item.floor,
+        0.13
+      );
+    }
+    audio.playGlassShatter();
+    audio.playCeramicShatter();
+    // Electrical fault can spark nearby dry combustibles if warm
+    if (floorTemps[item.floor] > 80 || Math.random() < 0.35) {
+      spawnParticle('smoke', origin.clone(), new THREE.Vector3(0, 0.9, 0), item.floor, 0.55);
+    }
+  } else if (sType === 'ceramic') {
+    const col = /Plant/i.test(item.name) ? 0x9a4a2b : 0xe2e8f0;
+    spawnRubbleChunks(origin, col, 6, 0.35, 2.0, 'masonry');
+    if (/Plant/i.test(item.name)) {
+      spawnRubbleChunks(origin, 0x3f2e1e, 4, 0.4, 1.5, 'masonry');
+      spawnDustBurst(origin, item.floor, 3, 0.45, 1.1);
+    }
+    audio.playCeramicShatter();
+  } else {
+    // Wood / charred furniture collapses into buoyant splinters + embers if hot
+    const isCharred = (item.thermalChar ?? 0) > 0.45 || item.fuel < 0.35;
+    const woodColor = isCharred ? 0x26211e : 0x7c5332;
+    spawnTimberSplinters(origin, 6, 0.75, woodColor, impactDir, 0.95);
+    spawnDustBurst(origin, item.floor, 4, 0.55, 1.2);
+    if (isCharred || item.temp > 220) {
+      for (let i = 0; i < 10; i++) {
+        spawnParticle(
+          'spark',
+          origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.15, (Math.random() - 0.5) * 0.5)),
+          new THREE.Vector3((Math.random() - 0.5) * 2.4, 1.2 + Math.random() * 2.0, (Math.random() - 0.5) * 2.4),
+          item.floor,
+          0.11
+        );
+      }
+    }
+    audio.playWoodSnap();
+  }
+  return true;
+}
+
+function triggerSolventExplosion(item, originPos) {
+  const origin = originPos
+    ? new THREE.Vector3(originPos.x, originPos.y + 0.2, originPos.z)
+    : item.group.position.clone().add(new THREE.Vector3(0, 0.2, 0));
+  const f = item.floor;
+
+  audio.playExplosion();
+  addCameraShake(0.88);
+  physics.applyImpulseAtPoint(origin, 4.2, 3.6, 0.55);
+
+  // Shatter the ruptured solvent cans into glowing metal shrapnel
+  item.group.visible = false;
+  item.group.traverse((c) => { c.userData.noRaycast = true; });
+  if (item.fixedBodyId != null) {
+    physics.removeFixedBody(item.fixedBodyId);
+    item.fixedBodyId = null;
+  }
+  if (item.bodyId != null) {
+    physics.removeDynamicBody(item.bodyId);
+    item.bodyId = null;
+  }
+  spawnRubbleChunks(origin, 0x991b1b, 6, 0.4, 2.4, 'metal');
+
+  // BLEVE fireball, spark shower, smoke & masonry dust blast
+  for (let i = 0; i < 26; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const elev = (Math.random() - 0.25) * 2.6;
+    const spd = 1.6 + Math.random() * 3.4;
+    spawnParticle(
+      i % 4 === 0 ? 'smoke' : 'fire',
+      origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.4)),
+      new THREE.Vector3(Math.cos(ang) * spd, Math.max(0.4, elev), Math.sin(ang) * spd),
+      f,
+      i % 4 === 0 ? 1.35 : 1.15,
+      1.5
+    );
+  }
+  for (let i = 0; i < 22; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 2.4 + Math.random() * 4.2;
+    spawnParticle(
+      'spark',
+      origin.clone(),
+      new THREE.Vector3(Math.cos(ang) * spd, 1.4 + Math.random() * 3.2, Math.sin(ang) * spd),
+      f,
+      0.14
+    );
+  }
+  spawnDustBurst(origin, f, 8, 1.15, 2.5);
+
+  // Blast overpressure shatters the floor window & damages nearby walls/workbench
+  const win = windows[f];
+  if (win && !win.broken) {
+    shatterWindow(win, new THREE.Vector3(0, 0.15, -1), 'blast');
+  }
+  for (const b of structuralBlocks) {
+    if (b.destroyed || b.floor !== f) continue;
+    const bp = b.origPos ?? b.mesh.position;
+    const dist = origin.distanceTo(bp);
+    if (dist < 2.8) {
+      const blastDmg = (1.0 - dist / 2.8) * 0.55;
+      if (damageBlock(b, blastDmg)) {
+        spawnBlockFracture(b, origin, bp.clone().sub(origin).normalize(), 'blast');
+      }
+    }
+  }
+  // Blast knocks over nearby furniture on the same floor
+  for (const other of flammables) {
+    if (other === item || other.shattered || other.floor !== f || other.isStructural) continue;
+    const d = other.group.position.distanceTo(origin);
+    if (d < 3.2) {
+      if (other.isHanging && !other.fallen) {
+        const pushDir = other.group.position.clone().sub(origin).normalize();
+        other.swingVel += pushDir.x * 5.2;
+        other.swingVelX += pushDir.z * 5.2;
+      } else if (!other.fallen) {
+        other.fallen = true;
+      }
+    }
   }
 }
 
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0) {
-  if (particles.length >= 1100) return;
+  if (particles.length >= 1200) return;
   const poolKey = type === 'mist' ? 'steam' : type;
   const pool = particlePools[poolKey];
   if (!pool || particleTypeCounts[poolKey] >= pool.maxCount) return;
@@ -797,7 +1241,9 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0) {
 
   const opacity = type === 'mist'
     ? 0.28 * intensity
-    : (type === 'steam' ? 0.55 : 0.65);
+    : (type === 'dust'
+      ? 0.58 * Math.min(1.2, intensity)
+      : (type === 'steam' ? 0.55 : 0.65));
 
   particleTypeCounts[poolKey]++;
   particles.push({
@@ -843,6 +1289,7 @@ function drainAllWater() {
   waterFloors.forEach((w) => w.drain());
   physics.wakeBodiesAbove(-Infinity);
   for (const r of rubbleChunks) r.settled = false;
+  for (const t of timberChunks) t.settled = false;
   for (const rem of remnantMeshes) rem.settled = false;
 }
 
@@ -863,42 +1310,86 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
 
   if (tool === 'ignite') {
     for (const item of flammables) {
-      if (raycaster.intersectObject(item.group, true).length > 0 && item.wetness < 0.55) {
+      if (!item.shattered && raycaster.intersectObject(item.group, true).length > 0 && item.wetness < 0.55) {
         item.burning = true;
         item.temp = Math.max(item.temp, 360);
       }
     }
   } else if (tool === 'breach') {
     const hits = raycaster.intersectObjects(scene.children, true)
-      .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast && h.object.userData.structuralBlock && !h.object.userData.structuralBlock.destroyed);
+      .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast && (
+        (h.object.userData.structuralBlock && !h.object.userData.structuralBlock.destroyed) ||
+        (h.object.userData.windowObj && !h.object.userData.windowObj.broken) ||
+        (h.object.userData.flammableItem && !h.object.userData.flammableItem.shattered)
+      ));
     if (hits.length > 0) {
       const hit = hits[0];
+      const winObj = hit.object.userData.windowObj;
+      const flamItem = hit.object.userData.flammableItem;
       const block = hit.object.userData.structuralBlock;
-      const fractured = damageBlock(block, 0.35 * dtScale);
-      if (fractured) {
-        spawnBlockFracture(block, hit.point, raycaster.ray.direction, 'breach');
-        physics.applyImpulseAtPoint(hit.point, 2.8, 1.85, 0.4);
-        addCameraShake(0.24);
-        for (let i = 0; i < 5; i++) {
-          spawnParticle('steam', hit.point.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.8 + Math.random(), (Math.random() - 0.5) * 1.6), block.floor, 1.0);
+
+      if (winObj && !winObj.broken) {
+        shatterWindow(winObj, raycaster.ray.direction.clone().normalize(), 'breach');
+        addCameraShake(0.16);
+      } else if (flamItem && !flamItem.shattered) {
+        const hitDir = raycaster.ray.direction.clone().normalize();
+        if (flamItem.explosive && !flamItem.ruptured) {
+          flamItem.ruptured = true;
+          triggerSolventExplosion(flamItem, hit.point);
+        } else if (flamItem.shatterType === 'ceramic' || flamItem.shatterType === 'electronics') {
+          shatterFurnitureItem(flamItem, hit.point, hitDir);
+          addCameraShake(0.14);
+        } else {
+          flamItem.integrity = Math.max(0, (flamItem.integrity ?? 1.0) - 0.38 * dtScale);
+          if (flamItem.isHanging && !flamItem.fallen) {
+            flamItem.swingVel += hitDir.x * 4.5;
+            flamItem.swingVelX += hitDir.z * 4.5;
+          } else if (!flamItem.fallen && !flamItem.isStructural) {
+            flamItem.fallen = true;
+          }
+          physics.applyDirectionalImpulse(hit.point, hitDir, 1.4, 1.35 * dtScale);
+          if (flamItem.integrity <= 0 && !flamItem.isStructural) {
+            shatterFurnitureItem(flamItem, hit.point, hitDir);
+            addCameraShake(0.18);
+          } else if (Math.random() < 0.75) {
+            if (flamItem.materialType === 'wood') {
+              spawnTimberSplinters(hit.point, 2, 0.3, 0x7c5332, hitDir, 0.8);
+              audio.playWoodSnap();
+            } else {
+              spawnRubbleChunks(hit.point, 0x64748b, 2, 0.3, 1.4, flamItem.materialType ?? 'default');
+              audio.playDebrisImpact(0.45, flamItem.materialType ?? 'default');
+            }
+            spawnDustBurst(hit.point, flamItem.floor, 2, 0.45, 0.9);
+          }
         }
-        audio.playImpactCrunch();
-        // Breaching an exterior wall into an oxygen-starved hot compartment triggers a backdraft shockwave
-        if (block.isLoadBearing && floorTemps[block.floor] > 320 && floorO2[block.floor] < 0.175) {
-          triggerBackdraftShockwave(hit.point, block.floor);
-        }
-      } else {
-        // Progressive stress feedback: panel tilts/jitters and chips off splinters
-        const dmg = 1.0 - block.integrity;
-        if (!block.isSlab && block.origPos) {
-          block.mesh.rotation.z = (Math.random() - 0.5) * 0.05 * dmg;
-          block.mesh.rotation.x = (Math.random() - 0.5) * 0.04 * dmg;
-          block.mesh.position.x = block.origPos.x + (Math.random() - 0.5) * 0.04 * dmg;
-        }
-        if (Math.random() < 0.65) {
-          spawnRubbleChunks(hit.point, block.color, 2, 0.35);
-          spawnParticle('steam', hit.point.clone(), new THREE.Vector3((Math.random() - 0.5) * 0.9, 0.6, (Math.random() - 0.5) * 0.9), block.floor, 0.55);
+      } else if (block && !block.destroyed) {
+        const fractured = damageBlock(block, 0.35 * dtScale);
+        if (fractured) {
+          spawnBlockFracture(block, hit.point, raycaster.ray.direction, 'breach');
+          physics.applyImpulseAtPoint(hit.point, 3.0, 2.1, 0.42);
+          addCameraShake(0.28);
           audio.playImpactCrunch();
+          // Breaching an exterior wall into an oxygen-starved hot compartment triggers a backdraft shockwave
+          if (block.isLoadBearing && floorTemps[block.floor] > 320 && floorO2[block.floor] < 0.175) {
+            const outDir = block.origPos && block.origPos.x > 3.5
+              ? new THREE.Vector3(1, 0.15, 0)
+              : new THREE.Vector3(0, 0.15, -1);
+            triggerBackdraftShockwave(hit.point, block.floor, outDir);
+          }
+        } else {
+          // Progressive stress feedback: panel tilts/jitters, cracks deepen, and plaster/masonry chips off
+          const dmg = 1.0 - block.integrity;
+          if (!block.isSlab && block.origPos) {
+            block.mesh.rotation.z = (Math.random() - 0.5) * 0.05 * dmg;
+            block.mesh.rotation.x = (Math.random() - 0.5) * 0.04 * dmg;
+            block.mesh.position.x = block.origPos.x + (Math.random() - 0.5) * 0.04 * dmg;
+          }
+          if (Math.random() < 0.72) {
+            spawnRubbleChunks(hit.point, block.color, 3, 0.36, 1.95, 'masonry');
+            spawnDustBurst(hit.point, block.floor, 3, 0.52, 1.0);
+            audio.playImpactCrunch();
+            addCameraShake(0.08);
+          }
         }
       }
     }
@@ -929,7 +1420,21 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
         dirX,
         dirZ
       });
-      physics.applyDirectionalImpulse(pt, toTarget, 1.65, (0.35 + pressureNorm * 0.75) * dtScale);
+      physics.applyDirectionalImpulse(pt, toTarget, 1.65, (0.42 + pressureNorm * 0.85) * dtScale);
+
+      // Direct hot-gas-layer cooling when water mist vaporizes in a superheated room
+      if (floorTemps[f] > 110) {
+        const cooled = coolCompartmentGas(floorTemps, f, 0.22 * dtScale * (0.6 + pressureNorm * 0.6));
+        if (cooled > 0.5 && Math.random() < 0.45) {
+          spawnParticle(
+            'steam',
+            pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.35, (Math.random() - 0.5) * 0.5)),
+            new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.55, (Math.random() - 0.5) * 0.7),
+            f,
+            0.72
+          );
+        }
+      }
 
       // High-velocity streaked jet droplets shearing off the stream
       const flightTime = 0.24;
@@ -992,10 +1497,13 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
       }
 
       for (const item of flammables) {
+        if (item.shattered) continue;
         if (item.floor === f && item.group.position.distanceTo(pt) < 1.65) {
           item.wetness = Math.min(1.0, item.wetness + 0.09);
           if (item.isHanging && !item.fallen) {
-            item.swingVel += (dirX >= 0 ? 1 : -1) * (1.8 + pressureNorm * 1.4);
+            const jetForce = 1.9 + pressureNorm * 1.6;
+            item.swingVel += dirX * jetForce;
+            item.swingVelX += dirZ * jetForce;
           } else if (
             !item.fallen &&
             pressureNorm > 0.25 &&
@@ -1112,39 +1620,48 @@ function deformBurningMesh(item, targetChar, elapsed, dt, isHot) {
   }
 }
 
-function triggerBackdraftShockwave(winPos, floor) {
+function triggerBackdraftShockwave(winPos, floor, outwardDir = null) {
   audio.playBackdraftBoom();
   addCameraShake(0.75);
-  physics.applyImpulseAtPoint(winPos, 3.4, 2.2, 0.45);
-  for (let i = 0; i < 16; i++) {
+  physics.applyImpulseAtPoint(winPos, 3.6, 2.5, 0.45);
+  const out = outwardDir ? outwardDir.clone().normalize() : new THREE.Vector3(0, 0.2, -1);
+  for (let i = 0; i < 18; i++) {
+    const jetSpeed = 2.0 + Math.random() * 2.8;
     const outVel = new THREE.Vector3(
-      (Math.random() - 0.5) * 2.4,
+      out.x * jetSpeed + (Math.random() - 0.5) * 2.4,
       0.8 + Math.random() * 2.0,
-      -(1.8 + Math.random() * 2.6)
+      out.z * jetSpeed + (Math.random() - 0.5) * 1.8
     );
     spawnParticle(
       i % 3 === 0 ? 'smoke' : 'fire',
-      winPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 0.6, -0.15)),
+      winPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 0.6, out.z * 0.15)),
       outVel,
       floor,
-      i % 3 === 0 ? 1.15 : 0.95,
-      1.35
+      i % 3 === 0 ? 1.2 : 1.0,
+      1.4
     );
   }
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     spawnParticle(
       'spark',
       winPos.clone(),
-      new THREE.Vector3((Math.random() - 0.5) * 3.0, 1.2 + Math.random() * 2.2, -(2.0 + Math.random() * 2.5)),
+      new THREE.Vector3(
+        out.x * 2.6 + (Math.random() - 0.5) * 3.0,
+        1.2 + Math.random() * 2.2,
+        out.z * 2.6 + (Math.random() - 0.5) * 2.2
+      ),
       floor,
       0.13
     );
   }
+  spawnDustBurst(winPos, floor, 5, 0.9, 1.8);
   for (const item of flammables) {
-    if (item.floor === floor && item.group.position.distanceTo(winPos) < 2.8) {
+    if (item.shattered) continue;
+    if (item.floor === floor && item.group.position.distanceTo(winPos) < 3.0) {
       if (item.isHanging && !item.fallen) {
         item.swingVel += (Math.random() > 0.5 ? 1 : -1) * 4.5;
-      } else if (!item.fallen && !item.name.startsWith('Stairs ') && /Chair|Magazines|Mug|Boxes|Plant|Basket|Beanbag|Tool/i.test(item.name)) {
+        item.swingVelX += (Math.random() - 0.5) * 3.8;
+      } else if (!item.fallen && !item.name.startsWith('Stairs ') && /Chair|Magazines|Mug|Boxes|Plant|Basket|Beanbag|Tool|Lamp/i.test(item.name)) {
         item.fallen = true;
       }
     }
@@ -1198,7 +1715,7 @@ function syncWaterObstaclesAndEdges() {
     }
 
     for (const item of flammables) {
-      if (item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.isStructural) continue;
+      if (item.shattered || item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.isStructural) continue;
       // Only heavy solid-base furniture blocks floor water flow; light buoyant objects & open-legged tables let water flow beneath them
       if ((item.density ?? 1.15) < WATER_DENSITY) continue;
       if (!/Sofa|Bed|Bookshelf|Dresser|TV Console/i.test(item.name)) continue;
@@ -1388,14 +1905,17 @@ function stepSimulation(dt, elapsed) {
     windows,
     breachedCeiling,
     wallVentFactor,
-    getPos: (item) => item.group.position
+    getPos: (item) => item.group.position,
+    onRupture: (item, pos) => triggerSolventExplosion(item, pos)
   });
 
-  const floorWaterActive = waterFloors.map((wf) => wf.getTotalVolume() > 0.02);
+  const floorWaterVolumes = waterFloors.map((wf) => wf.getTotalVolume());
+  const floorWaterActive = floorWaterVolumes.map((vol) => vol > 0.02);
 
   for (const item of flammables) {
+    if (item.shattered) continue;
     // Check supporting furniture collapse (#4), destroyed wall/landing supportBlock, missing floor slab, or hanging strap/roof failure
-    if (item.supportedBy && !item.fallen && (item.supportedBy.fuel < 0.32 || item.supportedBy.fallen)) {
+    if (item.supportedBy && !item.fallen && (item.supportedBy.fuel < 0.32 || item.supportedBy.fallen || item.supportedBy.shattered)) {
       item.fallen = true;
       if (item.supportedBy._releasedByBuoyancy) {
         item._releasedByBuoyancy = true;
@@ -1428,6 +1948,8 @@ function stepSimulation(dt, elapsed) {
       const sample = wf.sampleSurfaceAt(center.x, center.z);
       if (sample && shouldFloatRelease({
         density: item.density,
+        wetness: item.wetness,
+        absorbency: item.absorbency ?? 0,
         bottomY: box.min.y,
         height: box.max.y - box.min.y,
         surfaceY: item.floor * FLOOR_HEIGHT + sample.depth,
@@ -1438,14 +1960,26 @@ function stepSimulation(dt, elapsed) {
         item._releasedByBuoyancy = true;
       }
     }
+    // 2-axis damped spherical pendulum for hanging Punching Bag + tangential velocity release on snap
     if (item.isHanging && !item.fallen) {
       if (item.fuel < 0.38 || (item.thermalChar ?? 0) > 0.65 || !hasCeilingAbove(item.group.position.x, item.floor, item.group.position.z)) {
         item.fallen = true;
+        item._pendulumReleaseVel = new THREE.Vector3(
+          (item.swingVel ?? 0) * 1.15,
+          -0.25,
+          (item.swingVelX ?? 0) * 1.15
+        );
       } else {
-        const draft = (floorTemps[item.floor] > 80 ? Math.sin(elapsed * 3.1) * 0.45 : 0);
-        item.swingVel = (item.swingVel + (-12.0 * item.swingAngle + draft) * dt) * Math.pow(0.96, dt * 60);
-        item.swingAngle += item.swingVel * dt;
+        const thermalAmp = floorTemps[item.floor] > 75 ? Math.min(1.2, (floorTemps[item.floor] - 75) / 260) : 0;
+        const draftZ = thermalAmp * Math.sin(elapsed * 3.1) * 0.55;
+        const draftX = thermalAmp * Math.cos(elapsed * 2.5 + 0.9) * 0.45;
+        const damp = Math.pow(0.955, dt * 60);
+        item.swingVel = (item.swingVel + (-12.5 * item.swingAngle + draftZ) * dt) * damp;
+        item.swingAngle = Math.max(-0.85, Math.min(0.85, item.swingAngle + item.swingVel * dt));
+        item.swingVelX = ((item.swingVelX ?? 0) + (-12.5 * (item.swingAngleX ?? 0) + draftX) * dt) * damp;
+        item.swingAngleX = Math.max(-0.85, Math.min(0.85, (item.swingAngleX ?? 0) + item.swingVelX * dt));
         item.group.rotation.z = item.swingAngle;
+        item.group.rotation.x = item.swingAngleX;
       }
     }
     if (item.fallen || item.fuel < 0.32) {
@@ -1470,9 +2004,11 @@ function stepSimulation(dt, elapsed) {
           .applyQuaternion(item.group.quaternion.clone().invert());
         const wf = waterFloors[item.floor];
         const sample = wf ? wf.sampleSurfaceAt(center.x, center.z) : null;
-        const initVel = item._releasedByBuoyancy
-          ? new THREE.Vector3((sample?.vx ?? 0) * 0.25, 0.05, (sample?.vz ?? 0) * 0.25)
-          : new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.2, (Math.random() - 0.5) * 0.4);
+        const initVel = item._pendulumReleaseVel
+          ? item._pendulumReleaseVel
+          : (item._releasedByBuoyancy
+            ? new THREE.Vector3((sample?.vx ?? 0) * 0.25, 0.05, (sample?.vz ?? 0) * 0.25)
+            : new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.2, (Math.random() - 0.5) * 0.4));
         const initAngVel = item._releasedByBuoyancy
           ? new THREE.Vector3((Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.25)
           : new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.4);
@@ -1486,10 +2022,15 @@ function stepSimulation(dt, elapsed) {
           },
           vel: initVel,
           angVel: initAngVel,
-          density: item.density ?? 1.15
+          density: item.density ?? 1.15,
+          materialType: item.materialType ?? 'default',
+          absorbency: item.absorbency ?? 0.15,
+          wetness: item.wetness ?? 0,
+          tag: { type: 'flammable', item }
         });
       }
       if (physics.ready && item.bodyId != null) {
+        physics.setBodyWetness(item.bodyId, item.wetness);
         const st = physics.getBodyState(item.bodyId);
         if (st) {
           const q = new THREE.Quaternion(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
@@ -1523,6 +2064,8 @@ function stepSimulation(dt, elapsed) {
               y: centerY,
               halfH,
               density: item.density ?? 1.15,
+              wetness: item.wetness ?? 0,
+              absorbency: item.absorbency ?? 0,
               linvel: { x: item.vx, y: item.vy, z: item.vz },
               waterDepth: surf.depth,
               surfaceY: surf.surfaceY,
@@ -1685,9 +2228,23 @@ function stepSimulation(dt, elapsed) {
       deformBurningMesh(item, charAmount, elapsed, dt, item.burning || effectiveTemp > 160);
     }
 
+    // Structurally burned-out wooden furniture & crates collapse into charred timber splinters & embers
+    if (
+      !item.shattered &&
+      !item.isStructural &&
+      item.fuel <= 0.14 &&
+      item.materialType === 'wood' &&
+      item.shatterType === 'wood' &&
+      (item.thermalChar ?? 0) > 0.78
+    ) {
+      shatterFurnitureItem(item);
+      continue;
+    }
+
     item.uniforms.uWetness.value = item.wetness;
     item.uniforms.uSootLevel.value = floorSoot[item.floor];
     item.uniforms.uBurnAmount.value = charAmount;
+    item.uniforms.uDamage.value = Math.max(0, 1.0 - (item.integrity ?? 1.0));
     item.uniforms.uEmberGlow.value = item.burning
       ? 1.0
       : Math.max(0, (item.temp - 180) / 360) * Math.min(1.0, charAmount * 2.5);
@@ -1712,10 +2269,7 @@ function stepSimulation(dt, elapsed) {
       if (win.hingeTimer == null) {
         win.hingeTimer = 0.28;
         if (!win.broken) {
-          win.broken = true;
-          win.glass.visible = false;
-          spawnGlassShards(win.group.position, f);
-          audio.playGlassShatter();
+          shatterWindow(win, new THREE.Vector3(0, 0.1, 1), 'collapse');
         }
       } else {
         win.hingeTimer -= dt;
@@ -1736,14 +2290,7 @@ function stepSimulation(dt, elapsed) {
       }
     }
     if (!win.broken && floorTemps[f] > 360) {
-      win.broken = true;
-      win.glass.visible = false;
-      floorTemps[f] -= 45; // sudden ventilation cooling
-      spawnGlassShards(win.group.position, f);
-      audio.playGlassShatter();
-      if (floorO2[f] < 0.175) {
-        triggerBackdraftShockwave(win.group.position, f);
-      }
+      shatterWindow(win, new THREE.Vector3(0, 0.15, -1), 'thermal');
     }
 
     // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter (hidden when floor/ceiling is breached)
@@ -1771,18 +2318,29 @@ function stepSimulation(dt, elapsed) {
   const totalActiveFires = fireCounts[0] + fireCounts[1] + fireCounts[2];
   audio.update(totalActiveFires, isPointerDown && tool === 'water', totalWaterfallFlow * 18.0);
 
-  // Step tumbling glass shards with dynamic floor-slab support
+  // Step tumbling jagged glass shards with dynamic floor-slab support and water surface ripples
   for (let i = debrisShards.length - 1; i >= 0; i--) {
     const s = debrisShards[i];
-    s.life -= dt * 0.25;
-    s.vel.y -= 9.8 * dt;
+    s.life -= dt * 0.22;
+    s.vel.y -= 9.81 * dt;
     s.mesh.position.addScaledVector(s.vel, dt);
     s.mesh.rotation.x += s.spin.x * dt;
     s.mesh.rotation.y += s.spin.y * dt;
+    s.mesh.rotation.z += (s.spin.z ?? 0) * dt;
     const shardGround = getSupportingFloorY(s.mesh.position.x, s.mesh.position.y, s.mesh.position.z) + 0.02;
+    const sf = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((s.mesh.position.y + 0.05) / FLOOR_HEIGHT)));
+    const swf = waterFloors[sf];
+    if (!s.splashed && swf && s.vel.y < -0.8) {
+      const wd = swf.getDepthAt(s.mesh.position.x, s.mesh.position.z);
+      if (wd > 0.015 && s.mesh.position.y <= sf * FLOOR_HEIGHT + wd + 0.02) {
+        s.splashed = true;
+        swf.addSplashImpulse(s.mesh.position.x, s.mesh.position.z, 0.14, 0.24);
+        s.vel.multiplyScalar(0.35);
+      }
+    }
     if (s.mesh.position.y <= shardGround) {
       s.mesh.position.y = shardGround;
-      s.vel.set(s.vel.x * 0.4, Math.abs(s.vel.y) * 0.25, s.vel.z * 0.4);
+      s.vel.set(s.vel.x * 0.42, Math.abs(s.vel.y) * 0.26, s.vel.z * 0.42);
       s.spin.multiplyScalar(0.5);
     }
     if (s.life <= 0) {
@@ -1791,26 +2349,43 @@ function stepSimulation(dt, elapsed) {
     }
   }
 
-  // 2b. Structural Integrity, Progressive Sag & Staged Load-Bearing Collapse
+  // 2b. Compute localized fire heat exposure on adjacent structural blocks
+  const blockHeatExposure = new Map();
+  for (const item of flammables) {
+    if (!item.burning || item.fuel <= 0) continue;
+    const ip = item.group.position;
+    for (const b of structuralBlocks) {
+      if (b.destroyed || b.floor !== item.floor || !b.origPos) continue;
+      const dist = Math.hypot(ip.x - b.origPos.x, ip.z - b.origPos.z);
+      if (dist < 2.6) {
+        const localT = item.temp * (1.0 - dist / 2.6) * 0.92;
+        const prev = blockHeatExposure.get(b.id) ?? 0;
+        if (localT > prev) blockHeatExposure.set(b.id, localT);
+      }
+    }
+  }
+
+  // Structural Integrity, Load Redistribution Stress, Hydrostatic Water Load & Staged Collapse
   stepStructuralIntegrity({
     dt,
     blocks: structuralBlocks,
     floorTemps,
     numFloors: NUM_FLOORS,
     stagedCollapse: true,
+    floorWaterVolumes,
+    blockHeatExposure,
     onBlockDestroyed: (block, reason) => {
       spawnBlockFracture(block, null, null, reason);
-      spawnParticle('steam', block.mesh.position.clone(), new THREE.Vector3((Math.random() - 0.5) * 1.5, 1.0, (Math.random() - 0.5) * 1.5), block.floor, 1.1);
     },
     onFloorCollapse: (f, isFullFloor = true) => {
       audio.playCollapseRumble();
-      addCameraShake(0.55);
+      addCameraShake(0.58);
       if (isFullFloor) {
         for (let cf = f; cf < NUM_FLOORS; cf++) {
           if (floorTrims[cf]) floorTrims[cf].forEach((t) => { t.visible = false; });
         }
         for (const item of flammables) {
-          if (item.floor >= f) {
+          if (item.floor >= f && !item.shattered) {
             item.fallen = true;
             if (item.fixedBodyId != null) {
               physics.removeFixedBody(item.fixedBodyId);
@@ -1822,10 +2397,24 @@ function stepSimulation(dt, elapsed) {
     }
   });
 
-  // Animate progressive structural sag & pre-collapse tremor
+  // Animate progressive structural sag, per-panel procedural cracks, spalling & pre-collapse tremor
   let maxBlockSag = 0;
   for (const block of structuralBlocks) {
     if (block.destroyed || !block.origPos) continue;
+    const dmg = Math.max(0, 1.0 - block.integrity);
+    const stress = block.stress ?? 0;
+    if (block.uniforms) {
+      block.uniforms.uDamage.value = dmg;
+      block.uniforms.uStress.value = stress;
+      const localTemp = Math.max(floorTemps[block.floor] ?? 22, blockHeatExposure.get(block.id) ?? 0);
+      if (localTemp > 300) {
+        block.uniforms.uBurnAmount.value = Math.min(0.65, Math.max(block.uniforms.uBurnAmount.value, (localTemp - 300) / 700));
+        block.uniforms.uEmberGlow.value = Math.min(0.85, (localTemp - 340) / 480);
+      } else {
+        block.uniforms.uEmberGlow.value = Math.max(0, block.uniforms.uEmberGlow.value - dt * 0.4);
+      }
+    }
+
     const sag = block.sagAmount ?? 0;
     if (sag > maxBlockSag) maxBlockSag = sag;
     if (sag > 0.01) {
@@ -1834,13 +2423,15 @@ function stepSimulation(dt, elapsed) {
       block.mesh.position.x = block.origPos.x + tremor;
       block.mesh.rotation.z = (block.origPos.x >= 0 ? -1 : 1) * sag * (block.isSlab ? 0.045 : 0.065);
       block.mesh.rotation.x = sag * 0.025;
-      if (block.collapsing && Math.random() < 0.18) {
+      // Stressed / collapsing blocks shed fine plaster dust & occasional masonry pebbles
+      if ((block.collapsing && Math.random() < 0.24) || (stress > 0.55 && Math.random() < 0.04)) {
         spawnParticle(
-          'steam',
-          block.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, -0.2, (Math.random() - 0.5) * 0.8)),
-          new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4),
+          'dust',
+          block.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, -0.25, (Math.random() - 0.5) * 0.8)),
+          new THREE.Vector3((Math.random() - 0.5) * 0.45, -0.35, (Math.random() - 0.5) * 0.45),
           block.floor,
-          0.45
+          0.55,
+          0.65
         );
       }
     }
@@ -1850,10 +2441,75 @@ function stepSimulation(dt, elapsed) {
   }
 
   physics.syncStaticBlocks(structuralBlocks);
-  physics.step(dt, getWaterSurfaceAt);
+  physics.step(dt, getWaterSurfaceAt, {
+    onBodyWake: (wake) => {
+      const wf = waterFloors[wake.floor];
+      if (wf) {
+        wf.addSplashImpulse(wake.x, wake.z, wake.strength, wake.radius, wake.vx * 0.4, wake.vz * 0.4);
+      }
+    },
+    onImpact: (impact) => {
+      totalImpactCount++;
+      const hitPos = new THREE.Vector3(impact.pos.x, impact.pos.y, impact.pos.z);
+      const hitFloor = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((impact.pos.y + 0.15) / FLOOR_HEIGHT)));
+      const intensity = Math.min(1.0, impact.impulse / 14.0 + impact.deltaSpeed * 0.07);
 
-  // Step persistent tumbling rubble chunks & unsupported remnants (Rapier3D when ready, fallback otherwise)
-  const allDebris = [...rubbleChunks, ...remnantMeshes];
+      if (intensity > 0.16) {
+        audio.playDebrisImpact(intensity, impact.materialType);
+      }
+      if (impact.impulse > 2.2) {
+        spawnDustBurst(hitPos, hitFloor, Math.min(6, 2 + Math.floor(intensity * 4)), 0.55 + intensity * 0.55, 1.1 + intensity * 1.2);
+      }
+      if (impact.impulse > 7.5) {
+        addCameraShake(Math.min(0.42, intensity * 0.38));
+      }
+
+      // Secondary shattering & progressive pancake collapse when heavy upper slab sections slam downward
+      if (impact.tag?.type === 'slabSection' && !impact.tag.fractured && impact.downwardStop > 3.2) {
+        impact.tag.fractured = true;
+        spawnRubbleChunks(hitPos, impact.tag.colorHex ?? 0x64748b, 5, 0.75, impact.tag.isRoof ? 1.9 : 0.65, impact.materialType);
+        if (!impact.tag.isRoof) {
+          spawnTimberSplinters(hitPos, 4, 0.85, 0x6b4423, null, 0.85);
+          audio.playWoodSnap();
+        }
+        spawnDustBurst(hitPos, hitFloor, 7, 1.15, 2.2);
+
+        // Apply pancake impact load to an intact slab on hitFloor (for floor 1 or 2)
+        if (hitFloor >= 1) {
+          applyCollapseImpactDamage({
+            blocks: structuralBlocks,
+            targetFloor: hitFloor,
+            impactPos: impact.pos,
+            impactEnergy: Math.min(3.0, impact.energy * 0.04 + impact.downwardStop * 0.25),
+            onBlockDestroyed: (b, reason) => spawnBlockFracture(b, hitPos, null, reason)
+          });
+        }
+
+        // Knock over nearby standing furniture under falling slab impact
+        for (const item of flammables) {
+          if (item.shattered || item.fallen || item.isStructural || item.floor !== hitFloor) continue;
+          if (item.group.position.distanceTo(hitPos) < 1.65) {
+            if (item.shatterType === 'ceramic' || item.shatterType === 'electronics') {
+              shatterFurnitureItem(item, hitPos);
+            } else {
+              item.fallen = true;
+            }
+          }
+        }
+      }
+
+      // Brittle props shatter when dropped from height onto a hard floor
+      if (impact.tag?.type === 'flammable' && impact.deltaSpeed > 3.4) {
+        const dropped = impact.tag.item;
+        if (dropped && !dropped.shattered && (dropped.shatterType === 'ceramic' || dropped.shatterType === 'electronics')) {
+          shatterFurnitureItem(dropped, hitPos);
+        }
+      }
+    }
+  });
+
+  // Step persistent tumbling masonry rubble, buoyant timber splinters & structural remnants
+  const allDebris = [...rubbleChunks, ...timberChunks, ...remnantMeshes];
   for (let i = 0; i < allDebris.length; i++) {
     const r = allDebris[i];
     const rPos = r.mesh ? r.mesh.position : r.pos;
@@ -1990,6 +2646,18 @@ function stepSimulation(dt, elapsed) {
     if (rubbleInstMesh.instanceColor) rubbleInstMesh.instanceColor.needsUpdate = true;
   }
 
+  timberInstMesh.count = timberChunks.length;
+  for (let i = 0; i < timberChunks.length; i++) {
+    const t = timberChunks[i];
+    _rubbleMat4.compose(t.pos, t.quat, t.scale);
+    timberInstMesh.setMatrixAt(i, _rubbleMat4);
+    timberInstMesh.setColorAt(i, t.color);
+  }
+  if (timberChunks.length > 0) {
+    timberInstMesh.instanceMatrix.needsUpdate = true;
+    if (timberInstMesh.instanceColor) timberInstMesh.instanceColor.needsUpdate = true;
+  }
+
   for (const surf of floorSurfaces) {
     const wf = waterFloors[surf.floor];
     surf.uniforms.uSootLevel.value = floorSoot[surf.floor];
@@ -2028,7 +2696,9 @@ function stepSimulation(dt, elapsed) {
           ? 1.35
           : (p.type === 'mist'
             ? 1.15
-            : (p.type === 'water' ? 0.95 : 0.42))));
+            : (p.type === 'dust'
+              ? 0.48
+              : (p.type === 'water' ? 0.95 : 0.42)))));
     p.life -= dt * decayRate;
 
     if (p.type === 'fire') {
@@ -2056,6 +2726,14 @@ function stepSimulation(dt, elapsed) {
       p.vel.y += 0.32 * dt;
       const grow = p.baseScale * (0.85 + (1.0 - p.life) * 1.65);
       p.scaleVec.set(grow, grow, 1);
+    } else if (p.type === 'dust') {
+      // Heavy pulverized plaster/masonry dust billows outward then slowly settles
+      const drag = Math.max(0.78, 1.0 - 2.1 * dt);
+      p.vel.x *= drag;
+      p.vel.z *= drag;
+      p.vel.y = p.vel.y * drag - 0.32 * dt;
+      const grow = p.baseScale * (0.8 + (1.0 - p.life) * 2.1);
+      p.scaleVec.set(grow, grow, 1);
     } else if (p.type === 'ripple') {
       const wf = waterFloors[p.floor];
       if (wf) {
@@ -2067,6 +2745,15 @@ function stepSimulation(dt, elapsed) {
     }
 
     p.pos.addScaledVector(p.vel, dt);
+
+    // Keep settling demolition dust above the supporting floor slab
+    if (p.type === 'dust') {
+      const dustFloorY = getSupportingFloorY(p.pos.x, p.pos.y + 0.2, p.pos.z) + 0.14;
+      if (p.pos.y < dustFloorY) {
+        p.pos.y = dustFloorY;
+        p.vel.y = Math.max(0, p.vel.y * -0.15);
+      }
+    }
 
     // Falling water droplets collide cleanly with the water surface / floor slab instead of clipping through
     if (p.type === 'water' && p.vel.y < 0) {
@@ -2096,22 +2783,25 @@ function stepSimulation(dt, elapsed) {
 
     if (p.type === 'smoke' || p.type === 'steam') {
       p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
-      // Vent buoyant smoke plumes out through broken windows
+      // Vent buoyant smoke plumes out through broken windows or draw ceiling jet toward stairwell
       const win = windows[p.floor];
       if (win && win.broken && p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
         const dx = win.group.position.x - p.pos.x;
         const dz = (win.group.position.z - 0.8) - p.pos.z;
-        if (Math.abs(dx) < 3.2) {
-          p.vel.x += dx * 0.45 * dt;
-          p.vel.z += dz * 0.75 * dt;
+        if (Math.abs(dx) < 3.4) {
+          p.vel.x += dx * 0.52 * dt;
+          p.vel.z += dz * 0.85 * dt;
         }
       }
       const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
       if (p.pos.y >= ceilY && blockedAbove) {
         p.pos.y = ceilY;
         p.vel.y = 0;
-        p.vel.x += (Math.random() - 0.38) * 2.5 * dt;
-        p.vel.z += (Math.random() - 0.45) * 2.4 * dt;
+        // Ceiling-jet deflection pulls hot smoke smoothly toward the stairwell opening on +X (x ~ 2.9, z ~ -0.6)
+        const toStairX = 2.9 - p.pos.x;
+        const toStairZ = -0.6 - p.pos.z;
+        p.vel.x += (Math.sign(toStairX) * 0.65 + (Math.random() - 0.45) * 1.9) * dt;
+        p.vel.z += (Math.sign(toStairZ) * 0.35 + (Math.random() - 0.45) * 1.9) * dt;
       } else if (!blockedAbove && p.floor < NUM_FLOORS - 1) {
         p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
       }
@@ -2201,6 +2891,10 @@ function animate() {
 
 window.__firesim = {
   getMetrics() {
+    const intactWalls = structuralBlocks.filter((b) => !b.destroyed && b.isLoadBearing);
+    const avgWallStress = intactWalls.length > 0
+      ? intactWalls.reduce((sum, b) => sum + (b.stress ?? 0), 0) / intactWalls.length
+      : 0;
     return {
       simTime: Number(simTime.toFixed(3)),
       floorTemps: floorTemps.map((t) => Number(t.toFixed(2))),
@@ -2210,6 +2904,12 @@ window.__firesim = {
       activeFires: flammables.filter((f) => f.burning).length,
       intactBlocks: structuralBlocks.filter((b) => !b.destroyed).length,
       totalBlocks: structuralBlocks.length,
+      avgWallStress: Number(avgWallStress.toFixed(3)),
+      rubbleCount: rubbleChunks.length,
+      timberCount: timberChunks.length,
+      impactCount: totalImpactCount,
+      rupturedItems: flammables.filter((f) => f.ruptured).map((f) => f.name),
+      shatteredItems: flammables.filter((f) => f.shattered).map((f) => f.name),
       particleCount: particles.length,
       windowsBroken: windows.map((w) => w.broken),
       flammables: flammables.map((item, index) => ({
@@ -2223,6 +2923,8 @@ window.__firesim = {
         density: item.density,
         fallen: Boolean(item.fallen),
         floating: Boolean(item.floating),
+        shattered: Boolean(item.shattered),
+        ruptured: Boolean(item.ruptured),
         y: Number(item.group.position.y.toFixed(3))
       }))
     };
@@ -2231,7 +2933,7 @@ window.__firesim = {
     const item = typeof indexOrName === 'number'
       ? flammables[indexOrName]
       : flammables.find((f) => f.name.toLowerCase() === String(indexOrName).toLowerCase());
-    if (!item || item.wetness >= 0.55) return false;
+    if (!item || item.shattered || item.wetness >= 0.55) return false;
     item.burning = true;
     item.temp = Math.max(item.temp, 360);
     return true;
@@ -2239,10 +2941,14 @@ window.__firesim = {
   sprayWater(floor, x, z, amount = 0.05) {
     const f = Math.max(0, Math.min(NUM_FLOORS - 1, floor));
     waterFloors[f].addWaterAt(x, z, amount, { impulse: Math.min(1.1, amount * 7.5), radius: 0.55 });
+    if (floorTemps[f] > 100) {
+      coolCompartmentGas(floorTemps, f, Math.min(1.0, amount * 3.0));
+    }
     const pt = new THREE.Vector3(x, f * FLOOR_HEIGHT + 0.2, z);
     const wd = waterFloors[f].getDepthAt(x, z);
     spawnParticle('ripple', new THREE.Vector3(x, f * FLOOR_HEIGHT + wd + 0.015, z), new THREE.Vector3(), f, 0.52);
     for (const item of flammables) {
+      if (item.shattered) continue;
       if (item.floor === f && item.group.position.distanceTo(pt) < 1.65) {
         item.wetness = Math.min(1.0, item.wetness + 0.09);
         if (item.burning || item.temp > 120) {
