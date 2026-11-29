@@ -1,9 +1,10 @@
 import RAPIER from '@dimforge/rapier3d-compat';
+import { computeBuoyancyStep, computeOrientedHalfHeight } from './buoyancy.js';
 
 /**
  * Lightweight Rapier3D rigid-body physics wrapper for Firesim.
  * Handles static structural block colliders (removed on breach/collapse),
- * dynamic tumbling rubble, burned remnants, and fallen furniture.
+ * dynamic tumbling rubble, burned remnants, and fallen/floating furniture.
  */
 export class PhysicsWorld {
   constructor() {
@@ -16,6 +17,7 @@ export class PhysicsWorld {
     this.dynamicMeta = new Map();
     this.nextId = 1;
     this.accumulator = 0;
+    this.simTime = 0;
   }
 
   async init(blocks = []) {
@@ -159,7 +161,17 @@ export class PhysicsWorld {
     );
 
     this.dynamicBodies.set(id, body);
-    this.dynamicMeta.set(id, { halfH: hy, density });
+    this.dynamicMeta.set(id, {
+      halfH: Math.max(0.02, halfExtents.y),
+      halfExtents: {
+        x: Math.max(0.02, halfExtents.x),
+        y: Math.max(0.02, halfExtents.y),
+        z: Math.max(0.02, halfExtents.z)
+      },
+      density,
+      floating: false,
+      inWater: false
+    });
     return id;
   }
 
@@ -199,10 +211,14 @@ export class PhysicsWorld {
   getBodyState(id) {
     const body = this.dynamicBodies.get(id);
     if (!body) return null;
+    const meta = this.dynamicMeta.get(id);
     return {
       translation: body.translation(),
       rotation: body.rotation(),
-      sleeping: body.isSleeping()
+      linvel: body.linvel(),
+      sleeping: body.isSleeping(),
+      floating: meta ? meta.floating : false,
+      inWater: meta ? meta.inWater : false
     };
   }
 
@@ -219,27 +235,98 @@ export class PhysicsWorld {
   applyBuoyancy(getWaterSurfaceAt, dt) {
     if (!this.ready || !this.world || !getWaterSurfaceAt) return;
     for (const [id, body] of this.dynamicBodies.entries()) {
-      if (body.isSleeping()) continue;
-      const t = body.translation();
-      const surf = getWaterSurfaceAt(t.x, t.y, t.z);
-      if (!surf || surf.depth <= 0.02) continue;
       const meta = this.dynamicMeta.get(id);
-      const halfH = meta ? meta.halfH : 0.15;
-      const submerged = surf.surfaceY - (t.y - halfH);
-      if (submerged <= 0) continue;
-      const frac = Math.min(1.0, submerged / Math.max(0.08, halfH * 2));
-      const mass = body.mass();
-      // Upward Archimedes lift + water drag
-      const lift = mass * 11.2 * frac * dt;
+      const t = body.translation();
+      const q = body.rotation();
+      const halfH = meta?.halfExtents
+        ? computeOrientedHalfHeight(meta.halfExtents, q)
+        : (meta ? meta.halfH : 0.15);
+
+      const surf = getWaterSurfaceAt(t.x, t.y, t.z, halfH);
+      if (!surf || surf.depth <= 0.012) {
+        if (meta) {
+          meta.floating = false;
+          meta.inWater = false;
+        }
+        continue;
+      }
+
       const v = body.linvel();
+      const av = typeof body.angvel === 'function' ? body.angvel() : null;
+      const res = computeBuoyancyStep({
+        y: t.y,
+        halfH,
+        density: meta ? meta.density : 1.2,
+        linvel: v,
+        angvel: av,
+        quat: q,
+        waterDepth: surf.depth,
+        surfaceY: surf.surfaceY,
+        waterVx: surf.vx ?? 0,
+        waterVz: surf.vz ?? 0,
+        slopeX: surf.slopeX ?? 0,
+        slopeZ: surf.slopeZ ?? 0,
+        dt,
+        bobPhase: this.simTime * 2.6 + id * 1.73
+      });
+
+      if (!res) {
+        if (meta) {
+          meta.floating = false;
+          meta.inWater = false;
+        }
+        continue;
+      }
+
+      if (body.isSleeping()) {
+        if (!res.shouldWake) {
+          if (meta) {
+            meta.floating = false;
+            meta.inWater = true;
+          }
+          continue;
+        }
+        body.wakeUp();
+      }
+
+      if (meta) {
+        meta.inWater = true;
+        meta.floating = res.isFloating;
+      }
+
+      let dvx = res.dv.x;
+      let dvy = res.dv.y;
+      let dvz = res.dv.z;
+
+      // Soft cutaway glass containment along open left (-X) and front (+Z) water planes
+      // so buoyant floating objects stay inside the retained water volume instead of drifting out
+      if (res.isBuoyant && res.submergedFraction > 0.05 && surf.bounds) {
+        const horizPad = meta?.halfExtents ? Math.max(meta.halfExtents.x, meta.halfExtents.z) * 0.7 : 0.2;
+        const leftPen = (surf.bounds.minX + horizPad) - t.x;
+        if (leftPen > 0) {
+          dvx += Math.min(2.5, leftPen * 12.0) * dt;
+          if (v.x + dvx < 0) dvx -= (v.x + dvx) * 0.65;
+        }
+        const frontPen = t.z - (surf.bounds.maxZ - horizPad);
+        if (frontPen > 0) {
+          dvz -= Math.min(2.5, frontPen * 12.0) * dt;
+          if (v.z + dvz > 0) dvz -= (v.z + dvz) * 0.65;
+        }
+      }
+
+      const mass = body.mass();
       body.applyImpulse(
         {
-          x: -v.x * 0.45 * frac * mass * dt,
-          y: lift - v.y * 0.85 * frac * mass * dt,
-          z: -v.z * 0.45 * frac * mass * dt
+          x: dvx * mass,
+          y: dvy * mass,
+          z: dvz * mass
         },
-        true
+        res.isBuoyant
       );
+
+      if (res.nextAngVel && typeof body.setAngvel === 'function') {
+        body.setAngvel(res.nextAngVel, res.isBuoyant);
+      }
     }
   }
 
@@ -289,12 +376,16 @@ export class PhysicsWorld {
     }
   }
 
-  step(dt) {
+  step(dt, getWaterSurfaceAt = null) {
     if (!this.ready || !this.world) return;
     const FIXED_DT = 1 / 60;
     this.accumulator = Math.min(this.accumulator + Math.max(0, dt), FIXED_DT * 4);
     this.world.timestep = FIXED_DT;
     while (this.accumulator >= FIXED_DT) {
+      this.simTime += FIXED_DT;
+      if (getWaterSurfaceAt) {
+        this.applyBuoyancy(getWaterSurfaceAt, FIXED_DT);
+      }
       this.world.step();
       this.accumulator -= FIXED_DT;
     }
@@ -308,6 +399,7 @@ export class PhysicsWorld {
     this.dynamicBodies.clear();
     this.dynamicMeta.clear();
     this.accumulator = 0;
+    this.simTime = 0;
     this._createGround();
     this.syncStaticBlocks(blocks);
   }

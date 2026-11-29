@@ -456,6 +456,10 @@ export class FloorWaterSystem {
     return this.grid.getVelocityAt(worldX, worldZ);
   }
 
+  sampleSurfaceAt(worldX, worldZ) {
+    return this.grid.sampleSurfaceAt(worldX, worldZ);
+  }
+
   getTotalVolume() {
     return this.grid.getTotalVolume();
   }

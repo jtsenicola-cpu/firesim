@@ -242,6 +242,70 @@ export class WaterGrid {
     return { x: this.vx[idx], z: this.vz[idx] };
   }
 
+  /**
+   * Bilinearly samples water depth, horizontal flow velocity (vx, vz), and surface slope
+   * (slopeX, slopeZ) at (worldX, worldZ). Returns null when outside the floor footprint.
+   */
+  sampleSurfaceAt(worldX, worldZ) {
+    const halfW = this.width * 0.5;
+    const halfD = this.depth * 0.5;
+    if (worldX < -halfW || worldX > halfW || worldZ < -halfD || worldZ > halfD) {
+      return null;
+    }
+
+    const nx = this.nx;
+    const nz = this.nz;
+    const fx = Math.max(0, Math.min(nx - 1, ((worldX + halfW) / this.width) * nx - 0.5));
+    const fz = Math.max(0, Math.min(nz - 1, ((worldZ + halfD) / this.depth) * nz - 0.5));
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const x1 = Math.min(nx - 1, x0 + 1);
+    const z1 = Math.min(nz - 1, z0 + 1);
+    const tx = fx - x0;
+    const tz = fz - z0;
+
+    const i00 = z0 * nx + x0;
+    const i10 = z0 * nx + x1;
+    const i01 = z1 * nx + x0;
+    const i11 = z1 * nx + x1;
+
+    const w00 = (1 - tx) * (1 - tz) * (this.blocked[i00] ? 0 : 1);
+    const w10 = tx * (1 - tz) * (this.blocked[i10] ? 0 : 1);
+    const w01 = (1 - tx) * tz * (this.blocked[i01] ? 0 : 1);
+    const w11 = tx * tz * (this.blocked[i11] ? 0 : 1);
+    const wSum = w00 + w10 + w01 + w11;
+
+    if (wSum <= 1e-6) {
+      return { depth: 0, vx: 0, vz: 0, slopeX: 0, slopeZ: 0 };
+    }
+
+    const invW = 1.0 / wSum;
+    const depth = (
+      (this.breached[i00] ? 0 : this.h[i00]) * w00 +
+      (this.breached[i10] ? 0 : this.h[i10]) * w10 +
+      (this.breached[i01] ? 0 : this.h[i01]) * w01 +
+      (this.breached[i11] ? 0 : this.h[i11]) * w11
+    ) * invW;
+    const vx = (this.vx[i00] * w00 + this.vx[i10] * w10 + this.vx[i01] * w01 + this.vx[i11] * w11) * invW;
+    const vz = (this.vz[i00] * w00 + this.vz[i10] * w10 + this.vz[i01] * w01 + this.vz[i11] * w11) * invW;
+
+    const ix = Math.round(fx);
+    const iz = Math.round(fz);
+    const iL = iz * nx + Math.max(0, ix - 1);
+    const iR = iz * nx + Math.min(nx - 1, ix + 1);
+    const iU = Math.max(0, iz - 1) * nx + ix;
+    const iD = Math.min(nz - 1, iz + 1) * nx + ix;
+    const hL = this.blocked[iL] || this.breached[iL] ? depth : this.h[iL];
+    const hR = this.blocked[iR] || this.breached[iR] ? depth : this.h[iR];
+    const hU = this.blocked[iU] || this.breached[iU] ? depth : this.h[iU];
+    const hD = this.blocked[iD] || this.breached[iD] ? depth : this.h[iD];
+
+    const slopeX = (hR - hL) / (2.0 * this.dx);
+    const slopeZ = (hD - hU) / (2.0 * this.dz);
+
+    return { depth, vx, vz, slopeX, slopeZ };
+  }
+
   getTotalVolume() {
     let sum = 0;
     for (let i = 0; i < this.h.length; i++) sum += this.h[i];

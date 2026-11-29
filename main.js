@@ -21,6 +21,7 @@ import { stepThermalCompartments } from './thermal.js';
 import { damageBlock, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
 import { PhysicsWorld } from './physics.js';
+import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
 
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -201,12 +202,59 @@ physics.init(structuralBlocks).then((ok) => {
   if (ok) registerFurnitureColliders();
 });
 
-function getWaterSurfaceAt(x, y, z) {
-  const f = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((y + 0.1) / FLOOR_HEIGHT)));
-  const wf = waterFloors[f];
-  if (!wf) return null;
-  const depth = wf.getDepthAt(x, z);
-  return { depth, surfaceY: f * FLOOR_HEIGHT + depth };
+function getWaterSurfaceAt(x, y, z, halfH = 0.15) {
+  const topY = y + halfH;
+  const botY = y - halfH;
+  // Find the floor whose water column [floorY, floorY + depth] actually overlaps [botY, topY]
+  for (let f = NUM_FLOORS - 1; f >= 0; f--) {
+    const wf = waterFloors[f];
+    if (!wf) continue;
+    const floorY = f * FLOOR_HEIGHT;
+    if (topY < floorY - 0.05) continue;
+    const sample = wf.sampleSurfaceAt(x, z);
+    if (!sample) return null;
+    const surfaceY = floorY + sample.depth;
+    if (sample.depth > 0.012 && botY <= surfaceY + 0.02 && botY >= floorY - 0.35) {
+      return {
+        depth: sample.depth,
+        surfaceY,
+        vx: sample.vx,
+        vz: sample.vz,
+        slopeX: sample.slopeX,
+        slopeZ: sample.slopeZ,
+        floor: f,
+        bounds: {
+          minX: -wf.width * 0.5,
+          maxX: wf.width * 0.5,
+          minZ: -wf.depth * 0.5,
+          maxZ: wf.depth * 0.5
+        }
+      };
+    }
+  }
+  return null;
+}
+
+function emitWaterEntrySplash(pos, floor, impactSpeed = 1.2) {
+  const wf = waterFloors[floor];
+  if (!wf) return;
+  const strength = Math.min(1.0, 0.25 + Math.abs(impactSpeed) * 0.22);
+  wf.addSplashImpulse(pos.x, pos.z, strength, 0.48);
+  const wd = wf.getDepthAt(pos.x, pos.z);
+  const surfY = floor * FLOOR_HEIGHT + wd + 0.015;
+  spawnParticle('ripple', new THREE.Vector3(pos.x, surfY, pos.z), new THREE.Vector3(), floor, 0.45 + strength * 0.25);
+  const dropCount = Math.min(5, 2 + Math.floor(strength * 3));
+  for (let i = 0; i < dropCount; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 0.55 + Math.random() * (0.9 + strength * 0.7);
+    spawnParticle(
+      'water',
+      new THREE.Vector3(pos.x + (Math.random() - 0.5) * 0.25, surfY + 0.05, pos.z + (Math.random() - 0.5) * 0.25),
+      new THREE.Vector3(Math.cos(ang) * spd, 0.9 + Math.random() * (0.9 + strength * 0.8), Math.sin(ang) * spd),
+      floor,
+      0.16 + Math.random() * 0.06
+    );
+  }
 }
 
 // Reusable tapered parabolic pressurized hose stream mesh (zero per-frame geometry allocation)
@@ -409,7 +457,7 @@ scene.add(rubbleInstMesh);
 const _rubbleMat4 = new THREE.Matrix4();
 const _rubbleEuler = new THREE.Euler();
 
-function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin, bodyId }) {
+function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin, bodyId, density = 1.8 }) {
   if (rubbleChunks.length >= MAX_RUBBLE) {
     const oldest = rubbleChunks.shift();
     physics.removeDynamicBody(oldest.bodyId);
@@ -424,7 +472,9 @@ function pushRubbleChunk({ pos, quat, scale, colorHex, halfH, radius, vel, spin,
     radius,
     vel,
     spin,
-    settled: false
+    density,
+    settled: false,
+    _wasInWater: false
   });
 }
 const shardGeom = new THREE.PlaneGeometry(0.16, 0.16);
@@ -530,7 +580,7 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       pos: stump.position,
       quat: stump.quaternion,
       halfExtents: { x: w * 0.5, y: stumpH * 0.5, z: d * 0.5 },
-      density: 2.0
+      density: 2.1
     });
     remnantMeshes.push({
       mesh: stump,
@@ -538,9 +588,11 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       floor: block.floor,
       isStump: true,
       halfH: stumpH / 2,
+      density: 2.1,
       vel: new THREE.Vector3(),
       spin: new THREE.Vector3(),
-      settled: stumpBodyId == null
+      settled: stumpBodyId == null,
+      _wasInWater: false
     });
   } else if (block.isSlab) {
     // Mark slab footprint as breached so water drains cleanly onto the floor below with zero floating film
@@ -583,13 +635,14 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
         const inwardZ = pz - qd * 0.5 < -1.8 ? (0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35);
         const secVel = new THREE.Vector3(inwardX, -1.2, inwardZ);
         const secSpin = new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.8);
+        const secDensity = block.isRoof ? 1.85 : 0.65;
         const secBodyId = physics.addDynamicBox({
           pos: section.position,
           quat: section.quaternion,
           halfExtents: { x: qw * 0.5, y: h * 0.5, z: qd * 0.5 },
           vel: secVel,
           angVel: secSpin,
-          density: 1.8
+          density: secDensity
         });
         remnantMeshes.push({
           mesh: section,
@@ -597,9 +650,11 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
           floor: block.floor,
           halfH: h / 2 + 0.08,
           radius: Math.min(qw, qd) * 0.35,
+          density: secDensity,
           vel: secVel,
           spin: secSpin,
-          settled: false
+          settled: false,
+          _wasInWater: false
         });
       }
     }
@@ -644,13 +699,14 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
     if (impactDir) blast.addScaledVector(impactDir, 1.5);
 
     const spin = new THREE.Vector3((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7);
+    const chunkDensity = block.isSlab ? (block.isRoof ? 1.8 : 0.58) : 1.9;
     const bodyId = physics.addDynamicBox({
       pos,
       quat,
       halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
       vel: blast,
       angVel: spin,
-      density: block.isSlab ? 1.5 : 1.2
+      density: chunkDensity
     });
     const colorHex = block.isSlab ? (block.isRoof ? 0x334155 : 0x8b5a2b) : (i % 3 === 0 ? 0x64748b : block.color);
     pushRubbleChunk({
@@ -662,7 +718,8 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       radius: 0.14 * Math.max(sx, sz),
       vel: blast,
       spin,
-      bodyId
+      bodyId,
+      density: chunkDensity
     });
   }
 }
@@ -689,7 +746,7 @@ function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8)
       halfExtents: { x: 0.14 * sx, y: 0.11 * sy, z: 0.12 * sz },
       vel,
       angVel: spin,
-      density: 1.2
+      density: 1.9
     });
     pushRubbleChunk({
       pos,
@@ -700,7 +757,8 @@ function spawnRubbleChunks(origin, colorHex = 0x94a3b8, count = 6, spread = 0.8)
       radius: 0.14 * Math.max(sx, sz),
       vel,
       spin,
-      bodyId
+      bodyId,
+      density: 1.9
     });
   }
 }
@@ -781,7 +839,14 @@ document.getElementById('btn-ignite').onclick = () => setTool('ignite');
 document.getElementById('btn-water').onclick = () => setTool('water');
 document.getElementById('btn-breach').onclick = () => setTool('breach');
 document.getElementById('btn-orbit').onclick = () => setTool('orbit');
-document.getElementById('btn-drain').onclick = () => waterFloors.forEach((w) => w.drain());
+function drainAllWater() {
+  waterFloors.forEach((w) => w.drain());
+  physics.wakeBodiesAbove(-Infinity);
+  for (const r of rubbleChunks) r.settled = false;
+  for (const rem of remnantMeshes) rem.settled = false;
+}
+
+document.getElementById('btn-drain').onclick = () => drainAllWater();
 document.getElementById('btn-reset').onclick = () => location.reload();
 document.getElementById('btn-audio').onclick = () => {
   audio.unlock();
@@ -1133,8 +1198,10 @@ function syncWaterObstaclesAndEdges() {
     }
 
     for (const item of flammables) {
-      if (item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.name.startsWith('Stairs ')) continue;
-      if (!/Sofa|Bed|Desk|Table|Console|Bookshelf|Dresser|Workbench|Bench/i.test(item.name)) continue;
+      if (item.floor !== f || item.fallen || item.fuel < 0.32 || item.isHanging || item.isStructural) continue;
+      // Only heavy solid-base furniture blocks floor water flow; light buoyant objects & open-legged tables let water flow beneath them
+      if ((item.density ?? 1.15) < WATER_DENSITY) continue;
+      if (!/Sofa|Bed|Bookshelf|Dresser|TV Console/i.test(item.name)) continue;
       if (!item.boundsSize || !item.boundsCenter) {
         const box = new THREE.Box3().setFromObject(item.group);
         item.boundsSize = new THREE.Vector3();
@@ -1324,10 +1391,15 @@ function stepSimulation(dt, elapsed) {
     getPos: (item) => item.group.position
   });
 
+  const floorWaterActive = waterFloors.map((wf) => wf.getTotalVolume() > 0.02);
+
   for (const item of flammables) {
     // Check supporting furniture collapse (#4), destroyed wall/landing supportBlock, missing floor slab, or hanging strap/roof failure
     if (item.supportedBy && !item.fallen && (item.supportedBy.fuel < 0.32 || item.supportedBy.fallen)) {
       item.fallen = true;
+      if (item.supportedBy._releasedByBuoyancy) {
+        item._releasedByBuoyancy = true;
+      }
     }
     if (item.supportBlock && !item.fallen && item.supportBlock.destroyed) {
       item.fallen = true;
@@ -1335,10 +1407,35 @@ function stepSimulation(dt, elapsed) {
     if (item.supportBlocks && !item.fallen && item.supportBlocks.some((b) => b.destroyed)) {
       item.fallen = true;
     }
-    if (!item.fallen && !item.supportedBy && !item.isHanging && !item.name.startsWith('Stairs ') && item.floor > 0) {
+    if (!item.fallen && !item.supportedBy && !item.isHanging && !item.isStructural && item.floor > 0) {
       const floorSupport = getSupportingFloorY(item.group.position.x, item.floor * FLOOR_HEIGHT + 0.1, item.group.position.z);
       if (floorSupport < item.floor * FLOOR_HEIGHT - 0.1) {
         item.fallen = true;
+      }
+    }
+    // Buoyant float-release: rising floodwater lifts light stationary objects once water exceeds their draft
+    if (
+      !item.fallen &&
+      !item.isStructural &&
+      !item.isHanging &&
+      (item.density ?? 1.15) < WATER_DENSITY &&
+      floorWaterActive[item.floor]
+    ) {
+      const wf = waterFloors[item.floor];
+      const box = new THREE.Box3().setFromObject(item.group);
+      const center = new THREE.Vector3();
+      box.getCenter(center);
+      const sample = wf.sampleSurfaceAt(center.x, center.z);
+      if (sample && shouldFloatRelease({
+        density: item.density,
+        bottomY: box.min.y,
+        height: box.max.y - box.min.y,
+        surfaceY: item.floor * FLOOR_HEIGHT + sample.depth,
+        waterDepth: sample.depth
+      })) {
+        item.fallen = true;
+        item.floating = true;
+        item._releasedByBuoyancy = true;
       }
     }
     if (item.isHanging && !item.fallen) {
@@ -1368,18 +1465,28 @@ function stepSimulation(dt, elapsed) {
         const center = new THREE.Vector3();
         box.getSize(size);
         box.getCenter(center);
-        item.bodyOffset = item.group.position.clone().sub(center);
+        item.bodyOffset = item.group.position.clone()
+          .sub(center)
+          .applyQuaternion(item.group.quaternion.clone().invert());
+        const wf = waterFloors[item.floor];
+        const sample = wf ? wf.sampleSurfaceAt(center.x, center.z) : null;
+        const initVel = item._releasedByBuoyancy
+          ? new THREE.Vector3((sample?.vx ?? 0) * 0.25, 0.05, (sample?.vz ?? 0) * 0.25)
+          : new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.2, (Math.random() - 0.5) * 0.4);
+        const initAngVel = item._releasedByBuoyancy
+          ? new THREE.Vector3((Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.25)
+          : new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.4);
         item.bodyId = physics.addDynamicBox({
           pos: center,
           quat: item.group.quaternion,
           halfExtents: {
-            x: Math.max(0.08, size.x * 0.45),
-            y: Math.max(0.08, size.y * 0.45),
-            z: Math.max(0.08, size.z * 0.45)
+            x: Math.max(0.04, size.x * 0.45),
+            y: Math.max(0.02, size.y * 0.48),
+            z: Math.max(0.04, size.z * 0.45)
           },
-          vel: new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.2, (Math.random() - 0.5) * 0.4),
-          angVel: new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.4),
-          density: 1.1
+          vel: initVel,
+          angVel: initAngVel,
+          density: item.density ?? 1.15
         });
       }
       if (physics.ready && item.bodyId != null) {
@@ -1389,28 +1496,116 @@ function stepSimulation(dt, elapsed) {
           const off = item.bodyOffset ? item.bodyOffset.clone().applyQuaternion(q) : new THREE.Vector3();
           item.group.position.set(st.translation.x + off.x, st.translation.y + off.y, st.translation.z + off.z);
           item.group.quaternion.copy(q);
+          item.floating = st.floating;
+          if (!item._wasInWater && st.inWater && st.linvel.y < -0.55) {
+            emitWaterEntrySplash(st.translation, item.floor, st.linvel.y);
+          }
+          item._wasInWater = st.inWater;
           if (item.boundsCenter) {
             item.boundsCenter.set(st.translation.x, st.translation.y, st.translation.z);
           }
         }
       } else {
+        // Fallback kinematics with full Archimedes buoyancy when Rapier3D is unavailable
+        if (item._fallbackHalfH == null) {
+          const box = new THREE.Box3().setFromObject(item.group);
+          const size = new THREE.Vector3();
+          box.getSize(size);
+          item._fallbackHalfH = Math.max(0.02, size.y * 0.5);
+          item._fallbackHalfW = Math.max(0.08, Math.max(size.x, size.z) * 0.45);
+          item._fallbackCenterOffsetY = (box.min.y + box.max.y) * 0.5 - item.group.position.y;
+        }
+        const halfH = item._fallbackHalfH;
+        const centerY = item.group.position.y + item._fallbackCenterOffsetY;
+        const surf = getWaterSurfaceAt(item.group.position.x, centerY, item.group.position.z, halfH);
+        const buoy = surf
+          ? computeBuoyancyStep({
+              y: centerY,
+              halfH,
+              density: item.density ?? 1.15,
+              linvel: { x: item.vx, y: item.vy, z: item.vz },
+              waterDepth: surf.depth,
+              surfaceY: surf.surfaceY,
+              waterVx: surf.vx,
+              waterVz: surf.vz,
+              slopeX: surf.slopeX,
+              slopeZ: surf.slopeZ,
+              dt,
+              bobPhase: elapsed * 2.6 + item.group.id * 1.37
+            })
+          : null;
+
+        item.vy -= 9.81 * dt;
+        if (buoy) {
+          if (!item._wasInWater && item.vy < -0.55) {
+            emitWaterEntrySplash(item.group.position, item.floor, item.vy);
+          }
+          item._wasInWater = true;
+          item.vx += buoy.dv.x;
+          item.vy += buoy.dv.y;
+          item.vz += buoy.dv.z;
+          item.floating = buoy.isFloating;
+        } else {
+          item._wasInWater = false;
+          item.floating = false;
+          item.vx *= Math.exp(-2.5 * dt);
+          item.vz *= Math.exp(-2.5 * dt);
+        }
+
+        item.group.position.x += item.vx * dt;
+        item.group.position.y += item.vy * dt;
+        item.group.position.z += item.vz * dt;
+
+        // Keep floating items within building cutaway water bounds
+        if (buoy && buoy.isBuoyant && surf?.bounds) {
+          const pad = item._fallbackHalfW ?? 0.2;
+          if (item.group.position.x < surf.bounds.minX + pad) {
+            item.group.position.x = surf.bounds.minX + pad;
+            if (item.vx < 0) item.vx *= -0.25;
+          }
+          if (item.group.position.x > surf.bounds.maxX - pad) {
+            item.group.position.x = surf.bounds.maxX - pad;
+            if (item.vx > 0) item.vx *= -0.25;
+          }
+          if (item.group.position.z < surf.bounds.minZ + pad) {
+            item.group.position.z = surf.bounds.minZ + pad;
+            if (item.vz < 0) item.vz *= -0.25;
+          }
+          if (item.group.position.z > surf.bounds.maxZ - pad) {
+            item.group.position.z = surf.bounds.maxZ - pad;
+            if (item.vz > 0) item.vz *= -0.25;
+          }
+          // Gentle wave pitch & roll when floating
+          const targetRx = Math.max(-0.22, Math.min(0.22, -surf.slopeZ * 0.7 + Math.sin(elapsed * 2.1 + item.group.id) * 0.04));
+          const targetRz = Math.max(-0.22, Math.min(0.22, surf.slopeX * 0.7 + Math.cos(elapsed * 1.9 + item.group.id) * 0.04));
+          item.group.rotation.x += (targetRx - item.group.rotation.x) * Math.min(1, dt * 4.5);
+          item.group.rotation.z += (targetRz - item.group.rotation.z) * Math.min(1, dt * 4.5);
+        }
+
         const supportY = getSupportingFloorY(item.group.position.x, item.group.position.y, item.group.position.z);
         const targetY = item.isHanging ? supportY - 0.78 : supportY + 0.02;
-        if (item.group.position.y > targetY) {
-          item.vy -= 9.8 * dt;
-          item.group.position.y = Math.max(targetY, item.group.position.y + item.vy * dt);
+        if (item.group.position.y <= targetY) {
+          item.group.position.y = targetY;
+          if (item.vy < 0) item.vy = 0;
+          if (!buoy?.isFloating) {
+            item.vx *= 0.8;
+            item.vz *= 0.8;
+          }
+        } else if (!buoy?.isFloating) {
           item.group.rotation.z += dt * 1.4;
           item.group.rotation.x += dt * 0.9;
-          if (item.boundsCenter) {
-            item.boundsCenter.y = item.group.position.y + (item.isHanging ? 1.2 : 0.4);
-          }
-        } else {
-          item.vy = 0;
+        }
+        if (item.boundsCenter) {
+          item.boundsCenter.set(
+            item.group.position.x,
+            item.group.position.y + item._fallbackCenterOffsetY,
+            item.group.position.z
+          );
         }
       }
       // Dynamically update floor assignment when fallen furniture drops through a breached floor slab
-      const dynamicFloor = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((item.group.position.y + 0.25) / FLOOR_HEIGHT)));
-      if (dynamicFloor !== item.floor) {
+      const dynamicFloor = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((item.group.position.y + 0.05) / FLOOR_HEIGHT)));
+      if (dynamicFloor < item.floor || (dynamicFloor > item.floor && !hasCeilingAbove(item.group.position.x, item.floor, item.group.position.z))) {
         item.floor = dynamicFloor;
       }
     }
@@ -1655,8 +1850,7 @@ function stepSimulation(dt, elapsed) {
   }
 
   physics.syncStaticBlocks(structuralBlocks);
-  physics.applyBuoyancy(getWaterSurfaceAt, dt);
-  physics.step(dt);
+  physics.step(dt, getWaterSurfaceAt);
 
   // Step persistent tumbling rubble chunks & unsupported remnants (Rapier3D when ready, fallback otherwise)
   const allDebris = [...rubbleChunks, ...remnantMeshes];
@@ -1669,14 +1863,69 @@ function stepSimulation(dt, elapsed) {
       if (st) {
         rPos.set(st.translation.x, st.translation.y, st.translation.z);
         rQuat.set(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
+        if (!r._wasInWater && st.inWater && st.linvel.y < -0.75) {
+          const rf = Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((st.translation.y + 0.05) / FLOOR_HEIGHT)));
+          emitWaterEntrySplash(st.translation, rf, st.linvel.y);
+        }
+        r._wasInWater = st.inWater;
         r.settled = st.sleeping;
       }
       continue;
     }
-    if (r.settled) continue;
 
-    r.vel.y -= 9.8 * dt;
+    const rDensity = r.density ?? 1.8;
+    const rSurf = getWaterSurfaceAt(rPos.x, rPos.y, rPos.z, r.halfH);
+    const rBuoy = rSurf
+      ? computeBuoyancyStep({
+          y: rPos.y,
+          halfH: r.halfH,
+          density: rDensity,
+          linvel: r.vel,
+          waterDepth: rSurf.depth,
+          surfaceY: rSurf.surfaceY,
+          waterVx: rSurf.vx,
+          waterVz: rSurf.vz,
+          slopeX: rSurf.slopeX,
+          slopeZ: rSurf.slopeZ,
+          dt,
+          bobPhase: elapsed * 2.6 + i * 1.13
+        })
+      : null;
+
+    if (r.settled) {
+      if (rBuoy && rBuoy.shouldWake) {
+        r.settled = false;
+      } else {
+        continue;
+      }
+    }
+
+    r.vel.y -= 9.81 * dt;
+    if (rBuoy) {
+      if (!r._wasInWater && r.vel.y < -0.75) {
+        emitWaterEntrySplash(rPos, rSurf.floor, r.vel.y);
+      }
+      r._wasInWater = true;
+      r.vel.x += rBuoy.dv.x;
+      r.vel.y += rBuoy.dv.y;
+      r.vel.z += rBuoy.dv.z;
+      r.spin.multiplyScalar(Math.exp(-4.0 * rBuoy.submergedFraction * dt));
+    } else {
+      r._wasInWater = false;
+    }
+
     rPos.addScaledVector(r.vel, dt);
+    if (rBuoy && rBuoy.isBuoyant && rSurf?.bounds) {
+      const pad = r.radius ?? 0.18;
+      if (rPos.x < rSurf.bounds.minX + pad) {
+        rPos.x = rSurf.bounds.minX + pad;
+        if (r.vel.x < 0) r.vel.x *= -0.25;
+      }
+      if (rPos.z > rSurf.bounds.maxZ - pad) {
+        rPos.z = rSurf.bounds.maxZ - pad;
+        if (r.vel.z > 0) r.vel.z *= -0.25;
+      }
+    }
     if (r.mesh) {
       r.mesh.rotation.x += r.spin.x * dt;
       r.mesh.rotation.y += r.spin.y * dt;
@@ -1721,7 +1970,7 @@ function stepSimulation(dt, elapsed) {
       rPos.y = groundY;
       r.vel.set(r.vel.x * 0.45, Math.abs(r.vel.y) * 0.2, r.vel.z * 0.45);
       r.spin.multiplyScalar(0.45);
-      if (r.vel.lengthSq() < 0.04) {
+      if (r.vel.lengthSq() < 0.04 && !rBuoy?.isFloating) {
         r.vel.set(0, 0, 0);
         r.spin.set(0, 0, 0);
         r.settled = true;
@@ -1971,7 +2220,10 @@ window.__firesim = {
         temp: Number(item.temp.toFixed(2)),
         fuel: Number(item.fuel.toFixed(3)),
         wetness: Number(item.wetness.toFixed(3)),
-        fallen: Boolean(item.fallen)
+        density: item.density,
+        fallen: Boolean(item.fallen),
+        floating: Boolean(item.floating),
+        y: Number(item.group.position.y.toFixed(3))
       }))
     };
   },
@@ -2008,7 +2260,7 @@ window.__firesim = {
     }
   },
   drain() {
-    waterFloors.forEach((w) => w.drain());
+    drainAllWater();
   },
   breachBlock(index, amount = 1.0) {
     const b = structuralBlocks[index];

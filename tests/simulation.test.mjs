@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { WaterGrid } from '../fluid-grid.js';
 import { stepThermalCompartments, FLASHOVER_TEMP } from '../thermal.js';
 import { damageBlock, stepStructuralIntegrity } from '../destruction.js';
+import {
+  WATER_DENSITY,
+  GRAVITY,
+  computeOrientedHalfHeight,
+  computeBuoyancyStep,
+  shouldFloatRelease
+} from '../buoyancy.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -582,6 +589,181 @@ test('upper load-bearing wall over stairwell cutout collapses when lower wall be
   assert.equal(blocks[10].destroyed, true, 'Upper right wall over stairwell cutout must not float');
   assert.equal(blocks[7].destroyed, false, 'Main slab supported by intact back walls stays intact');
   assert.equal(blocks[11].destroyed, false, 'Upper back wall directly above intact lower back wall stays intact');
+});
+
+test('light objects float at Archimedes equilibrium waterline while heavy objects sink to the floor', () => {
+  const waterDepth = 1.2;
+  const surfaceY = waterDepth;
+  const dt = 1 / 60;
+
+  function simulateBody({ density, halfH, startY }) {
+    let y = startY;
+    let vy = 0;
+    let floating = false;
+    for (let i = 0; i < 360; i++) {
+      const res = computeBuoyancyStep({
+        y,
+        halfH,
+        density,
+        linvel: { x: 0, y: vy, z: 0 },
+        waterDepth,
+        surfaceY,
+        dt,
+        bobPhase: 0
+      });
+      vy -= GRAVITY * dt;
+      if (res) {
+        vy += res.dv.y;
+        floating = res.isFloating;
+      }
+      y += vy * dt;
+      if (y < halfH) {
+        y = halfH;
+        if (vy < 0) vy = 0;
+      }
+    }
+    return { y, vy, floating, submergedFraction: Math.max(0, Math.min(1, (surfaceY - (y - halfH)) / (2 * halfH))) };
+  }
+
+  // Ultra-light beanbag/cardboard (density 0.20) dropped from floor rises and floats ~20% submerged
+  const lightBox = simulateBody({ density: 0.20, halfH: 0.25, startY: 0.25 });
+  assert.equal(lightBox.floating, true, 'Light box must be marked floating');
+  assert.ok(lightBox.y > 1.0, `Light box center should float high near surface (1.2m), got y=${lightBox.y}`);
+  assert.ok(
+    Math.abs(lightBox.submergedFraction - 0.20) < 0.05,
+    `Light box (rho=0.20) should settle near 20% submerged, got ${lightBox.submergedFraction}`
+  );
+
+  // Medium-light wooden table/crate (density 0.60) floats ~60% submerged
+  const woodCrate = simulateBody({ density: 0.60, halfH: 0.25, startY: 0.9 });
+  assert.equal(woodCrate.floating, true, 'Wooden crate must float');
+  assert.ok(
+    Math.abs(woodCrate.submergedFraction - 0.60) < 0.06,
+    `Wood crate (rho=0.60) should settle near 60% submerged, got ${woodCrate.submergedFraction}`
+  );
+  assert.ok(lightBox.y > woodCrate.y + 0.12, 'Lighter object must ride visibly higher than denser buoyant object');
+
+  // Heavy toolbox/rubble (density 2.2) dropped from water surface sinks to the floor
+  const heavyToolbox = simulateBody({ density: 2.2, halfH: 0.15, startY: 1.1 });
+  assert.equal(heavyToolbox.floating, false, 'Heavy toolbox must not float');
+  assert.ok(Math.abs(heavyToolbox.y - 0.15) < 1e-3, `Heavy toolbox must sink to floor (y=0.15), got y=${heavyToolbox.y}`);
+});
+
+test('shouldFloatRelease lifts light stationary objects once water exceeds draft and never lifts heavy objects', () => {
+  // Light cardboard box: height 0.50m, density 0.20 -> draft = 0.10m
+  assert.equal(
+    shouldFloatRelease({ density: 0.20, bottomY: 0, height: 0.50, surfaceY: 0.06, waterDepth: 0.06 }),
+    false,
+    'Shallow water below draft should not lift light box prematurely'
+  );
+  assert.equal(
+    shouldFloatRelease({ density: 0.20, bottomY: 0, height: 0.50, surfaceY: 0.16, waterDepth: 0.16 }),
+    true,
+    'Water deeper than equilibrium draft should release light box to float'
+  );
+
+  // Heavy weight bench / ceramic mug: density >= 1.0 never floats regardless of flood depth
+  assert.equal(
+    shouldFloatRelease({ density: 1.0, bottomY: 0, height: 0.40, surfaceY: 2.0, waterDepth: 2.0 }),
+    false,
+    'Neutrally dense object should not lift off floor'
+  );
+  assert.equal(
+    shouldFloatRelease({ density: 3.2, bottomY: 0, height: 0.50, surfaceY: 2.5, waterDepth: 2.5 }),
+    false,
+    'Heavy weight bench must stay grounded even in 2.5m deep flood'
+  );
+});
+
+test('buoyancy advects floating objects with water flow currents, wakes sleeping light bodies, and stabilizes rotation', () => {
+  const dt = 1 / 60;
+  let vx = 0;
+  let vz = 0;
+  for (let i = 0; i < 60; i++) {
+    const res = computeBuoyancyStep({
+      y: 0.55,
+      halfH: 0.2,
+      density: 0.3,
+      linvel: { x: vx, y: 0, z: vz },
+      waterDepth: 0.65,
+      surfaceY: 0.65,
+      waterVx: 1.2,
+      waterVz: -0.6,
+      dt
+    });
+    assert.ok(res && res.shouldWake, 'Buoyant body in flowing floodwater should wake from sleep');
+    vx += res.dv.x;
+    vz += res.dv.z;
+  }
+  assert.ok(vx > 0.85, `Floating object should drift with +X current, got vx=${vx}`);
+  assert.ok(vz < -0.42, `Floating object should drift with -Z current, got vz=${vz}`);
+
+  // Heavy sleeping body resting in calm water must NOT spuriously wake
+  const heavyCalm = computeBuoyancyStep({
+    y: 0.2,
+    halfH: 0.2,
+    density: 2.0,
+    linvel: { x: 0, y: 0, z: 0 },
+    waterDepth: 0.8,
+    surfaceY: 0.8,
+    waterVx: 0,
+    waterVz: 0,
+    dt
+  });
+  assert.ok(heavyCalm);
+  assert.equal(heavyCalm.shouldWake, false, 'Heavy submerged body in calm water should not wake');
+
+  // Tilted buoyant box receives restoring righting angular velocity toward upright
+  const tiltedQuat = { x: 0, y: 0, z: Math.sin(0.35), w: Math.cos(0.35) }; // tilted +0.7 rad around Z
+  const righting = computeBuoyancyStep({
+    y: 0.5,
+    halfH: 0.2,
+    density: 0.4,
+    linvel: { x: 0, y: 0, z: 0 },
+    angvel: { x: 0, y: 0, z: 0 },
+    quat: tiltedQuat,
+    waterDepth: 0.6,
+    surfaceY: 0.6,
+    dt
+  });
+  assert.ok(righting.nextAngVel.z < 0, `Tilted +Z buoyant box must receive restoring -Z angular velocity, got ${righting.nextAngVel.z}`);
+
+  // Coarse dt=0.05s remains strictly finite and non-explosive for ultra-light thin objects
+  let yThin = 0.03;
+  let vyThin = 0;
+  for (let i = 0; i < 120; i++) {
+    const res = computeBuoyancyStep({
+      y: yThin,
+      halfH: 0.03,
+      density: 0.25,
+      linvel: { x: 0, y: vyThin, z: 0 },
+      waterDepth: 0.4,
+      surfaceY: 0.4,
+      dt: 0.05
+    });
+    vyThin -= GRAVITY * 0.05;
+    if (res) vyThin += res.dv.y;
+    yThin += vyThin * 0.05;
+    assert.ok(Number.isFinite(yThin) && Number.isFinite(vyThin), 'Coarse dt buoyancy must remain finite');
+  }
+  assert.ok(Math.abs(yThin - 0.4) < 0.06, `Thin light object should settle cleanly at waterline 0.4m, got ${yThin}`);
+});
+
+test('computeOrientedHalfHeight accounts for 3D box orientation and WaterGrid.sampleSurfaceAt is bounded and smooth', () => {
+  const halfExtents = { x: 0.6, y: 0.1, z: 0.3 };
+  assert.ok(Math.abs(computeOrientedHalfHeight(halfExtents, { x: 0, y: 0, z: 0, w: 1 }) - 0.1) < 1e-6);
+
+  // Rotate 90 degrees around Z: local X (0.6) becomes vertical Y
+  const rotZ90 = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 };
+  assert.ok(Math.abs(computeOrientedHalfHeight(halfExtents, rotZ90) - 0.6) < 1e-6);
+
+  const grid = new WaterGrid();
+  grid.h.fill(0.5);
+  const inside = grid.sampleSurfaceAt(0, 0);
+  assert.ok(inside && Math.abs(inside.depth - 0.5) < 1e-5, 'Inside building footprint should return smooth water depth');
+  assert.equal(grid.sampleSurfaceAt(-4.5, 0), null, 'Outside cutaway left edge must return null so objects never float in mid-air');
+  assert.equal(grid.sampleSurfaceAt(0, 3.2), null, 'Outside cutaway front edge must return null');
+  assert.equal(WATER_DENSITY, 1.0);
 });
 
 

@@ -205,23 +205,23 @@ export function buildBuilding(scene) {
       const table = createDetailedCoffeeTable(scene, -1.7, baseY, 1.55, f);
       const rug = createRug(scene, -1.7, baseY, 1.0, f);
       const bookStack = createSupportedProp(scene, -1.7, baseY + 0.46, 1.55, f, table, {
-        name: 'Magazines', color: 0xfef08a, size: [0.38, 0.06, 0.28]
+        name: 'Magazines', color: 0xfef08a, size: [0.38, 0.06, 0.28], density: 0.42
       });
       const coffeeMug = createSupportedProp(scene, -1.28, baseY + 0.46, 1.48, f, table, {
-        name: 'Coffee Mug', color: 0xf8fafc, size: [0.1, 0.11, 0.1]
+        name: 'Coffee Mug', color: 0xf8fafc, size: [0.1, 0.11, 0.1], density: 2.1
       });
       const bookshelf = createBookshelf(scene, -3.3, baseY, -1.9, f, walnutTex);
       const plant = createPottedPlant(scene, -3.45, baseY, -0.55, f);
       const tvStand = createTVStand(scene, -3.35, baseY, 1.45, f, walnutTex);
       const tv = createSupportedProp(scene, -3.35, baseY + 0.52, 1.45, f, tvStand, {
-        name: 'Living Room TV', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.1, 0.68, 1.15]
+        name: 'Living Room TV', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.1, 0.68, 1.15], density: 1.8
       });
       const floorLamp = createFloorLamp(scene, -0.32, baseY, -0.25, f);
       const consoleTable = createDetailedDesk(scene, 0.45, baseY, 0.55, f, 'Hall Console', walnutTex);
       const consolePlant = createPottedPlant(scene, 0.65, baseY + 0.78, 0.55, f, 0.6, consoleTable);
       const runnerRug = createRunnerRug(scene, 1.45, baseY, 1.15, f);
-      const entryBoxes = createDetailedCrates(scene, 2.75, baseY, 0.95, f, 'Entryway Boxes', 0.65, cardboardTex);
-      const wallArt = createWallArt(scene, 0.55, baseY + 1.65, -2.74, f, 'Framed Painting', '#0284c7', '#f97316', floorBackPanels[2]);
+      const entryBoxes = createDetailedCrates(scene, 2.75, baseY, 0.95, f, 'Entryway Boxes', 0.65, cardboardTex, 0.20);
+      const wallArt = createWallArt(scene, 0.55, baseY + 1.65, -2.74, f, 'Framed Painting', '#0284c7', '#f97316', floorBackPanels[2], 0.45);
       flammables.push(
         sofa, table, rug, bookStack, coffeeMug, bookshelf, plant,
         tvStand, tv, floorLamp, consoleTable, consolePlant, runnerRug, entryBoxes, wallArt
@@ -231,21 +231,21 @@ export function buildBuilding(scene) {
       const bedRug = createRug(scene, -1.9, baseY, -0.55, f, '#cbd5e1', 'Bedroom Rug');
       const desk = createDetailedDesk(scene, 0.65, baseY, -1.8, f, 'Study Desk', walnutTex);
       const monitor = createSupportedProp(scene, 0.65, baseY + 0.78, -1.85, f, desk, {
-        name: 'PC Monitor', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.65, 0.44, 0.06]
+        name: 'PC Monitor', map: metalTex, roughness: 0.22, metalness: 0.45, size: [0.65, 0.44, 0.06], density: 1.9
       });
       const keyboard = createSupportedProp(scene, 0.65, baseY + 0.78, -1.55, f, desk, {
-        name: 'Keyboard', map: metalTex, roughness: 0.35, metalness: 0.35, size: [0.42, 0.03, 0.15]
+        name: 'Keyboard', map: metalTex, roughness: 0.35, metalness: 0.35, size: [0.42, 0.03, 0.15], density: 0.48
       });
       const officeChair = createOfficeChair(scene, 0.65, baseY, -1.05, f);
       const nightstand = createNightstand(scene, -3.25, baseY, -1.45, f, walnutTex);
       const lamp = createSupportedProp(scene, -3.25, baseY + 0.56, -1.45, f, nightstand, {
-        name: 'Bedside Lamp', map: createFabricTexture('#fef3c7', [2, 2]).map, roughness: 0.75, size: [0.24, 0.34, 0.24]
+        name: 'Bedside Lamp', map: createFabricTexture('#fef3c7', [2, 2]).map, roughness: 0.75, size: [0.24, 0.34, 0.24], density: 0.48
       });
       const dresser = createDresser(scene, -3.45, baseY, 0.85, f, walnutTex);
       const laundry = createLaundryBasket(scene, -3.05, baseY, 1.95, f);
       const landingBench = createWoodenBench(scene, 2.55, baseY, 1.85, f, walnutTex);
       const hallShelf = createBookshelf(scene, 1.85, baseY, -2.15, f, walnutTex);
-      const poster = createWallArt(scene, 0.65, baseY + 1.65, -2.74, f, 'Wall Poster', '#14b8a6', '#eab308', floorBackPanels[2]);
+      const poster = createWallArt(scene, 0.65, baseY + 1.65, -2.74, f, 'Wall Poster', '#14b8a6', '#eab308', floorBackPanels[2], 0.35);
       flammables.push(
         bed, bedRug, desk, monitor, keyboard, officeChair, nightstand,
         lamp, dresser, laundry, landingBench, hallShelf, poster
@@ -253,13 +253,13 @@ export function buildBuilding(scene) {
     } else {
       const workbench = createDetailedDesk(scene, 0.5, baseY, -1.8, f, 'Workbench', birchTex);
       const paintCans = createSupportedProp(scene, 0.3, baseY + 0.78, -1.8, f, workbench, {
-        name: 'Solvent Cans', map: createBrushedMetalTexture('#dc2626'), roughness: 0.3, metalness: 0.5, size: [0.35, 0.28, 0.22]
+        name: 'Solvent Cans', map: createBrushedMetalTexture('#dc2626'), roughness: 0.3, metalness: 0.5, size: [0.35, 0.28, 0.22], density: 0.72
       });
       const toolbox = createSupportedProp(scene, 0.85, baseY + 0.78, -1.78, f, workbench, {
-        name: 'Tool Box', map: createBrushedMetalTexture('#b91c1c'), roughness: 0.32, metalness: 0.55, size: [0.42, 0.22, 0.24]
+        name: 'Tool Box', map: createBrushedMetalTexture('#b91c1c'), roughness: 0.32, metalness: 0.55, size: [0.42, 0.22, 0.24], density: 2.6
       });
-      const crates = createDetailedCrates(scene, -1.8, baseY, -0.8, f, 'Timber Crates', 1.0, birchTex);
-      const stairLandingCrates = createDetailedCrates(scene, 2.65, baseY, 1.75, f, 'Attic Boxes', 0.7, cardboardTex);
+      const crates = createDetailedCrates(scene, -1.8, baseY, -0.8, f, 'Timber Crates', 1.0, birchTex, 0.38);
+      const stairLandingCrates = createDetailedCrates(scene, 2.65, baseY, 1.75, f, 'Attic Boxes', 0.7, cardboardTex, 0.20);
       const punchingBag = createPunchingBag(scene, -0.25, baseY, 0.85, f);
       const gymMat = createGymMat(scene, -0.95, baseY, 1.05, f);
       const weightBench = createWeightBench(scene, -1.75, baseY, 1.25, f);
@@ -332,7 +332,9 @@ function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex, lowe
     map: woodTex.map,
     bumpMap: woodTex.bumpMap,
     roughness: 0.6,
-    supportBlocks: lowerSupportBlocks
+    supportBlocks: lowerSupportBlocks,
+    density: 0.72,
+    isStructural: true
   });
   const upperNode = makeFlammableNode(scene, upperGroup, {
     name: `Stairs F${lowerFloor + 1} Upper`,
@@ -341,7 +343,9 @@ function addStaircase(scene, x, baseY, zStart, height, lowerFloor, woodTex, lowe
     bumpMap: woodTex.bumpMap,
     roughness: 0.6,
     supportedBy: lowerNode,
-    supportBlock: upperSupportBlock
+    supportBlock: upperSupportBlock,
+    density: 0.72,
+    isStructural: true
   });
   return [lowerNode, upperNode];
 }
@@ -353,7 +357,7 @@ function createRunnerRug(scene, x, y, z, floor) {
   const matMesh = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.025, 1.05));
   matMesh.position.y = 0.013;
   g.add(matMesh);
-  return makeFlammableNode(scene, g, { name: 'Hallway Runner', floor, map: tex, roughness: 0.92 });
+  return makeFlammableNode(scene, g, { name: 'Hallway Runner', floor, map: tex, roughness: 0.92, density: 1.3 });
 }
 
 function createWoodenBench(scene, x, y, z, floor, woodTex) {
@@ -367,7 +371,7 @@ function createWoodenBench(scene, x, y, z, floor, woodTex) {
     leg.position.set(lx, 0.21, 0);
     g.add(leg);
   }
-  return makeFlammableNode(scene, g, { name: 'Landing Bench', floor, map: woodTex.map, bumpMap: woodTex.bumpMap, roughness: 0.58 });
+  return makeFlammableNode(scene, g, { name: 'Landing Bench', floor, map: woodTex.map, bumpMap: woodTex.bumpMap, roughness: 0.58, density: 0.62 });
 }
 
 function createWindow(scene, x, y, z, floor) {
@@ -445,6 +449,8 @@ function makeFlammableNode(scene, group, opts) {
     fuel: 1.0,
     wetness: 0.0,
     burning: false,
+    density: opts.density ?? 1.15,
+    isStructural: opts.isStructural ?? false,
     supportedBy: opts.supportedBy ?? null,
     supportBlock: opts.supportBlock ?? null,
     supportBlocks: opts.supportBlocks ?? null,
@@ -452,7 +458,10 @@ function makeFlammableNode(scene, group, opts) {
     swingAngle: 0,
     swingVel: 0,
     fallen: false,
-    vy: 0
+    floating: false,
+    vx: 0,
+    vy: 0,
+    vz: 0
   };
 }
 
@@ -470,6 +479,7 @@ function createSupportedProp(scene, x, y, z, floor, supportNode, opts) {
     bumpMap: opts.bumpMap,
     roughness: opts.roughness ?? 0.5,
     metalness: opts.metalness ?? 0.04,
+    density: opts.density,
     supportedBy: supportNode
   });
 }
@@ -501,7 +511,7 @@ function createDetailedSofa(scene, x, y, z, floor) {
     }
   }
   g.add(frame, c1, c2, back, armL, armR);
-  return makeFlammableNode(scene, g, { name: 'Fabric Sofa', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88 });
+  return makeFlammableNode(scene, g, { name: 'Fabric Sofa', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88, density: 1.25 });
 }
 
 function createDetailedCoffeeTable(scene, x, y, z, floor) {
@@ -518,7 +528,7 @@ function createDetailedCoffeeTable(scene, x, y, z, floor) {
       g.add(leg);
     }
   }
-  return makeFlammableNode(scene, g, { name: 'Oak Coffee Table', floor, map: wood.map, bumpMap: wood.bumpMap, roughness: 0.5 });
+  return makeFlammableNode(scene, g, { name: 'Oak Coffee Table', floor, map: wood.map, bumpMap: wood.bumpMap, roughness: 0.5, density: 0.58 });
 }
 
 function createRug(scene, x, y, z, floor, hex = '#e2e8f0', label = 'Woven Rug') {
@@ -528,7 +538,7 @@ function createRug(scene, x, y, z, floor, hex = '#e2e8f0', label = 'Woven Rug') 
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.02, 1.8));
   mesh.position.y = 0.01;
   g.add(mesh);
-  return makeFlammableNode(scene, g, { name: label, floor, map: tex, roughness: 0.92 });
+  return makeFlammableNode(scene, g, { name: label, floor, map: tex, roughness: 0.92, density: 1.3 });
 }
 
 function createBookshelf(scene, x, y, z, floor, woodTex) {
@@ -553,7 +563,7 @@ function createBookshelf(scene, x, y, z, floor, woodTex) {
     }
   }
   const tex = woodTex ?? createWoodTextures('walnut', [1, 2]);
-  return makeFlammableNode(scene, g, { name: 'Bookshelf', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.58 });
+  return makeFlammableNode(scene, g, { name: 'Bookshelf', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.58, density: 1.35 });
 }
 
 function createDetailedBed(scene, x, y, z, floor) {
@@ -571,7 +581,7 @@ function createDetailedBed(scene, x, y, z, floor) {
   const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.92, 0.12));
   headboard.position.set(0, 0.48, -1.04);
   g.add(frame, mattress, pillow1, pillow2, headboard);
-  return makeFlammableNode(scene, g, { name: 'Queen Bed', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88 });
+  return makeFlammableNode(scene, g, { name: 'Queen Bed', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.88, density: 1.25 });
 }
 
 function createDetailedDesk(scene, x, y, z, floor, label = 'Study Desk', woodTex) {
@@ -588,7 +598,7 @@ function createDetailedDesk(scene, x, y, z, floor, label = 'Study Desk', woodTex
     }
   }
   const tex = woodTex ?? createWoodTextures('walnut', [2, 1]);
-  return makeFlammableNode(scene, g, { name: label, floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5 });
+  return makeFlammableNode(scene, g, { name: label, floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5, density: 1.18 });
 }
 
 function createNightstand(scene, x, y, z, floor, woodTex) {
@@ -598,10 +608,10 @@ function createNightstand(scene, x, y, z, floor, woodTex) {
   body.position.y = 0.28;
   g.add(body);
   const tex = woodTex ?? createWoodTextures('walnut', [1, 1]);
-  return makeFlammableNode(scene, g, { name: 'Nightstand', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.55 });
+  return makeFlammableNode(scene, g, { name: 'Nightstand', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.55, density: 0.62 });
 }
 
-function createDetailedCrates(scene, x, y, z, floor, label = 'Timber Crates', scale = 1.0, customTex = null) {
+function createDetailedCrates(scene, x, y, z, floor, label = 'Timber Crates', scale = 1.0, customTex = null, density = 0.38) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.scale.setScalar(scale);
@@ -618,7 +628,8 @@ function createDetailedCrates(scene, x, y, z, floor, label = 'Timber Crates', sc
     floor,
     map: tex.map ?? tex,
     bumpMap: tex.bumpMap,
-    roughness: 0.8
+    roughness: 0.8,
+    density
   });
 }
 
@@ -642,7 +653,7 @@ function createPunchingBag(scene, x, y, z, floor) {
 
   const leatherTex = createLeatherTexture('#881337');
   g.add(bag, topCap, botCap, strap);
-  return makeFlammableNode(scene, g, { name: 'Punching Bag', floor, map: leatherTex, roughness: 0.45, isHanging: true });
+  return makeFlammableNode(scene, g, { name: 'Punching Bag', floor, map: leatherTex, roughness: 0.45, isHanging: true, density: 1.6 });
 }
 
 function createTVStand(scene, x, y, z, floor, woodTex) {
@@ -657,7 +668,7 @@ function createTVStand(scene, x, y, z, floor, woodTex) {
     g.add(leg);
   }
   const tex = woodTex ?? createWoodTextures('walnut', [2, 1]);
-  return makeFlammableNode(scene, g, { name: 'TV Console', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5 });
+  return makeFlammableNode(scene, g, { name: 'TV Console', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.5, density: 1.18 });
 }
 
 function createFloorLamp(scene, x, y, z, floor) {
@@ -671,7 +682,7 @@ function createFloorLamp(scene, x, y, z, floor) {
   shade.position.y = 1.56;
   g.add(base, pole, shade);
   const tex = createFabricTexture('#fef3c7', [2, 2]);
-  return makeFlammableNode(scene, g, { name: 'Floor Lamp', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.65 });
+  return makeFlammableNode(scene, g, { name: 'Floor Lamp', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.65, density: 1.5 });
 }
 
 function createPottedPlant(scene, x, y, z, floor, scale = 1.0, supportedBy = null) {
@@ -689,10 +700,10 @@ function createPottedPlant(scene, x, y, z, floor, scale = 1.0, supportedBy = nul
     leaf.rotation.x = Math.sin(a) * 0.45;
     g.add(leaf);
   }
-  return makeFlammableNode(scene, g, { name: 'Potted Plant', floor, map: createFoliageTexture(), roughness: 0.7, supportedBy });
+  return makeFlammableNode(scene, g, { name: 'Potted Plant', floor, map: createFoliageTexture(), roughness: 0.7, supportedBy, density: 1.45 });
 }
 
-function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB = '#f97316', supportBlock = null) {
+function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB = '#f97316', supportBlock = null, density = 0.42) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   const frame = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.64, 0.04));
@@ -702,7 +713,8 @@ function createWallArt(scene, x, y, z, floor, name, accentA = '#0284c7', accentB
     floor,
     map: createModernArtTexture('#f8fafc', accentA, accentB),
     roughness: 0.4,
-    supportBlock
+    supportBlock,
+    density
   });
 }
 
@@ -719,7 +731,7 @@ function createOfficeChair(scene, x, y, z, floor) {
   back.position.set(0, 0.74, 0.21);
   g.add(base, stem, seat, back);
   const tex = createFabricTexture('#1e293b', [3, 3]);
-  return makeFlammableNode(scene, g, { name: 'Office Chair', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.7 });
+  return makeFlammableNode(scene, g, { name: 'Office Chair', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.7, density: 0.48 });
 }
 
 function createDresser(scene, x, y, z, floor, woodTex) {
@@ -729,7 +741,7 @@ function createDresser(scene, x, y, z, floor, woodTex) {
   body.position.y = 0.525;
   g.add(body);
   const tex = woodTex ?? createWoodTextures('walnut', [1, 2]);
-  return makeFlammableNode(scene, g, { name: 'Oak Dresser', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.52 });
+  return makeFlammableNode(scene, g, { name: 'Oak Dresser', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.52, density: 1.35 });
 }
 
 function createLaundryBasket(scene, x, y, z, floor) {
@@ -739,7 +751,7 @@ function createLaundryBasket(scene, x, y, z, floor) {
   basket.position.y = 0.24;
   g.add(basket);
   const tex = createFabricTexture('#94a3b8', [4, 3]);
-  return makeFlammableNode(scene, g, { name: 'Laundry Basket', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.85 });
+  return makeFlammableNode(scene, g, { name: 'Laundry Basket', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.85, density: 0.28 });
 }
 
 function createGymMat(scene, x, y, z, floor) {
@@ -748,7 +760,7 @@ function createGymMat(scene, x, y, z, floor) {
   const matMesh = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.03, 1.7));
   matMesh.position.y = 0.015;
   g.add(matMesh);
-  return makeFlammableNode(scene, g, { name: 'Gym Floor Mat', floor, map: createBrushedMetalTexture('#1e293b'), roughness: 0.88 });
+  return makeFlammableNode(scene, g, { name: 'Gym Floor Mat', floor, map: createBrushedMetalTexture('#1e293b'), roughness: 0.88, density: 1.25 });
 }
 
 function createWeightBench(scene, x, y, z, floor) {
@@ -769,7 +781,7 @@ function createWeightBench(scene, x, y, z, floor) {
   const plateR = plateL.clone();
   plateR.position.z = 0.55;
   g.add(pad, legF, legB, bar, plateL, plateR);
-  return makeFlammableNode(scene, g, { name: 'Weight Bench', floor, map: createBrushedMetalTexture('#334155'), roughness: 0.35, metalness: 0.45 });
+  return makeFlammableNode(scene, g, { name: 'Weight Bench', floor, map: createBrushedMetalTexture('#334155'), roughness: 0.35, metalness: 0.45, density: 3.2 });
 }
 
 function createBeanbag(scene, x, y, z, floor) {
@@ -779,5 +791,5 @@ function createBeanbag(scene, x, y, z, floor) {
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.48, 0.52, 12, 4));
   body.position.y = 0.26;
   g.add(body);
-  return makeFlammableNode(scene, g, { name: 'Lounge Beanbag', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.9 });
+  return makeFlammableNode(scene, g, { name: 'Lounge Beanbag', floor, map: tex.map, bumpMap: tex.bumpMap, roughness: 0.9, density: 0.18 });
 }
