@@ -112,13 +112,14 @@ try {
   // Scenario 3: Red Faction structural destruction (smash Floor 2 walls, then collapse Floor 1 -> zero floating debris)
   const metrics3 = await page.evaluate(() => {
     window.__firesim.setCameraPreset('default');
-    for (let i = 9; i <= 13; i++) {
-      window.__firesim.breachBlock(i, 1.0);
+    // Breach Floor 2 load-bearing walls (House 1 indices 16..24 -> 9/14 breached)
+    for (let i = 16; i <= 24; i++) {
+      window.__firesim.breachBlock(i, 1.0, 0);
     }
     window.__firesim.step(0.03, 40);
-    // Now breach Floor 1 load-bearing walls (indices 0..4) so Floor 2 collapses onto Floor 1
-    for (let i = 0; i <= 4; i++) {
-      window.__firesim.breachBlock(i, 1.0);
+    // Now breach Floor 1 load-bearing walls (House 1 indices 0..8 -> 9/14 breached so Floor 2 collapses onto Floor 1)
+    for (let i = 0; i <= 8; i++) {
+      window.__firesim.breachBlock(i, 1.0, 0);
     }
     return window.__firesim.step(0.03, 120);
   });

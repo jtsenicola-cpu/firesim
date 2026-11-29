@@ -1036,6 +1036,88 @@ test('per-house structural collapse and thermal isolation keep neighboring house
   assert.equal(h2Temps[0], AMBIENT_TEMP, 'Unlit House 2 must stay at ambient temperature');
 });
 
+test('4-sided front and left wall segment breaches spill water only through breached spans', () => {
+  const upperFront = new WaterGrid();
+  const lowerFront = new WaterGrid();
+  // Breach only front wall segment x in [-2.0, 0.0], z near +2.8
+  upperFront.setOpenEdgeRect(-2.0, 0.0, 2.5, 2.8, true);
+
+  // Intact front corner near x = 2.0, z = 2.6 stays retained
+  upperFront.addWaterAt(2.0, 2.6, 0.12);
+  for (let i = 0; i < 15; i++) upperFront.step(0.02, lowerFront, 22);
+  assert.equal(lowerFront.getTotalVolume(), 0, 'Intact front wall segment must retain water');
+
+  // Water near breached front segment spills down
+  upperFront.addWaterAt(-1.0, 2.65, 0.6);
+  for (let i = 0; i < 35; i++) upperFront.step(0.03, lowerFront, 22);
+  assert.ok(lowerFront.getTotalVolume() > 0.08, 'Breached front wall segment must spill water to lower floor');
+
+  const upperLeft = new WaterGrid();
+  const lowerLeft = new WaterGrid();
+  // Breach only left wall segment z in [-0.95, 0.95], x near -4.0
+  upperLeft.setOpenEdgeRect(-4.0, -3.7, -0.95, 0.95, true);
+
+  // Intact left corner near x = -3.85, z = 2.2 stays retained
+  upperLeft.addWaterAt(-3.85, 2.2, 0.12);
+  for (let i = 0; i < 15; i++) upperLeft.step(0.02, lowerLeft, 22);
+  assert.equal(lowerLeft.getTotalVolume(), 0, 'Intact left wall segment must retain water');
+
+  // Water near breached left segment spills down
+  upperLeft.addWaterAt(-3.85, 0.0, 0.6);
+  for (let i = 0; i < 35; i++) upperLeft.step(0.03, lowerLeft, 22);
+  assert.ok(lowerLeft.getTotalVolume() > 0.08, 'Breached left wall segment must spill water to lower floor');
+});
+
+test('4-sided 14-wall structural floor supports upper stories until breached below threshold and supports multi-window ventilation', () => {
+  const blocks = [];
+  let id = 0;
+  // 14 load-bearing walls on Floor 0: 4 back, 4 front, 3 right, 3 left
+  for (const x of [-3.075, -1.025, 1.025, 3.075]) {
+    blocks.push({ id: id++, floor: 0, wallSide: 'back', isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x, y: 1.4, z: -2.85 } });
+    blocks.push({ id: id++, floor: 0, wallSide: 'front', isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x, y: 1.4, z: 2.85 } });
+  }
+  for (const z of [-1.93, 0.0, 1.93]) {
+    blocks.push({ id: id++, floor: 0, wallSide: 'right', isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: 4.05, y: 1.4, z } });
+    blocks.push({ id: id++, floor: 0, wallSide: 'left', isLoadBearing: true, isSlab: false, integrity: 1.0, destroyed: false, origPos: { x: -4.05, y: 1.4, z } });
+  }
+  const f1MainSlab = { id: id++, floor: 1, isLoadBearing: false, isSlab: true, width: 6.2, depth: 5.8, integrity: 1.0, destroyed: false, origPos: { x: -1.0, y: 2.71, z: 0 } };
+  const f1Landing = { id: id++, floor: 1, isLoadBearing: false, isSlab: true, width: 2.0, depth: 2.3, integrity: 1.0, destroyed: false, origPos: { x: 3.1, y: 2.71, z: 1.75 } };
+  blocks.push(f1MainSlab, f1Landing);
+
+  // Breaching 8 of 14 distributed walls leaves 6/14 (42.9% >= 42%): Floor 1 stays standing
+  for (const idx of [0, 1, 2, 4, 5, 8, 9, 11]) {
+    damageBlock(blocks[idx], 1.0);
+  }
+  const beforeCollapse = stepStructuralIntegrity({ dt: 0.016, blocks, floorTemps: [22, 22, 22], numFloors: 3 });
+  assert.equal(beforeCollapse[1], false, 'Floor 1 should remain standing with 6/14 intact walls across all 4 sides');
+
+  // Breaching a 9th wall drops support to 5/14 (35.7% < 42%) and triggers full upper floor collapse
+  damageBlock(blocks[3], 1.0);
+  const afterCollapse = stepStructuralIntegrity({ dt: 0.016, blocks, floorTemps: [22, 22, 22], numFloors: 3 });
+  assert.equal(afterCollapse[1], true, 'Breaching 9/14 load-bearing walls must collapse Floor 1');
+  assert.equal(f1MainSlab.destroyed, true);
+  assert.equal(f1Landing.destroyed, true);
+
+  // Multi-window per-floor ventilation: 1 broken window vents faster than sealed, 3 broken windows vent faster than 1
+  const sealedO2 = [0.10, 0.21, 0.21];
+  const oneWinO2 = [0.10, 0.21, 0.21];
+  const threeWinO2 = [0.10, 0.21, 0.21];
+  const makeWins = (brokenCount) => [
+    { floor: 0, wallSide: 'back', broken: brokenCount >= 1 },
+    { floor: 0, wallSide: 'front', broken: brokenCount >= 2 },
+    { floor: 0, wallSide: 'front', broken: brokenCount >= 3 },
+    { floor: 0, wallSide: 'left', broken: brokenCount >= 4 },
+    { floor: 0, wallSide: 'right', broken: brokenCount >= 5 }
+  ];
+  for (let i = 0; i < 80; i++) {
+    stepThermalCompartments({ dt: 0.05, flammables: [], floorTemps: [350, 22, 22], floorSoot: [0.4, 0, 0], floorO2: sealedO2, windows: makeWins(0), getPos: () => ({ x: 0, y: 0, z: 0 }) });
+    stepThermalCompartments({ dt: 0.05, flammables: [], floorTemps: [350, 22, 22], floorSoot: [0.4, 0, 0], floorO2: oneWinO2, windows: makeWins(1), getPos: () => ({ x: 0, y: 0, z: 0 }) });
+    stepThermalCompartments({ dt: 0.05, flammables: [], floorTemps: [350, 22, 22], floorSoot: [0.4, 0, 0], floorO2: threeWinO2, windows: makeWins(3), getPos: () => ({ x: 0, y: 0, z: 0 }) });
+  }
+  assert.ok(oneWinO2[0] > sealedO2[0] + 0.03, 'Breaking 1 of 5 windows on a 4-sided floor must increase O2 inflow');
+  assert.ok(threeWinO2[0] > oneWinO2[0] + 0.01, 'Breaking multiple windows on a 4-sided floor must increase cross-ventilation further');
+});
+
 
 
 

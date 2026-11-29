@@ -211,81 +211,207 @@ export function buildBuilding(scene, options = {}) {
       flammables.push(...stairSegments);
     }
 
-    // 2. Textured Plaster Walls + Per-Panel Baseboards (each panel has independent crack/stress uniforms)
-    // Modular destructible back wall panels (4 load-bearing bays) & right wall panels (3 bays)
+    // 2. Textured Plaster 4-Sided Walls + Per-Panel Baseboards (each panel has independent crack/stress uniforms)
+    // Modular destructible load-bearing bays on all 4 sides:
+    // Back (4 bays), Right (3 bays), Front (4 bays), Left (3 bays) = 14 panels per floor
     const backSegments = [
       { x: -3.075, w: 2.05 },
-      { x: -1.025, w: 2.05 },
+      { x: -1.025, w: 2.05, opening: { width: 1.48, height: 1.24, centerY: 1.45, type: 'window' } },
       { x: 1.025, w: 2.05 },
       { x: 3.075, w: 2.05 }
     ];
+    const frontSegments = [
+      { x: -3.075, w: 2.05 },
+      { x: -1.025, w: 2.05, opening: { width: 1.48, height: 1.24, centerY: 1.45, type: 'window' } },
+      { x: 1.025, w: 2.05, opening: { width: 1.48, height: 1.24, centerY: 1.45, type: 'window' } },
+      f === 0
+        ? { x: 3.075, w: 2.05, opening: { width: 1.04, height: 2.16, centerY: 1.08, type: 'door' } }
+        : { x: 3.075, w: 2.05 }
+    ];
+    const sideSegments = [
+      { z: -1.93, d: 1.93 },
+      { z: 0.0, d: 1.93, opening: { width: 1.32, height: 1.24, centerY: 1.45, type: 'window' } },
+      { z: 1.93, d: 1.93 }
+    ];
+
     const floorBackPanels = [];
     const thisFloorTrims = [];
-    for (const seg of backSegments) {
-      const panelW = seg.w - 0.03;
+
+    const addWallPanel = ({ wallSide, localX, localZ, span, isXAligned, opening = null }) => {
+      const thickness = 0.16;
       const wallMatObj = createWallMat();
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW, FLOOR_HEIGHT, 0.16), wallMatObj.mat);
-      panel.position.set(wx(seg.x), baseY + FLOOR_HEIGHT / 2, wz(-2.85));
-      panel.castShadow = true;
-      panel.receiveShadow = true;
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.14, 0.04), trimMat);
-      trim.position.set(0, -FLOOR_HEIGHT / 2 + 0.07, 0.10);
-      trim.userData.noRaycast = true;
-      panel.add(trim);
-      thisFloorTrims.push(trim);
+      const width = isXAligned ? span : thickness;
+      const depth = isXAligned ? thickness : span;
+      const panelPos = new THREE.Vector3(wx(localX), baseY + FLOOR_HEIGHT / 2, wz(localZ));
+
+      let panel;
+      if (!opening) {
+        panel = new THREE.Mesh(new THREE.BoxGeometry(width, FLOOR_HEIGHT, depth), wallMatObj.mat);
+        panel.position.copy(panelPos);
+        panel.castShadow = true;
+        panel.receiveShadow = true;
+      } else {
+        panel = new THREE.Group();
+        panel.position.copy(panelPos);
+        const halfH = FLOOR_HEIGHT / 2;
+        const openBottom = Math.max(0, opening.centerY - opening.height / 2);
+        const openTop = Math.min(FLOOR_HEIGHT, opening.centerY + opening.height / 2);
+        const sillH = openBottom;
+        const lintelH = Math.max(0.08, FLOOR_HEIGHT - openTop);
+        const jambSpan = Math.max(0.08, (span - opening.width) / 2);
+        const jambH = openTop - openBottom;
+        const jambOffset = opening.width / 2 + jambSpan / 2;
+        const jambCenterY = (openBottom + openTop) / 2 - halfH;
+
+        const addPiece = (px, py, pz, bw, bh, bd) => {
+          const piece = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), wallMatObj.mat);
+          piece.position.set(px, py, pz);
+          piece.castShadow = true;
+          piece.receiveShadow = true;
+          panel.add(piece);
+        };
+
+        if (sillH > 0.02) {
+          addPiece(0, -halfH + sillH / 2, 0, width, sillH, depth);
+        }
+        if (lintelH > 0.02) {
+          addPiece(0, halfH - lintelH / 2, 0, width, lintelH, depth);
+        }
+        for (const sideSign of [-1, 1]) {
+          if (isXAligned) {
+            addPiece(sideSign * jambOffset, jambCenterY, 0, jambSpan, jambH, thickness);
+          } else {
+            addPiece(0, jambCenterY, sideSign * jambOffset, thickness, jambH, jambSpan);
+          }
+        }
+      }
+
+      // Interior baseboard trim (split around floor-level door openings)
+      const trimInward = wallSide === 'back' ? 0.10 : (wallSide === 'front' ? -0.10 : (wallSide === 'right' ? -0.10 : 0.10));
+      const addTrimPiece = (trimSpan, offsetAlong = 0) => {
+        const trimGeom = isXAligned
+          ? new THREE.BoxGeometry(trimSpan, 0.14, 0.04)
+          : new THREE.BoxGeometry(0.04, 0.14, trimSpan);
+        const trim = new THREE.Mesh(trimGeom, trimMat);
+        if (isXAligned) {
+          trim.position.set(offsetAlong, -FLOOR_HEIGHT / 2 + 0.07, trimInward);
+        } else {
+          trim.position.set(trimInward, -FLOOR_HEIGHT / 2 + 0.07, offsetAlong);
+        }
+        trim.userData.noRaycast = true;
+        trim.userData.isTrim = true;
+        panel.add(trim);
+        thisFloorTrims.push(trim);
+      };
+
+      if (opening && opening.centerY - opening.height / 2 <= 0.16) {
+        const jambSpan = Math.max(0.08, (span - opening.width) / 2);
+        const jambOffset = opening.width / 2 + jambSpan / 2;
+        addTrimPiece(jambSpan, -jambOffset);
+        addTrimPiece(jambSpan, jambOffset);
+      } else {
+        addTrimPiece(span, 0);
+      }
+
       scene.add(panel);
       const b = {
         id: blockId++, houseIndex, floor: f, isLoadBearing: true, isSlab: false,
+        wallSide,
         materialType: 'plaster_masonry',
-        width: panelW, height: FLOOR_HEIGHT, depth: 0.16,
-        localX: seg.x, localZ: -2.85,
+        width, height: FLOOR_HEIGHT, depth,
+        localX, localZ,
         integrity: 1.0, stress: 0, destroyed: false, mesh: panel,
         uniforms: wallMatObj.uniforms,
         origPos: panel.position.clone(), color: theme.wallRubbleColor
       };
       panel.userData.structuralBlock = b;
+      panel.traverse((child) => {
+        if (child.isMesh && !child.userData.isTrim) {
+          child.userData.structuralBlock = b;
+        }
+      });
       structuralBlocks.push(b);
+
+      // Fit real window or glazed entry door inside panel opening
+      if (opening) {
+        const outwardDir = wallSide === 'back'
+          ? { x: 0, y: 0.15, z: -1 }
+          : (wallSide === 'front'
+            ? { x: 0, y: 0.15, z: 1 }
+            : (wallSide === 'right' ? { x: 1, y: 0.15, z: 0 } : { x: -1, y: 0.15, z: 0 }));
+        const rotationY = isXAligned ? 0 : Math.PI / 2;
+        const winObj = opening.type === 'door'
+          ? createEntryDoor(scene, wx(localX), baseY + opening.centerY, wz(localZ), f, houseIndex, {
+              width: opening.width,
+              height: opening.height,
+              rotationY,
+              wallSide,
+              outwardDir,
+              trimColor: theme.trimColor,
+              doorTex: walnutTex
+            })
+          : createWindow(scene, wx(localX), baseY + opening.centerY, wz(localZ), f, houseIndex, {
+              width: opening.width,
+              height: opening.height,
+              rotationY,
+              wallSide,
+              outwardDir,
+              trimColor: theme.trimColor
+            });
+        winObj.supportBlock = b;
+        winObj.fallen = false;
+        winObj.vy = 0;
+        windows.push(winObj);
+      }
+
+      return b;
+    };
+
+    for (const seg of backSegments) {
+      const b = addWallPanel({
+        wallSide: 'back',
+        localX: seg.x,
+        localZ: -2.85,
+        span: seg.w - 0.03,
+        isXAligned: true,
+        opening: seg.opening ?? null
+      });
       floorBackPanels.push(b);
     }
 
-    const rightSegments = [
-      { z: -1.93, d: 1.93 },
-      { z: 0.0, d: 1.93 },
-      { z: 1.93, d: 1.93 }
-    ];
-    for (const seg of rightSegments) {
-      const panelD = seg.d - 0.03;
-      const wallMatObj = createWallMat();
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.16, FLOOR_HEIGHT, panelD), wallMatObj.mat);
-      panel.position.set(wx(4.05), baseY + FLOOR_HEIGHT / 2, wz(seg.z));
-      panel.castShadow = true;
-      panel.receiveShadow = true;
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, panelD), trimMat);
-      trim.position.set(-0.10, -FLOOR_HEIGHT / 2 + 0.07, 0);
-      trim.userData.noRaycast = true;
-      panel.add(trim);
-      thisFloorTrims.push(trim);
-      scene.add(panel);
-      const b = {
-        id: blockId++, houseIndex, floor: f, isLoadBearing: true, isSlab: false,
-        materialType: 'plaster_masonry',
-        width: 0.16, height: FLOOR_HEIGHT, depth: panelD,
-        localX: 4.05, localZ: seg.z,
-        integrity: 1.0, stress: 0, destroyed: false, mesh: panel,
-        uniforms: wallMatObj.uniforms,
-        origPos: panel.position.clone(), color: theme.wallRubbleColor
-      };
-      panel.userData.structuralBlock = b;
-      structuralBlocks.push(b);
+    for (const seg of sideSegments) {
+      addWallPanel({
+        wallSide: 'right',
+        localX: 4.05,
+        localZ: seg.z,
+        span: seg.d - 0.03,
+        isXAligned: false,
+        opening: seg.opening ?? null
+      });
+    }
+
+    for (const seg of frontSegments) {
+      addWallPanel({
+        wallSide: 'front',
+        localX: seg.x,
+        localZ: 2.85,
+        span: seg.w - 0.03,
+        isXAligned: true,
+        opening: seg.opening ?? null
+      });
+    }
+
+    for (const seg of sideSegments) {
+      addWallPanel({
+        wallSide: 'left',
+        localX: -4.05,
+        localZ: seg.z,
+        span: seg.d - 0.03,
+        isXAligned: false,
+        opening: seg.opening ?? null
+      });
     }
     floorTrims.push(thisFloorTrims);
-
-    // 3. Back Wall Window with Glass Pane (shatters at high heat, breach impact, or falls if back wall breaks)
-    const winObj = createWindow(scene, wx(-1.2), baseY + 1.45, wz(-2.76), f, houseIndex);
-    winObj.supportBlock = floorBackPanels[1]; // x = -1.025 panel behind window
-    winObj.fallen = false;
-    winObj.vy = 0;
-    windows.push(winObj);
 
     // Descending Volumetric FBM Ceiling Smoke Layer per floor
     const smokeLayerMat = createCeilingSmokeLayerMaterial(f * 2.17 + houseIndex * 5.31);
@@ -546,34 +672,147 @@ function createWoodenBench(scene, x, y, z, floor, woodTex, ctx = null) {
   }, ctx);
 }
 
-function createWindow(scene, x, y, z, floor, houseIndex = 0) {
+function createWindow(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
+  const w = opts.width ?? 1.48;
+  const h = opts.height ?? 1.24;
+  const frameThick = 0.07;
+  const frameDepth = 0.19;
   const g = new THREE.Group();
   g.position.set(x, y, z);
-  const frameMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-  const top = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.08, 0.1), frameMat);
-  top.position.y = 0.65;
-  const bot = top.clone();
-  bot.position.y = -0.65;
-  const left = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.3, 0.1), frameMat);
-  left.position.x = -0.81;
+  if (opts.rotationY) g.rotation.y = opts.rotationY;
+
+  const frameMat = new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.42 });
+  const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, frameThick, frameDepth), frameMat);
+  top.position.y = h / 2 - frameThick / 2;
+  const bot = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, frameThick, frameDepth + 0.03), frameMat);
+  bot.position.y = -h / 2 + frameThick / 2;
+  const left = new THREE.Mesh(new THREE.BoxGeometry(frameThick, h, frameDepth), frameMat);
+  left.position.x = -w / 2 + frameThick / 2;
   const right = left.clone();
-  right.position.x = 0.81;
-  const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.24, 0.06), frameMat);
+  right.position.x = w / 2 - frameThick / 2;
+  const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.045, h - frameThick, 0.06), frameMat);
+  const transom = new THREE.Mesh(new THREE.BoxGeometry(w - frameThick, 0.04, 0.06), frameMat);
+  transom.position.y = h * 0.08;
 
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0xbae6fd,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.34,
     roughness: 0.05,
-    metalness: 0.1
+    metalness: 0.12,
+    side: THREE.DoubleSide
   });
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.56, 1.22), glassMat);
-  g.add(top, bot, left, right, mullion, glass);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - frameThick, h - frameThick), glassMat);
+  g.add(top, bot, left, right, mullion, transom, glass);
   scene.add(g);
 
-  const winObj = { houseIndex, floor, group: g, glass, broken: false };
+  const winObj = {
+    houseIndex,
+    floor,
+    wallSide: opts.wallSide ?? 'back',
+    outwardDir: opts.outwardDir ?? { x: 0, y: 0.15, z: -1 },
+    group: g,
+    glass,
+    broken: false
+  };
   g.traverse((child) => {
-    if (child.isMesh) child.userData.windowObj = winObj;
+    if (child.isMesh) {
+      child.castShadow = child !== glass;
+      child.receiveShadow = child !== glass;
+      child.userData.windowObj = winObj;
+    }
+  });
+
+  return winObj;
+}
+
+function createEntryDoor(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
+  const w = opts.width ?? 1.04;
+  const h = opts.height ?? 2.16;
+  const frameThick = 0.07;
+  const frameDepth = 0.20;
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  if (opts.rotationY) g.rotation.y = opts.rotationY;
+
+  const frameMat = new THREE.MeshStandardMaterial({ color: opts.trimColor ?? 0xf8fafc, roughness: 0.45 });
+  const doorMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3a21,
+    map: opts.doorTex?.map ?? null,
+    bumpMap: opts.doorTex?.bumpMap ?? null,
+    bumpScale: 0.012,
+    roughness: 0.58
+  });
+  const handleMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.28, metalness: 0.82 });
+
+  // Outer door frame
+  const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, frameThick, frameDepth), frameMat);
+  top.position.y = h / 2 - frameThick / 2;
+  const left = new THREE.Mesh(new THREE.BoxGeometry(frameThick, h, frameDepth), frameMat);
+  left.position.x = -w / 2 + frameThick / 2;
+  const right = left.clone();
+  right.position.x = w / 2 - frameThick / 2;
+
+  // Solid wood door leaf (lower panel + stiles + top rail framing an upper shatterable glass lite)
+  const leafW = w - frameThick * 2;
+  const leafH = h - frameThick;
+  const leafThick = 0.07;
+  const lowerH = leafH * 0.52;
+  const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowerH, leafThick), doorMat);
+  lowerPanel.position.y = -h / 2 + lowerH / 2;
+
+  const upperH = leafH - lowerH;
+  const topRailH = 0.14;
+  const stileW = 0.12;
+  const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, topRailH, leafThick), doorMat);
+  topRail.position.y = h / 2 - frameThick - topRailH / 2;
+  const stileH = upperH - topRailH;
+  const stileY = -h / 2 + lowerH + stileH / 2;
+  const stileL = new THREE.Mesh(new THREE.BoxGeometry(stileW, stileH, leafThick), doorMat);
+  stileL.position.set(-leafW / 2 + stileW / 2, stileY, 0);
+  const stileR = stileL.clone();
+  stileR.position.x = leafW / 2 - stileW / 2;
+
+  // Door handles (interior & exterior)
+  for (const dz of [-0.055, 0.055]) {
+    const knob = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.04), handleMat);
+    knob.position.set(leafW * 0.34, -h / 2 + 0.96, dz);
+    g.add(knob);
+  }
+
+  // Upper glass door lite (shatters on heat/breach/blast)
+  const glassW = Math.max(0.2, leafW - stileW * 2);
+  const glassH = Math.max(0.2, stileH);
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.34,
+    roughness: 0.05,
+    metalness: 0.12,
+    side: THREE.DoubleSide
+  });
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassH), glassMat);
+  glass.position.set(0, stileY, 0);
+
+  g.add(top, left, right, lowerPanel, topRail, stileL, stileR, glass);
+  scene.add(g);
+
+  const winObj = {
+    houseIndex,
+    floor,
+    isDoor: true,
+    wallSide: opts.wallSide ?? 'front',
+    outwardDir: opts.outwardDir ?? { x: 0, y: 0.15, z: 1 },
+    group: g,
+    glass,
+    broken: false
+  };
+  g.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = child !== glass;
+      child.receiveShadow = child !== glass;
+      child.userData.windowObj = winObj;
+    }
   });
 
   return winObj;

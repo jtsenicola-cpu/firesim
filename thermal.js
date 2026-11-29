@@ -162,11 +162,23 @@ export function stepThermalCompartments({
 
   // 3. Compartment heat loss & oxygen inflow (broken windows or breached exterior walls vent heat & feed fresh O2)
   for (let f = 0; f < numFloors; f++) {
-    const win = windows[f];
-    const isWindowOpen = Boolean(win && win.broken);
+    let brokenWinCount = 0;
+    let totalWinCount = 0;
+    if (Array.isArray(windows)) {
+      for (let wi = 0; wi < windows.length; wi++) {
+        const w = windows[wi];
+        if (!w) continue;
+        const matchesFloor = w.floor != null ? w.floor === f : wi === f;
+        if (!matchesFloor) continue;
+        totalWinCount++;
+        if (w.broken) brokenWinCount++;
+      }
+    }
+    const isWindowOpen = brokenWinCount > 0;
+    const windowVentScale = totalWinCount > 1 ? Math.min(1.75, 0.75 + 0.25 * brokenWinCount) : 1.0;
     const breachOpen = wallVentFactor ? Math.max(0, Math.min(1, wallVentFactor[f] ?? 0)) : 0;
     const isOpen = isWindowOpen || breachOpen > 0.05;
-    const ventRate = (isWindowOpen ? 0.065 : 0.018) + breachOpen * 0.085;
+    const ventRate = (isWindowOpen ? 0.065 * windowVentScale : 0.018) + breachOpen * 0.085;
     const excess = floorTemps[f] - AMBIENT_TEMP;
     if (excess > 0) {
       floorTemps[f] = Math.max(AMBIENT_TEMP, floorTemps[f] - excess * ventRate * dt);
@@ -174,11 +186,11 @@ export function stepThermalCompartments({
 
     // Smoke clears gradually through broken windows / breached walls once fires die down
     if (isOpen && fireCounts[f] === 0 && floorSoot[f] > 0) {
-      const smokeVent = (isWindowOpen ? 0.045 : 0) + breachOpen * 0.08;
+      const smokeVent = (isWindowOpen ? 0.045 * windowVentScale : 0) + breachOpen * 0.08;
       floorSoot[f] = Math.max(0, floorSoot[f] - floorSoot[f] * smokeVent * dt);
     }
 
-    const o2InflowRate = (isWindowOpen ? 0.14 : 0.015) + breachOpen * 0.22;
+    const o2InflowRate = (isWindowOpen ? 0.14 * windowVentScale : 0.015) + breachOpen * 0.22;
     floorO2[f] = Math.min(AMBIENT_O2, floorO2[f] + (AMBIENT_O2 - floorO2[f]) * o2InflowRate * dt);
 
     // Backdraft flare-up if broken window or wall breach feeds fresh O2 into hot smoldering compartment

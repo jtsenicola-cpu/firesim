@@ -362,9 +362,8 @@ export class PhysicsWorld {
       let dvy = res.dv.y;
       let dvz = res.dv.z;
 
-      // Soft cutaway glass containment along open left (-X) and front (+Z) water planes
-      // so buoyant floating objects stay inside the retained water volume instead of drifting out
-      if (res.isBuoyant && res.submergedFraction > 0.05 && surf.bounds) {
+      // Optional soft containment when open cutaway planes are used without physical walls
+      if (surf.containOpenEdges && res.isBuoyant && res.submergedFraction > 0.05 && surf.bounds) {
         const horizPad = meta?.halfExtents ? Math.max(meta.halfExtents.x, meta.halfExtents.z) * 0.7 : 0.2;
         const leftPen = (surf.bounds.minX + horizPad) - t.x;
         if (leftPen > 0) {

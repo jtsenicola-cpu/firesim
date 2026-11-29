@@ -173,7 +173,7 @@ sidewalk.userData.noRaycast = true;
 scene.add(sidewalk);
 
 // Cinematic Warm-Key + Cool-Rim Lighting covering all 4 houses
-scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.38));
+scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.48));
 
 const keyLight = new THREE.DirectionalLight(0xfff1e0, 0.94);
 keyLight.position.set(NEIGHBORHOOD_CENTER_X - 10, 24, 18);
@@ -779,8 +779,8 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       if (block.isSlab && !block.isRoof && rem.isStump && rem.houseIndex === house.index && rem.floor === block.floor) {
         const localX = rem.mesh.position.x - house.offsetX;
         const localZ = rem.mesh.position.z - house.offsetZ;
-        const pushX = localX > 3.5 ? -1.4 : (Math.random() - 0.5) * 0.5;
-        const pushZ = localZ < -2.3 ? 1.4 : (Math.random() - 0.5) * 0.5;
+        const pushX = localX > 3.5 ? -1.4 : (localX < -3.5 ? 1.4 : (Math.random() - 0.5) * 0.5);
+        const pushZ = localZ < -2.3 ? 1.4 : (localZ > 2.3 ? -1.4 : (Math.random() - 0.5) * 0.5);
         const pushVel = new THREE.Vector3(pushX, -0.8, pushZ);
         const pushSpin = new THREE.Vector3((Math.random() - 0.5) * 3.5, (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 3.5);
         rem.vel.copy(pushVel);
@@ -878,15 +878,27 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
         const pieceW = qw * (0.88 + Math.random() * 0.22);
         const pieceD = qd * (0.88 + Math.random() * 0.22);
         const section = new THREE.Mesh(new THREE.BoxGeometry(pieceW, h, pieceD), slabSectionMat);
-        const px = Math.min(orig.x + sx * (w * 0.23), house.offsetX + 3.88 - pieceW * 0.5);
-        const pz = Math.max(orig.z + sz * (d * 0.23), house.offsetZ - 2.68 + pieceD * 0.5);
+        const px = Math.max(
+          house.offsetX - 3.88 + pieceW * 0.5,
+          Math.min(orig.x + sx * (w * 0.23), house.offsetX + 3.88 - pieceW * 0.5)
+        );
+        const pz = Math.max(
+          house.offsetZ - 2.68 + pieceD * 0.5,
+          Math.min(orig.z + sz * (d * 0.23), house.offsetZ + 2.68 - pieceD * 0.5)
+        );
         section.position.set(px, orig.y - 0.04, pz);
         section.castShadow = true;
         section.receiveShadow = true;
         section.userData.noRaycast = true;
         scene.add(section);
-        const inwardX = (px - house.offsetX) + pieceW * 0.5 > 3.2 ? -(0.45 + Math.random() * 0.4) : sx * (0.25 + Math.random() * 0.35);
-        const inwardZ = (pz - house.offsetZ) - pieceD * 0.5 < -1.8 ? (0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35);
+        const relPx = px - house.offsetX;
+        const relPz = pz - house.offsetZ;
+        const inwardX = relPx + pieceW * 0.5 > 3.2
+          ? -(0.45 + Math.random() * 0.4)
+          : (relPx - pieceW * 0.5 < -3.2 ? (0.45 + Math.random() * 0.4) : sx * (0.25 + Math.random() * 0.35));
+        const inwardZ = relPz - pieceD * 0.5 < -1.8
+          ? (0.45 + Math.random() * 0.4)
+          : (relPz + pieceD * 0.5 > 1.8 ? -(0.45 + Math.random() * 0.4) : sz * (0.25 + Math.random() * 0.35));
         const secVel = new THREE.Vector3(inwardX, -1.25, inwardZ);
         const secSpin = new THREE.Vector3((Math.random() - 0.5) * 2.1, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 2.1);
         const secDensity = block.isRoof ? 1.95 : 0.66;
@@ -1025,8 +1037,8 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       let rx = orig.x + (Math.random() - 0.5) * w * 0.85;
       const ry = orig.y + (Math.random() - 0.5) * h * 0.7;
       let rz = orig.z + (Math.random() - 0.5) * d * 0.85;
-      rx = Math.min(rx, house.offsetX + 3.88 - 0.14 * sx);
-      rz = Math.max(rz, house.offsetZ - 2.68 + 0.14 * sz);
+      rx = Math.max(house.offsetX - 3.88 + 0.14 * sx, Math.min(rx, house.offsetX + 3.88 - 0.14 * sx));
+      rz = Math.max(house.offsetZ - 2.68 + 0.14 * sz, Math.min(rz, house.offsetZ + 2.68 - 0.14 * sz));
       const pos = new THREE.Vector3(rx, ry, rz);
       const scale = new THREE.Vector3(sx, sy, sz);
       _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
@@ -1112,10 +1124,14 @@ function spawnGlassShards(origin, floor, outwardDir = null, blastSpeed = 1.0) {
   const floorY = floor * FLOOR_HEIGHT + 0.02;
   const dirZ = outwardDir ? outwardDir.z : 1.0;
   const dirX = outwardDir ? outwardDir.x : 0.0;
+  const isSideWall = Math.abs(dirX) > Math.abs(dirZ);
   for (let i = 0; i < 18; i++) {
     const geom = shardGeoms[i % shardGeoms.length];
     const mesh = new THREE.Mesh(geom, shardMat);
-    mesh.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.1, 0.06));
+    const spreadOffset = isSideWall
+      ? new THREE.Vector3(Math.sign(dirX || 1) * 0.06, (Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 1.2)
+      : new THREE.Vector3((Math.random() - 0.5) * 1.35, (Math.random() - 0.5) * 1.1, Math.sign(dirZ || 1) * 0.06);
+    mesh.position.copy(origin).add(spreadOffset);
     mesh.scale.set(0.65 + Math.random() * 0.95, 0.65 + Math.random() * 0.95, 1.0);
     mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
     scene.add(mesh);
@@ -1282,10 +1298,14 @@ function triggerSolventExplosion(item, originPos) {
   }
   spawnDustBurst(origin, f, 8, 1.15, 2.5);
 
-  // Blast overpressure shatters the floor window & damages nearby walls/workbench
-  const win = house.windows[f];
-  if (win && !win.broken) {
-    shatterWindow(win, new THREE.Vector3(0, 0.15, -1), 'blast');
+  // Blast overpressure shatters all unbroken windows on this floor & damages nearby walls/workbench
+  for (const win of house.windows) {
+    if (win.floor === f && !win.broken) {
+      const outDir = win.outwardDir
+        ? new THREE.Vector3(win.outwardDir.x, win.outwardDir.y, win.outwardDir.z)
+        : new THREE.Vector3(0, 0.15, -1);
+      shatterWindow(win, outDir, 'blast');
+    }
   }
   for (const b of house.structuralBlocks) {
     if (b.destroyed || b.floor !== f) continue;
@@ -1357,6 +1377,7 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, hou
 
 // Tool State & Multi-Touch Input
 let tool = 'ignite';
+let cutawayEnabled = false;
 let isPointerDown = false;
 let hoseHoldTime = 0;
 let lastPointerClientX = 0;
@@ -1364,6 +1385,39 @@ let lastPointerClientY = 0;
 const activePointers = new Set();
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
+
+function setCutaway(enabled) {
+  cutawayEnabled = Boolean(enabled);
+  const btn = document.getElementById('btn-cutaway');
+  if (btn) btn.classList.toggle('active', cutawayEnabled);
+
+  for (const house of houses) {
+    for (const b of house.structuralBlocks) {
+      if (!b.isLoadBearing || (b.wallSide !== 'front' && b.wallSide !== 'left')) continue;
+      if (b.destroyed) {
+        b.mesh.visible = false;
+        continue;
+      }
+      b.mesh.visible = !cutawayEnabled;
+      b.mesh.userData.noRaycast = cutawayEnabled;
+      b.mesh.traverse((child) => {
+        if (child.userData.isTrim) {
+          child.userData.noRaycast = true;
+        } else {
+          child.userData.noRaycast = cutawayEnabled;
+        }
+      });
+    }
+    for (const win of house.windows) {
+      if (win.wallSide !== 'front' && win.wallSide !== 'left') continue;
+      if (win.fallen || win.hingeTimer != null) continue;
+      win.group.visible = !cutawayEnabled;
+      win.group.traverse((child) => {
+        child.userData.noRaycast = cutawayEnabled;
+      });
+    }
+  }
+}
 
 function setTool(next) {
   tool = next;
@@ -1378,6 +1432,7 @@ document.getElementById('btn-ignite').onclick = () => setTool('ignite');
 document.getElementById('btn-water').onclick = () => setTool('water');
 document.getElementById('btn-breach').onclick = () => setTool('breach');
 document.getElementById('btn-orbit').onclick = () => setTool('orbit');
+document.getElementById('btn-cutaway').onclick = () => setCutaway(!cutawayEnabled);
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
   document.querySelectorAll('.house-btn').forEach((btn) => {
@@ -1485,9 +1540,16 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
           // Breaching an exterior wall into an oxygen-starved hot compartment triggers a backdraft shockwave
           const blockHouse = getHouseByIndex(block.houseIndex ?? 0);
           if (block.isLoadBearing && blockHouse.floorTemps[block.floor] > 320 && blockHouse.floorO2[block.floor] < 0.175) {
-            const outDir = block.origPos && (block.origPos.x - blockHouse.offsetX) > 3.5
-              ? new THREE.Vector3(1, 0.15, 0)
-              : new THREE.Vector3(0, 0.15, -1);
+            let outDir;
+            if (block.wallSide === 'right' || (block.origPos && (block.origPos.x - blockHouse.offsetX) > 3.5)) {
+              outDir = new THREE.Vector3(1, 0.15, 0);
+            } else if (block.wallSide === 'left' || (block.origPos && (block.origPos.x - blockHouse.offsetX) < -3.5)) {
+              outDir = new THREE.Vector3(-1, 0.15, 0);
+            } else if (block.wallSide === 'front' || (block.origPos && (block.origPos.z - blockHouse.offsetZ) > 2.5)) {
+              outDir = new THREE.Vector3(0, 0.15, 1);
+            } else {
+              outDir = new THREE.Vector3(0, 0.15, -1);
+            }
             triggerBackdraftShockwave(hit.point, block.floor, outDir, blockHouse.index);
           }
         } else {
@@ -1516,6 +1578,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
       const f = Math.max(0, Math.min(2, Math.floor(pt.y / FLOOR_HEIGHT)));
       const targetHouse = getHouseAt(pt.x, pt.z)
         ?? (hit.object.userData.structuralBlock ? houses[hit.object.userData.structuralBlock.houseIndex] : null)
+        ?? (hit.object.userData.windowObj ? houses[hit.object.userData.windowObj.houseIndex] : null)
         ?? (hit.object.userData.flammableItem ? houses[hit.object.userData.flammableItem.houseIndex] : null);
       const targetHouseIdx = targetHouse ? targetHouse.index : 0;
       // Progressive hose pressure: quick taps make small puddles, holding ramps up to flood floors
@@ -1825,7 +1888,7 @@ function syncWaterObstaclesAndEdges() {
       const wf = house.waterFloors[f];
       wf.clearObstacles();
       wf.clearOpenEdgeCells();
-      // Cutaway front (+Z) and left (-X) planes act as invisible viewing glass so floodwater is visibly retained
+      // All 4 exterior walls contain water while intact; destroyed segments open their exact edge span for spilloff
       wf.setOpenEdges({ left: false, right: false, back: false, front: false });
 
       for (const b of house.structuralBlocks) {
@@ -1845,12 +1908,34 @@ function syncWaterObstaclesAndEdges() {
               true
             );
           }
+        } else if (localZ > 2.6) {
+          // Destroyed front wall segment opens only that exact edge span for spilloff
+          if (b.destroyed) {
+            wf.setOpenEdgeRect(
+              b.origPos.x - bw * 0.5,
+              b.origPos.x + bw * 0.5,
+              house.offsetZ + wf.depth * 0.5 - wf.grid.dz * 1.5,
+              house.offsetZ + wf.depth * 0.5,
+              true
+            );
+          }
         } else if (localX > 3.7) {
           // Destroyed right wall segment opens only that exact edge span for spilloff
           if (b.destroyed) {
             wf.setOpenEdgeRect(
               house.offsetX + wf.width * 0.5 - wf.grid.dx * 1.5,
               house.offsetX + wf.width * 0.5,
+              b.origPos.z - bd * 0.5,
+              b.origPos.z + bd * 0.5,
+              true
+            );
+          }
+        } else if (localX < -3.7) {
+          // Destroyed left wall segment opens only that exact edge span for spilloff
+          if (b.destroyed) {
+            wf.setOpenEdgeRect(
+              house.offsetX - wf.width * 0.5,
+              house.offsetX - wf.width * 0.5 + wf.grid.dx * 1.5,
               b.origPos.z - bd * 0.5,
               b.origPos.z + bd * 0.5,
               true
@@ -2363,7 +2448,7 @@ function stepSimulation(dt, elapsed) {
         const sx = Math.max(0.4, item.boundsSize.x * 0.85);
         const sy = Math.max(0.2, item.boundsSize.y * 0.45);
         const sz = Math.max(0.4, item.boundsSize.z * 0.85);
-        const draftX = house.windows[item.floor]?.broken ? 0.45 : 0.12;
+        const draftX = house.windows.some((w) => w.floor === item.floor && w.broken) ? 0.45 : 0.12;
 
         if (Math.random() < 0.68 * Math.min(1.2, intensity + 0.25)) {
           const p = item.boundsCenter.clone().add(new THREE.Vector3(
@@ -2437,13 +2522,40 @@ function stepSimulation(dt, elapsed) {
         house.floorTemps[f] = Math.max(22, house.floorTemps[f] - dt * 8);
       }
 
-      // Thermal glass shattering at 360°C OR wall-support loss detaches window (hinge-break first)
-      const win = house.windows[f];
+      // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter (hidden when floor/ceiling is breached)
+      const sl = house.smokeLayers[f];
+      if (sl) {
+        const soot = house.floorSoot[f];
+        const floorIntact = f === 0 || house.structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f && !b.destroyed);
+        const ceilingIntact = f === NUM_FLOORS - 1
+          ? house.structuralBlocks.some((b) => b.isRoof && !b.destroyed)
+          : house.structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f + 1 && !b.destroyed);
+        sl.mesh.visible = soot > 0.04 && floorIntact && ceilingIntact;
+        if (sl.mat.uniforms) {
+          sl.mat.uniforms.uTime.value = elapsed;
+          sl.mat.uniforms.uSoot.value = soot;
+          sl.mat.uniforms.uFireGlow.value = Math.min(1.0, house.fireLights[f].intensity / 4.2);
+        } else {
+          sl.mat.opacity = Math.min(0.56, soot * 0.56);
+        }
+        const drop = soot * 0.72;
+        sl.mesh.scale.y = 1.0 + soot * 1.4;
+        sl.mesh.position.y = sl.baseY + FLOOR_HEIGHT - 0.32 - drop * 0.5;
+      }
+    }
+
+    // Thermal glass shattering at 360°C OR wall-support loss detaches windows on all 4 sides (hinge-break first)
+    for (const win of house.windows) {
+      const f = win.floor;
+      const outDir = win.outwardDir
+        ? new THREE.Vector3(win.outwardDir.x, win.outwardDir.y, win.outwardDir.z)
+        : new THREE.Vector3(0, 0.15, -1);
       if (!win.fallen && win.supportBlock && win.supportBlock.destroyed) {
         if (win.hingeTimer == null) {
           win.hingeTimer = 0.28;
+          win.group.visible = true;
           if (!win.broken) {
-            shatterWindow(win, new THREE.Vector3(0, 0.1, 1), 'collapse');
+            shatterWindow(win, outDir, 'collapse');
           }
         } else {
           win.hingeTimer -= dt;
@@ -2464,28 +2576,7 @@ function stepSimulation(dt, elapsed) {
         }
       }
       if (!win.broken && house.floorTemps[f] > 360) {
-        shatterWindow(win, new THREE.Vector3(0, 0.15, -1), 'thermal');
-      }
-
-      // Descending volumetric FBM ceiling smoke layer with warm firelight under-scatter (hidden when floor/ceiling is breached)
-      const sl = house.smokeLayers[f];
-      if (sl) {
-        const soot = house.floorSoot[f];
-        const floorIntact = f === 0 || house.structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f && !b.destroyed);
-        const ceilingIntact = f === NUM_FLOORS - 1
-          ? house.structuralBlocks.some((b) => b.isRoof && !b.destroyed)
-          : house.structuralBlocks.some((b) => b.isSlab && !b.isRoof && b.floor === f + 1 && !b.destroyed);
-        sl.mesh.visible = soot > 0.04 && floorIntact && ceilingIntact;
-        if (sl.mat.uniforms) {
-          sl.mat.uniforms.uTime.value = elapsed;
-          sl.mat.uniforms.uSoot.value = soot;
-          sl.mat.uniforms.uFireGlow.value = Math.min(1.0, house.fireLights[f].intensity / 4.2);
-        } else {
-          sl.mat.opacity = Math.min(0.56, soot * 0.56);
-        }
-        const drop = soot * 0.72;
-        sl.mesh.scale.y = 1.0 + soot * 1.4;
-        sl.mesh.position.y = sl.baseY + FLOOR_HEIGHT - 0.32 - drop * 0.5;
+        shatterWindow(win, outDir, 'thermal');
       }
     }
 
@@ -2559,10 +2650,11 @@ function stepSimulation(dt, elapsed) {
       if (sag > 0.01) {
         const tremor = block.collapsing ? Math.sin(elapsed * 44 + block.id * 1.7) * 0.022 : 0;
         const localX = block.origPos.x - house.offsetX;
+        const localZ = block.origPos.z - house.offsetZ;
         block.mesh.position.y = block.origPos.y - sag * (block.isSlab ? 0.16 : 0.07) + tremor * 0.5;
         block.mesh.position.x = block.origPos.x + tremor;
         block.mesh.rotation.z = (localX >= 0 ? -1 : 1) * sag * (block.isSlab ? 0.045 : 0.065);
-        block.mesh.rotation.x = sag * 0.025;
+        block.mesh.rotation.x = (localZ >= 0 ? -1 : 1) * sag * 0.025;
         // Stressed / collapsing blocks shed fine plaster dust & occasional masonry pebbles
         if ((block.collapsing && Math.random() < 0.24) || (stress > 0.55 && Math.random() < 0.04)) {
           spawnParticle(
@@ -2969,14 +3061,27 @@ function stepSimulation(dt, elapsed) {
 
     if (p.type === 'smoke' || p.type === 'steam') {
       p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
-      // Vent buoyant smoke plumes out through broken windows or draw ceiling jet toward stairwell
-      const win = pHouse.windows[p.floor];
-      if (win && win.broken && p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
-        const dx = win.group.position.x - p.pos.x;
-        const dz = (win.group.position.z - 0.8) - p.pos.z;
-        if (Math.abs(dx) < 3.4) {
-          p.vel.x += dx * 0.52 * dt;
-          p.vel.z += dz * 0.85 * dt;
+      // Vent buoyant smoke plumes out through the nearest broken window on this floor (any of the 4 walls)
+      if (p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
+        let nearestWin = null;
+        let nearestDistSq = 12.25; // 3.5m radius
+        for (const w of pHouse.windows) {
+          if (w.floor !== p.floor || !w.broken) continue;
+          const ddx = w.group.position.x - p.pos.x;
+          const ddz = w.group.position.z - p.pos.z;
+          const d2 = ddx * ddx + ddz * ddz;
+          if (d2 < nearestDistSq) {
+            nearestDistSq = d2;
+            nearestWin = w;
+          }
+        }
+        if (nearestWin) {
+          const ox = nearestWin.outwardDir?.x ?? 0;
+          const oz = nearestWin.outwardDir?.z ?? -1;
+          const targetX = nearestWin.group.position.x + ox * 0.85;
+          const targetZ = nearestWin.group.position.z + oz * 0.85;
+          p.vel.x += (targetX - p.pos.x) * 0.65 * dt;
+          p.vel.z += (targetZ - p.pos.z) * 0.65 * dt;
         }
       }
       const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
@@ -3093,6 +3198,7 @@ window.__firesim = {
     return {
       simTime: Number(simTime.toFixed(3)),
       houseCount: houses.length,
+      cutawayEnabled,
       floorTemps: h0.floorTemps.map((t) => Number(t.toFixed(2))),
       floorSoot: h0.floorSoot.map((s) => Number(s.toFixed(3))),
       floorO2: h0.floorO2.map((o) => Number(o.toFixed(3))),
@@ -3107,7 +3213,7 @@ window.__firesim = {
       rupturedItems: flammables.filter((f) => f.ruptured).map((f) => f.name),
       shatteredItems: flammables.filter((f) => f.shattered).map((f) => f.name),
       particleCount: particles.length,
-      windowsBroken: h0.windows.map((w) => w.broken),
+      windowsBroken: [0, 1, 2].map((f) => h0.windows.some((w) => w.floor === f && w.broken)),
       houses: houses.map((h) => ({
         index: h.index,
         name: h.name,
@@ -3121,7 +3227,7 @@ window.__firesim = {
         activeFires: h.flammables.filter((f) => f.burning).length,
         intactBlocks: h.structuralBlocks.filter((b) => !b.destroyed).length,
         totalBlocks: h.structuralBlocks.length,
-        windowsBroken: h.windows.map((w) => w.broken)
+        windowsBroken: [0, 1, 2].map((f) => h.windows.some((w) => w.floor === f && w.broken))
       })),
       flammables: flammables.map((item, index) => ({
         index,
@@ -3198,6 +3304,10 @@ window.__firesim = {
   },
   focusHouse(indexOrNull = null) {
     focusHouse(indexOrNull);
+    composer.render();
+  },
+  setCutaway(enabled = false) {
+    setCutaway(enabled);
     composer.render();
   },
   step(dt = 0.016, steps = 1) {
