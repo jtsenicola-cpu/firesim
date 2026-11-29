@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 
+const DUMMY_WETNESS_TEX = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+DUMMY_WETNESS_TEX.needsUpdate = true;
+
 export function applySurfacePhysicsShader(material, options = {}) {
   const uniforms = {
     uWetness: { value: options.wetness ?? 0.0 },
+    uWetnessMap: { value: options.wetnessMap ?? DUMMY_WETNESS_TEX },
+    uUseWetnessMap: { value: options.wetnessMap ? 1.0 : 0.0 },
+    uWallFloodHeight: { value: 0.0 },
     uSootLevel: { value: options.soot ?? 0.0 },
     uBurnAmount: { value: options.burn ?? 0.0 },
     uEmberGlow: { value: options.ember ?? 0.0 },
@@ -33,6 +39,9 @@ export function applySurfacePhysicsShader(material, options = {}) {
         '#include <common>',
         `#include <common>
          uniform float uWetness;
+         uniform sampler2D uWetnessMap;
+         uniform float uUseWetnessMap;
+         uniform float uWallFloodHeight;
          uniform float uSootLevel;
          uniform float uBurnAmount;
          uniform float uEmberGlow;
@@ -56,6 +65,21 @@ export function applySurfacePhysicsShader(material, options = {}) {
              mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
                  mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z
            );
+         }
+         float computeSurfaceWetness(vec3 wp, float n) {
+           float w = uWetness;
+           if (uUseWetnessMap > 0.5) {
+             vec2 wetUv = clamp((wp.xz + vec2(4.0, 2.8)) / vec2(8.0, 5.6), 0.0, 1.0);
+             float mapW = texture2D(uWetnessMap, wetUv).r;
+             w = max(w, smoothstep(0.03, 0.55, mapW));
+           }
+           if (uWallFloodHeight > 0.002) {
+             float hAboveFloor = wp.y - uFloorBaseY;
+             float waterline = uWallFloodHeight + 0.09 + (n - 0.5) * 0.06;
+             float floodW = (1.0 - smoothstep(waterline - 0.10, waterline + 0.04, hAboveFloor)) * smoothstep(-0.15, 0.0, hAboveFloor);
+             w = max(w, floodW * 0.92);
+           }
+           return clamp(w * (0.82 + 0.18 * n), 0.0, 1.0);
          }`
       )
       .replace(
@@ -69,9 +93,9 @@ export function applySurfacePhysicsShader(material, options = {}) {
          float sootMask = smoothstep(0.35, 1.0, relH) * uSootLevel * (0.65 + 0.35 * n);
          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.04, 0.045), clamp(sootMask, 0.0, 0.92));
 
-         // Porous wetness darkening
-         float wetMask = clamp(uWetness * (0.8 + 0.2 * n), 0.0, 1.0);
-         diffuseColor.rgb *= mix(1.0, 0.44, wetMask);
+         // Localized porous wetness darkening (hardwood puddles, receding damp trails, wall waterlines)
+         float wetMask = computeSurfaceWetness(vWorldPos, n);
+         diffuseColor.rgb *= mix(1.0, 0.42, wetMask);
 
          // Charring
          float charMask = smoothstep(0.1, 0.9, uBurnAmount * (0.6 + 0.5 * n));
@@ -82,7 +106,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
         `#include <emissivemap_fragment>
          float emberN = noise3D(vWorldPos * 6.5);
          float emberCrack = smoothstep(0.45, 0.78, noise3D(vWorldPos * 18.0));
-         float emberWet = clamp(uWetness * (0.8 + 0.2 * emberN), 0.0, 1.0);
+         float emberWet = computeSurfaceWetness(vWorldPos, emberN);
          float pulse = 0.75 + 0.25 * sin(uTime * 7.5 + emberN * 6.28);
          vec3 emberCol = vec3(1.0, 0.28, 0.03) * uEmberGlow * emberCrack * pulse * 2.8 * (1.0 - emberWet * 0.85);
          totalEmissiveRadiance += emberCol;`
@@ -90,7 +114,9 @@ export function applySurfacePhysicsShader(material, options = {}) {
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         roughnessFactor = mix(roughnessFactor, 0.12, clamp(uWetness, 0.0, 1.0));
+         float roughN = noise3D(vWorldPos * 6.5);
+         float roughWet = computeSurfaceWetness(vWorldPos, roughN);
+         roughnessFactor = mix(roughnessFactor, 0.08, roughWet);
          roughnessFactor = mix(roughnessFactor, 0.95, clamp(uBurnAmount, 0.0, 1.0));`
       );
   };
@@ -219,5 +245,194 @@ export function createSmokeMaterial(seed = 0.0, isSteam = false) {
     `,
     transparent: true,
     depthWrite: false
+  });
+}
+
+export function createHoseStreamMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uPressure: { value: 0.4 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vViewNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uPressure;
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        float t = vUv.x; // 0 = nozzle, 1 = impact target
+        float speed = 16.0 + uPressure * 8.0;
+
+        // Fast-flowing helical water streaks + fine aerated spray breakup toward target
+        float s1 = fbm2D(vec2(t * 7.0 - uTime * speed, vUv.y * 4.0 + t * 2.5));
+        float s2 = noise2D(vec2(t * 18.0 - uTime * speed * 1.35, vUv.y * 8.0 - t * 3.0));
+        float streak = s1 * 0.65 + s2 * 0.35;
+
+        // Fresnel rim highlight so the cylindrical stream catches light like pressurized glass/liquid
+        vec3 N = normalize(vViewNormal);
+        vec3 V = normalize(vViewPos);
+        float rim = pow(1.0 - abs(dot(N, V)), 2.2);
+
+        // Cohesive translucent aqua core near nozzle -> frothy white aerated spray near impact
+        float aerate = smoothstep(0.18, 0.92, t) * (0.5 + 0.5 * streak);
+        vec3 coreCol = mix(vec3(0.42, 0.80, 0.96), vec3(0.92, 0.98, 1.0), clamp(aerate + rim * 0.65, 0.0, 1.0));
+        coreCol += vec3(0.25, 0.35, 0.42) * smoothstep(0.62, 0.92, streak);
+
+        // Soft entry & feathered impact fade + natural breakup at high distance
+        float ends = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.84, t);
+        float density = mix(0.88, 0.52, t) * (0.68 + 0.48 * streak);
+        float alpha = clamp(ends * (density + rim * 0.35), 0.0, 0.94);
+        if (alpha < 0.01) discard;
+
+        gl_FragColor = vec4(coreCol, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createWaterfallMaterial(seed = 0.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 1.0 },
+      uSeed: { value: seed }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform float uSeed;
+      varying vec2 vUv;
+      ${NOISE_2D_GLSL}
+
+      void main() {
+        // vUv.y = 1 at top lip, 0 at bottom impact floor
+        float fallSpeed = 3.2 + (1.0 - vUv.y) * 1.4;
+        float n1 = fbm2D(vec2(vUv.x * 5.0 + uSeed, vUv.y * 3.5 + uTime * fallSpeed));
+        float n2 = noise2D(vec2(vUv.x * 13.0 - uSeed, vUv.y * 9.0 + uTime * fallSpeed * 1.4));
+        float streaks = n1 * 0.62 + n2 * 0.38;
+
+        // Soft horizontal edge taper so waterfall looks like organic falling water sheets
+        float horiz = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+        horiz = pow(horiz, 0.65);
+
+        // Top lip shimmer + heavy foaming splash mist near bottom impact
+        float topLip = smoothstep(0.82, 0.98, vUv.y);
+        float bottomFoam = smoothstep(0.32, 0.0, vUv.y);
+        float foam = clamp(smoothstep(0.50, 0.82, streaks) * 0.72 + bottomFoam * 0.75 + topLip * 0.35, 0.0, 1.0);
+
+        vec3 waterCol = mix(vec3(0.28, 0.68, 0.86), vec3(0.92, 0.97, 1.0), foam);
+        float vertFade = smoothstep(1.0, 0.90, vUv.y) * smoothstep(0.0, 0.08, vUv.y);
+        float alpha = horiz * vertFade * (0.34 + 0.56 * streaks + bottomFoam * 0.25) * clamp(uIntensity, 0.0, 1.0);
+        if (alpha < 0.01) discard;
+
+        gl_FragColor = vec4(waterCol, clamp(alpha, 0.0, 0.88));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createWaterDropletMaterial(seed = 0.0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uLife: { value: 1.0 },
+      uSeed: { value: seed }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uLife;
+      uniform float uSeed;
+      varying vec2 vUv;
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        // Slightly tapered liquid droplet / motion-streak shape
+        float taper = mix(0.85, 1.15, vUv.y);
+        vec2 q = vec2(p.x / taper, p.y);
+        float r = length(q);
+        float body = smoothstep(1.0, 0.25, r);
+        if (body < 0.01) discard;
+
+        // Crisp specular glint + Fresnel rim on liquid bead
+        float glint = smoothstep(0.42, 0.05, length(p - vec2(-0.24, 0.28)));
+        float rim = smoothstep(0.45, 0.92, r) * body;
+        vec3 col = mix(vec3(0.45, 0.80, 0.96), vec3(0.95, 0.99, 1.0), clamp(glint * 0.9 + rim * 0.45, 0.0, 1.0));
+        float alpha = body * smoothstep(0.0, 0.22, uLife) * 0.86;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+export function createRippleRingMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLife: { value: 1.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uLife;
+      varying vec2 vUv;
+
+      void main() {
+        float r = length((vUv - 0.5) * 2.0);
+        float progress = 1.0 - uLife;
+        float r1 = mix(0.18, 0.92, progress);
+        float r2 = mix(0.05, 0.68, progress);
+        float ring1 = exp(-pow((r - r1) * 14.0, 2.0));
+        float ring2 = exp(-pow((r - r2) * 16.0, 2.0)) * 0.65;
+        float mask = (ring1 + ring2) * smoothstep(1.0, 0.78, r);
+        float alpha = mask * uLife * smoothstep(0.0, 0.12, progress) * 0.72;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(vec3(0.84, 0.95, 1.0), alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide
   });
 }

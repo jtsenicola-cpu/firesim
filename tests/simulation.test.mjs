@@ -294,6 +294,84 @@ test('stagedCollapse applies progressive sag and staggers upper-floor block dest
   assert.equal(blocks[4].destroyed, true, 'Upper roof block should finish collapsing');
 });
 
+test('splash impulse generates outward wave velocity and foam while strictly conserving volume', () => {
+  const grid = new WaterGrid();
+  grid.h.fill(0.08);
+  const startVol = grid.getTotalVolume();
+
+  grid.addSplashImpulse(0, 0, 1.0, 0.7);
+  assert.ok(Math.abs(grid.getTotalVolume() - startVol) < 1e-6, 'Splash impulse must not create or destroy water');
+
+  // Check immediate outward radial wave velocity before crest passes +-0.35m
+  for (let i = 0; i < 4; i++) {
+    grid.step(0.016, null, 22);
+  }
+  const velRight = grid.getVelocityAt(0.35, 0);
+  const velLeft = grid.getVelocityAt(-0.35, 0);
+  assert.ok(velRight.x > 0.02, `Expected positive outward velocity at +X, got ${velRight.x}`);
+  assert.ok(velLeft.x < -0.02, `Expected negative outward velocity at -X, got ${velLeft.x}`);
+
+  for (let i = 0; i < 16; i++) {
+    grid.step(0.016, null, 22);
+  }
+  assertFiniteGrid(grid);
+  assert.ok(Math.abs(grid.getTotalVolume() - startVol) < 1e-4, 'Volume must stay conserved after splash waves');
+
+  let maxFoam = 0;
+  for (let i = 0; i < grid.foam.length; i++) {
+    if (grid.foam[i] > maxFoam) maxFoam = grid.foam[i];
+  }
+  assert.ok(maxFoam > 0.1, `Expected splash impact foam > 0.1, got ${maxFoam}`);
+});
+
+test('substepped shallow-water solver is dt-invariant and stable at coarse dt=0.05s', () => {
+  const coarse = new WaterGrid();
+  const fine = new WaterGrid();
+  coarse.addWaterAt(0, 0, 1.2);
+  fine.addWaterAt(0, 0, 1.2);
+
+  for (let i = 0; i < 20; i++) coarse.step(0.05, null, 22);
+  for (let i = 0; i < 100; i++) fine.step(0.01, null, 22);
+
+  assertFiniteGrid(coarse);
+  assertFiniteGrid(fine);
+  assert.ok(Math.abs(coarse.getTotalVolume() - 1.2) < 1e-4);
+  assert.ok(Math.abs(fine.getTotalVolume() - 1.2) < 1e-4);
+
+  const coarseEdge = coarse.getDepthAt(0.9, 0);
+  const fineEdge = fine.getDepthAt(0.9, 0);
+  assert.ok(coarseEdge > 0 && fineEdge > 0, 'Both coarse and fine steps should propagate wave to x=0.9');
+  assert.ok(
+    Math.abs(coarseEdge - fineEdge) < 0.004,
+    `Coarse (${coarseEdge}) and fine (${fineEdge}) depths should closely match`
+  );
+});
+
+test('localized floor wetness tracks puddles, dries under heat, and boiling generates foam', () => {
+  const grid = new WaterGrid();
+  grid.addWaterAt(-1.6, 0.4, 0.03);
+  for (let i = 0; i < 20; i++) grid.step(0.016, null, 22);
+
+  const ixWet = Math.floor(((-1.6 + grid.width * 0.5) / grid.width) * grid.nx);
+  const izWet = Math.floor(((0.4 + grid.depth * 0.5) / grid.depth) * grid.nz);
+  const ixDry = Math.floor(((3.0 + grid.width * 0.5) / grid.width) * grid.nx);
+  const izDry = Math.floor(((-2.0 + grid.depth * 0.5) / grid.depth) * grid.nz);
+
+  const wetAtPuddle = grid.wetness[izWet * grid.nx + ixWet];
+  const wetAtFarCorner = grid.wetness[izDry * grid.nx + ixDry];
+  assert.ok(wetAtPuddle > 0.5, `Expected high wetness at puddle, got ${wetAtPuddle}`);
+  assert.equal(wetAtFarCorner, 0, 'Far dry corner should have zero wetness');
+
+  // Hot floor induces boiling foam while water is present, then dries floor once evaporated
+  grid.step(0.05, null, 280);
+  const boilFoam = grid.foam[izWet * grid.nx + ixWet];
+  assert.ok(boilFoam > 0.05, `Expected boiling foam on hot wet cell, got ${boilFoam}`);
+
+  for (let i = 0; i < 260; i++) grid.step(0.05, null, 450);
+  assert.ok(grid.wetness[izWet * grid.nx + ixWet] < wetAtPuddle, 'Hot floor should dry residual wetness over time');
+});
+
+
 
 
 

@@ -88,7 +88,7 @@ export function buildBuilding(scene) {
       flammables.push(...stairSegments);
     }
 
-    floorSurfaces.push({ floor: f, uniforms: slabUniforms });
+    floorSurfaces.push({ floor: f, uniforms: slabUniforms, isFloorSlab: true });
 
     // 2. Textured Plaster Walls + Baseboards
     const wallMat = new THREE.MeshStandardMaterial({
@@ -178,7 +178,7 @@ export function buildBuilding(scene) {
     scene.add(smokeLayer);
     smokeLayers.push({ floor: f, baseY, mesh: smokeLayer, mat: smokeLayerMat });
 
-    floorSurfaces.push({ floor: f, uniforms: wallUniforms });
+    floorSurfaces.push({ floor: f, uniforms: wallUniforms, isFloorSlab: false });
 
     // 4. Lived-In Multi-Part Furniture & Everyday Props (#4)
     if (f === 0) {

@@ -9,7 +9,14 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBuilding, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { FloorWaterSystem } from './fluid.js';
 import { createSpriteGlowTexture } from './textures.js';
-import { createFlameMaterial, createSmokeMaterial } from './shaders.js';
+import {
+  createFlameMaterial,
+  createSmokeMaterial,
+  createHoseStreamMaterial,
+  createWaterfallMaterial,
+  createWaterDropletMaterial,
+  createRippleRingMaterial
+} from './shaders.js';
 import { stepThermalCompartments } from './thermal.js';
 import { damageBlock, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
@@ -165,40 +172,148 @@ const { flammables, floorSurfaces, windows, smokeLayers, structuralBlocks, floor
 const physics = new PhysicsWorld();
 physics.init(structuralBlocks);
 
-// Dynamic continuous curved hose stream mesh
-const hoseStreamMat = new THREE.MeshPhysicalMaterial({
-  color: 0x7dd3fc,
-  emissive: 0x0ea5e9,
-  emissiveIntensity: 0.35,
-  transparent: true,
-  opacity: 0.78,
-  roughness: 0.08,
-  metalness: 0.1,
-  depthWrite: false
-});
-const hoseStreamMesh = new THREE.Mesh(new THREE.BufferGeometry(), hoseStreamMat);
+// Reusable tapered parabolic pressurized hose stream mesh (zero per-frame geometry allocation)
+const HOSE_SEGMENTS = 22;
+const HOSE_RADIAL = 8;
+const hoseVertCount = (HOSE_SEGMENTS + 1) * (HOSE_RADIAL + 1);
+const hosePositions = new Float32Array(hoseVertCount * 3);
+const hoseNormals = new Float32Array(hoseVertCount * 3);
+const hoseUvs = new Float32Array(hoseVertCount * 2);
+const hoseIndices = [];
+for (let i = 0; i <= HOSE_SEGMENTS; i++) {
+  const u = i / HOSE_SEGMENTS;
+  for (let j = 0; j <= HOSE_RADIAL; j++) {
+    const v = j / HOSE_RADIAL;
+    const idx = i * (HOSE_RADIAL + 1) + j;
+    hoseUvs[idx * 2] = u;
+    hoseUvs[idx * 2 + 1] = v;
+  }
+}
+for (let i = 0; i < HOSE_SEGMENTS; i++) {
+  for (let j = 0; j < HOSE_RADIAL; j++) {
+    const a = i * (HOSE_RADIAL + 1) + j;
+    const b = (i + 1) * (HOSE_RADIAL + 1) + j;
+    const c = (i + 1) * (HOSE_RADIAL + 1) + j + 1;
+    const d = i * (HOSE_RADIAL + 1) + j + 1;
+    hoseIndices.push(a, b, d, b, c, d);
+  }
+}
+const hoseStreamGeom = new THREE.BufferGeometry();
+hoseStreamGeom.setAttribute('position', new THREE.BufferAttribute(hosePositions, 3));
+hoseStreamGeom.setAttribute('normal', new THREE.BufferAttribute(hoseNormals, 3));
+hoseStreamGeom.setAttribute('uv', new THREE.BufferAttribute(hoseUvs, 2));
+hoseStreamGeom.setIndex(hoseIndices);
+
+const hoseStreamMat = createHoseStreamMaterial();
+const hoseStreamMesh = new THREE.Mesh(hoseStreamGeom, hoseStreamMat);
 hoseStreamMesh.visible = false;
+hoseStreamMesh.frustumCulled = false;
 hoseStreamMesh.userData.noRaycast = true;
 scene.add(hoseStreamMesh);
 
-function updateHoseStreamMesh(nozzle, target, elapsed) {
-  const mid = nozzle.clone().lerp(target, 0.5);
+const _hosePts = Array.from({ length: HOSE_SEGMENTS + 1 }, () => new THREE.Vector3());
+const _hoseTan = new THREE.Vector3();
+const _hoseSide = new THREE.Vector3();
+const _hoseUp = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _fallbackUp = new THREE.Vector3(1, 0, 0);
+
+function updateHoseStreamMesh(nozzle, target, elapsed, pressure = 0.4) {
   const dist = nozzle.distanceTo(target);
-  mid.y += Math.min(1.4, dist * 0.14);
-  mid.x += Math.sin(elapsed * 22) * 0.03;
-  const curve = new THREE.QuadraticBezierCurve3(nozzle, mid, target);
-  if (hoseStreamMesh.geometry) hoseStreamMesh.geometry.dispose();
-  hoseStreamMesh.geometry = new THREE.TubeGeometry(curve, 14, 0.042, 6, false);
+  const arcLift = Math.min(1.5, dist * 0.145);
+
+  for (let i = 0; i <= HOSE_SEGMENTS; i++) {
+    const t = i / HOSE_SEGMENTS;
+    const p = _hosePts[i];
+    p.lerpVectors(nozzle, target, t);
+    p.y += arcLift * 4.0 * t * (1.0 - t);
+    const wobble = (0.006 + t * t * (0.026 + pressure * 0.016)) * Math.sin(t * Math.PI);
+    p.x += Math.sin(t * 10.0 - elapsed * 25.0) * wobble;
+    p.y += Math.cos(t * 8.5 - elapsed * 21.0) * wobble * 0.55;
+    p.z += Math.sin(t * 9.0 - elapsed * 23.0 + 1.3) * wobble;
+  }
+
+  for (let i = 0; i <= HOSE_SEGMENTS; i++) {
+    const t = i / HOSE_SEGMENTS;
+    if (i === 0) _hoseTan.subVectors(_hosePts[1], _hosePts[0]);
+    else if (i === HOSE_SEGMENTS) _hoseTan.subVectors(_hosePts[HOSE_SEGMENTS], _hosePts[HOSE_SEGMENTS - 1]);
+    else _hoseTan.subVectors(_hosePts[i + 1], _hosePts[i - 1]);
+    if (_hoseTan.lengthSq() < 1e-8) _hoseTan.set(0, -1, 0);
+    else _hoseTan.normalize();
+
+    const refUp = Math.abs(_hoseTan.dot(_worldUp)) > 0.96 ? _fallbackUp : _worldUp;
+    _hoseSide.crossVectors(_hoseTan, refUp).normalize();
+    _hoseUp.crossVectors(_hoseSide, _hoseTan).normalize();
+
+    const baseR = (0.019 + pressure * 0.008) * (1.0 - t) + (0.052 + pressure * 0.036) * t;
+    const pulseR = Math.sin(t * 15.0 - elapsed * 28.0) * (0.002 + t * 0.006);
+    const r = Math.max(0.012, baseR + pulseR);
+    const center = _hosePts[i];
+
+    for (let j = 0; j <= HOSE_RADIAL; j++) {
+      const ang = (j / HOSE_RADIAL) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const nx = _hoseSide.x * ca + _hoseUp.x * sa;
+      const ny = _hoseSide.y * ca + _hoseUp.y * sa;
+      const nz = _hoseSide.z * ca + _hoseUp.z * sa;
+      const idx = (i * (HOSE_RADIAL + 1) + j) * 3;
+      hosePositions[idx] = center.x + nx * r;
+      hosePositions[idx + 1] = center.y + ny * r;
+      hosePositions[idx + 2] = center.z + nz * r;
+      hoseNormals[idx] = nx;
+      hoseNormals[idx + 1] = ny;
+      hoseNormals[idx + 2] = nz;
+    }
+  }
+
+  hoseStreamGeom.attributes.position.needsUpdate = true;
+  hoseStreamGeom.attributes.normal.needsUpdate = true;
+  hoseStreamMat.uniforms.uTime.value = elapsed;
+  hoseStreamMat.uniforms.uPressure.value = pressure;
   hoseStreamMesh.visible = true;
 }
+
+// Pooled animated volumetric waterfall curtains for stairwell cascades & breached-slab waterfalls
+const waterfallGeom = new THREE.PlaneGeometry(1, 1, 4, 10);
+{
+  // Gentle forward parabolic bow so pouring sheets curve naturally over slab edges
+  const pos = waterfallGeom.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const yNorm = 0.5 - pos.getY(i); // 0 at top, 1 at bottom
+    pos.setZ(i, Math.sin(yNorm * Math.PI * 0.5) * 0.22);
+  }
+  pos.needsUpdate = true;
+}
+const waterfallPool = Array.from({ length: 12 }, (_, idx) => {
+  const mat = createWaterfallMaterial(idx * 1.73);
+  const mesh = new THREE.Mesh(waterfallGeom, mat);
+  mesh.visible = false;
+  mesh.userData.noRaycast = true;
+  scene.add(mesh);
+  return { mesh, mat };
+});
+
 const waterFloors = [0, 1, 2].map((f) => new FloorWaterSystem(scene, f, f * FLOOR_HEIGHT));
+// Bind each floor's dynamic localized wetness DataTexture directly to its hardwood floor slab shader
+for (const surf of floorSurfaces) {
+  if (surf.isFloorSlab && waterFloors[surf.floor]) {
+    surf.uniforms.uWetnessMap.value = waterFloors[surf.floor].wetnessTexture;
+    surf.uniforms.uUseWetnessMap.value = 1.0;
+  }
+}
 const floorTemps = [22, 22, 22];
 const floorSoot = [0, 0, 0];
 const floorO2 = [0.21, 0.21, 0.21];
 const audio = new FireAudioEngine();
 
-// Soft Radial Sprite Particles (Fire, Smoke, Water, Steam, Ember Sparks)
-const waterTex = createSpriteGlowTexture('rgba(186,230,253,0.95)', 'rgba(56,189,248,0.65)', 'rgba(0,0,0,0)');
+// Scratch vectors for velocity-aligned droplet stretching (zero per-frame allocations)
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _rollQuat = new THREE.Quaternion();
+
+// Soft Radial Sprite Particles (Fire, Smoke, Water Droplets, Mist, Ripples, Steam, Ember Sparks)
 const sparkTex = createSpriteGlowTexture('rgba(255,255,220,1)', 'rgba(255,155,30,0.9)', 'rgba(0,0,0,0)');
 const billboardGeom = new THREE.PlaneGeometry(1, 1);
 
@@ -472,11 +587,12 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0) {
   if (particles.length > 560) return;
   const seed = Math.random() * 6.283;
 
-  if (type === 'fire' || type === 'smoke' || type === 'steam') {
+  if (type === 'fire' || type === 'smoke' || type === 'steam' || type === 'mist') {
     const mat = type === 'fire'
       ? createFlameMaterial(seed)
-      : createSmokeMaterial(seed, type === 'steam');
+      : createSmokeMaterial(seed, type === 'steam' || type === 'mist');
     if (type === 'fire') mat.uniforms.uIntensity.value = intensity;
+    if (type === 'mist') mat.uniforms.uOpacity.value = 0.28 * intensity;
 
     const mesh = new THREE.Mesh(billboardGeom, mat);
     mesh.position.copy(pos);
@@ -492,12 +608,35 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0) {
     return;
   }
 
-  const texMap = { water: waterTex, spark: sparkTex };
+  if (type === 'water') {
+    const mat = createWaterDropletMaterial(seed);
+    const mesh = new THREE.Mesh(billboardGeom, mat);
+    mesh.position.copy(pos);
+    mesh.quaternion.copy(camera.quaternion);
+    mesh.scale.set(scale * 0.48, scale * 0.72, 1);
+    mesh.userData.noRaycast = true;
+    scene.add(mesh);
+    particles.push({ type, sprite: mesh, vel, floor, life: 1.0, baseScale: scale, seed, isShader: true });
+    return;
+  }
+
+  if (type === 'ripple') {
+    const mat = createRippleRingMaterial();
+    const mesh = new THREE.Mesh(billboardGeom, mat);
+    mesh.position.copy(pos);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.scale.setScalar(scale * 0.45);
+    mesh.userData.noRaycast = true;
+    scene.add(mesh);
+    particles.push({ type, sprite: mesh, vel: new THREE.Vector3(), floor, life: 1.0, baseScale: scale, seed, isShader: true });
+    return;
+  }
+
   const mat = new THREE.SpriteMaterial({
-    map: texMap[type],
+    map: sparkTex,
     transparent: true,
     opacity: 0.92,
-    blending: type === 'spark' ? THREE.AdditiveBlending : THREE.NormalBlending,
+    blending: THREE.AdditiveBlending,
     depthWrite: false
   });
   const sprite = new THREE.Sprite(mat);
@@ -585,32 +724,87 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0) {
     const hits = raycaster.intersectObjects(scene.children, true)
       .filter((h) => !h.object.userData.noRaycast);
     if (hits.length > 0) {
-      const pt = hits[0].point;
+      const hit = hits[0];
+      const pt = hit.point;
       const f = Math.max(0, Math.min(2, Math.floor(pt.y / FLOOR_HEIGHT)));
       // Progressive hose pressure: quick taps make small puddles, holding ramps up to flood floors
+      const pressureNorm = Math.min(1.0, hoseHoldTime / 2.2);
       const pressureBoost = 1.0 + Math.min(28.0, hoseHoldTime * hoseHoldTime * 1.6);
-      waterFloors[f].addWaterAt(pt.x, pt.z, 0.055 * dtScale * pressureBoost);
 
-      // Arcing continuous water hose stream from nozzle toward target point
+      // Arcing continuous pressurized water hose stream from nozzle toward target point
       const nozzle = camera.position.clone().add(new THREE.Vector3(0.45, -0.55, 0).applyQuaternion(camera.quaternion));
-      updateHoseStreamMesh(nozzle, pt, clock.elapsedTime);
+      updateHoseStreamMesh(nozzle, pt, clock.elapsedTime, pressureNorm);
+
+      // Horizontal jet direction pushes water waves realistically away from the hose nozzle
       const toTarget = pt.clone().sub(nozzle);
-      const flightTime = 0.28;
+      const horizLen = Math.hypot(toTarget.x, toTarget.z) + 1e-4;
+      const dirX = toTarget.x / horizLen;
+      const dirZ = toTarget.z / horizLen;
+
+      waterFloors[f].addWaterAt(pt.x, pt.z, 0.055 * dtScale * pressureBoost, {
+        impulse: 0.55 + pressureNorm * 0.95,
+        radius: 0.55 + pressureNorm * 0.25,
+        dirX,
+        dirZ
+      });
+
+      // High-velocity streaked jet droplets shearing off the stream
+      const flightTime = 0.24;
       const streamVel = new THREE.Vector3(
-        toTarget.x / flightTime + (Math.random() - 0.5) * 0.6,
-        toTarget.y / flightTime + 0.5 * 4.5 * flightTime,
-        toTarget.z / flightTime + (Math.random() - 0.5) * 0.6
+        toTarget.x / flightTime + (Math.random() - 0.5) * 0.9,
+        toTarget.y / flightTime + 0.5 * 9.8 * flightTime,
+        toTarget.z / flightTime + (Math.random() - 0.5) * 0.9
       );
-      for (let i = 0; i < 3; i++) {
-        spawnParticle('water', nozzle.clone().lerp(pt, i * 0.14), streamVel.clone(), f, 0.22);
-      }
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
+        const frac = 0.15 + Math.random() * 0.65;
         spawnParticle(
           'water',
-          pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.45, 0.25, (Math.random() - 0.5) * 0.45)),
-          new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.8 + Math.random() * 0.8, (Math.random() - 0.5) * 1.6),
+          nozzle.clone().lerp(pt, frac).add(new THREE.Vector3((Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08)),
+          streamVel.clone().multiplyScalar(0.85 + Math.random() * 0.25),
           f,
-          0.24
+          0.16 + pressureNorm * 0.06
+        );
+      }
+
+      // Realistic splash crown droplets rebounding off impact surface
+      const splashCount = 3 + (pressureNorm > 0.45 ? 1 : 0);
+      for (let i = 0; i < splashCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const radialSpd = 0.85 + Math.random() * (1.7 + pressureNorm * 1.1);
+        spawnParticle(
+          'water',
+          pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.22, 0.08 + Math.random() * 0.12, (Math.random() - 0.5) * 0.22)),
+          new THREE.Vector3(
+            Math.cos(ang) * radialSpd + dirX * 0.45,
+            1.4 + Math.random() * (1.6 + pressureNorm * 0.9),
+            Math.sin(ang) * radialSpd + dirZ * 0.45
+          ),
+          f,
+          0.18 + Math.random() * 0.08
+        );
+      }
+
+      // Fine aerated spray mist cloud at impact point
+      if (Math.random() < 0.55) {
+        spawnParticle(
+          'mist',
+          pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.28, 0.12, (Math.random() - 0.5) * 0.28)),
+          new THREE.Vector3((Math.random() - 0.5) * 1.1, 0.55 + Math.random() * 0.5, (Math.random() - 0.5) * 1.1),
+          f,
+          0.42 + pressureNorm * 0.22,
+          0.75 + pressureNorm * 0.35
+        );
+      }
+
+      // Expanding surface ripple ring where the hose strikes floor water
+      if (Math.random() < 0.35 && pt.y < f * FLOOR_HEIGHT + 0.55) {
+        const wd = waterFloors[f].getDepthAt(pt.x, pt.z);
+        spawnParticle(
+          'ripple',
+          new THREE.Vector3(pt.x, f * FLOOR_HEIGHT + wd + 0.015, pt.z),
+          new THREE.Vector3(),
+          f,
+          0.48 + pressureNorm * 0.28
         );
       }
 
@@ -749,29 +943,110 @@ function stepSimulation(dt, elapsed) {
   waterFloors[1].step(dt, waterFloors[0], floorTemps[1], waterFloors[2], FLOOR_HEIGHT);
   waterFloors[0].step(dt, null, floorTemps[0], waterFloors[1], FLOOR_HEIGHT);
 
+  // Update pooled volumetric waterfall curtains & impact splashes for active stairwell/breach spills
+  for (let w = 0; w < waterfallPool.length; w++) {
+    waterfallPool[w].mesh.visible = false;
+  }
+  let wfIdx = 0;
+
   for (let f = 1; f < NUM_FLOORS; f++) {
     const spills = waterFloors[f].getSpillPoints();
+    // Cluster nearby spill points so waterfall ribbons stay cohesive and smooth
+    const clusters = [];
     for (let sIdx = 0; sIdx < spills.length; sIdx++) {
       const sp = spills[sIdx];
-      if (Math.random() < 0.7) {
+      let matched = null;
+      for (let c = 0; c < clusters.length; c++) {
+        const dx = clusters[c].x - sp.x;
+        const dz = clusters[c].z - sp.z;
+        if (dx * dx + dz * dz < 0.45) {
+          matched = clusters[c];
+          break;
+        }
+      }
+      if (matched) {
+        matched.amount += sp.amount;
+        matched.count += 1;
+      } else if (clusters.length < 6) {
+        clusters.push({ x: sp.x, z: sp.z, amount: sp.amount, isStairwell: sp.isStairwell, count: 1 });
+      }
+    }
+
+    for (let c = 0; c < clusters.length; c++) {
+      const cl = clusters[c];
+      const lowerWaterY = (f - 1) * FLOOR_HEIGHT + waterFloors[f - 1].getDepthAt(cl.x, cl.z);
+      const topY = f * FLOOR_HEIGHT - 0.02;
+      const fallH = Math.max(0.25, topY - lowerWaterY);
+
+      if (wfIdx < waterfallPool.length) {
+        const wf = waterfallPool[wfIdx++];
+        wf.mesh.visible = true;
+        wf.mesh.position.set(cl.x, lowerWaterY + fallH * 0.5, cl.z);
+        const sheetW = cl.isStairwell
+          ? Math.min(1.15, 0.48 + cl.amount * 3.5)
+          : Math.min(0.85, 0.34 + cl.amount * 4.0);
+        wf.mesh.scale.set(sheetW, fallH, 1.0);
+        // Cylindrical Y-axis billboard facing camera horizontally
+        const camDx = camera.position.x - cl.x;
+        const camDz = camera.position.z - cl.z;
+        wf.mesh.rotation.set(0, Math.atan2(camDx, camDz), 0);
+        wf.mat.uniforms.uTime.value = elapsed;
+        wf.mat.uniforms.uIntensity.value = Math.min(1.0, 0.45 + cl.amount * 14.0);
+      }
+
+      // Falling streaked droplets along the waterfall sheet
+      if (Math.random() < 0.72) {
         const dropPos = new THREE.Vector3(
-          sp.x + (Math.random() - 0.5) * 0.35,
-          f * FLOOR_HEIGHT - 0.15,
-          sp.z + (Math.random() - 0.5) * 0.35
+          cl.x + (Math.random() - 0.5) * 0.45,
+          topY - Math.random() * 0.45,
+          cl.z + (Math.random() - 0.5) * 0.45
         );
         spawnParticle(
           'water',
           dropPos,
-          new THREE.Vector3((Math.random() - 0.5) * 0.4, -2.4 - Math.random() * 1.4, (Math.random() - 0.5) * 0.4),
+          new THREE.Vector3((Math.random() - 0.5) * 0.55, -2.6 - Math.random() * 1.6, (Math.random() - 0.5) * 0.55),
           f - 1,
-          0.32
+          0.26
         );
       }
+
+      // Impact splash spray, mist & expanding ripple ring on lower floor where waterfall lands
+      if (Math.random() < 0.48) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 0.7 + Math.random() * 1.3;
+        spawnParticle(
+          'water',
+          new THREE.Vector3(cl.x + (Math.random() - 0.5) * 0.35, lowerWaterY + 0.08, cl.z + (Math.random() - 0.5) * 0.35),
+          new THREE.Vector3(Math.cos(ang) * spd, 1.0 + Math.random() * 1.1, Math.sin(ang) * spd),
+          f - 1,
+          0.2
+        );
+      }
+      if (Math.random() < 0.32) {
+        spawnParticle(
+          'mist',
+          new THREE.Vector3(cl.x + (Math.random() - 0.5) * 0.4, lowerWaterY + 0.14, cl.z + (Math.random() - 0.5) * 0.4),
+          new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.45 + Math.random() * 0.4, (Math.random() - 0.5) * 0.8),
+          f - 1,
+          0.55,
+          0.8
+        );
+      }
+      if (Math.random() < 0.28) {
+        spawnParticle(
+          'ripple',
+          new THREE.Vector3(cl.x, lowerWaterY + 0.015, cl.z),
+          new THREE.Vector3(),
+          f - 1,
+          0.62
+        );
+      }
+
       // Waterfall wets & cools fires on the floor directly below
       for (const item of flammables) {
         if (item.floor === f - 1) {
-          const dx = item.group.position.x - sp.x;
-          const dz = item.group.position.z - sp.z;
+          const dx = item.group.position.x - cl.x;
+          const dz = item.group.position.z - cl.z;
           if (dx * dx + dz * dz < 1.44) {
             item.wetness = Math.min(1.0, item.wetness + dt * 0.9);
             if (item.burning || item.temp > 120) {
@@ -1135,15 +1410,37 @@ function stepSimulation(dt, elapsed) {
   }
 
   for (const surf of floorSurfaces) {
+    const wf = waterFloors[surf.floor];
     surf.uniforms.uSootLevel.value = floorSoot[surf.floor];
-    surf.uniforms.uWetness.value = waterFloors[surf.floor].mesh.visible ? 0.55 : 0.0;
     surf.uniforms.uTime.value = elapsed;
+    if (surf.isFloorSlab) {
+      // Exact localized puddle wetness comes from per-floor wetness DataTexture
+      surf.uniforms.uWetness.value = 0.0;
+    } else {
+      // Plaster walls show rising flood waterline wetness + subtle ambient spray dampness
+      const avgDepth = wf.getTotalVolume() / (wf.nx * wf.nz);
+      surf.uniforms.uWallFloodHeight.value = avgDepth;
+      surf.uniforms.uWetness.value = Math.min(0.28, wf.getAverageWetness() * 0.25);
+    }
   }
 
-  // 4. Step Volumetric Flame/Smoke Billboards & Particles with Buoyant Curl & Ceiling-Jet Deflection
+  // Camera basis vectors for velocity-aligned liquid droplet stretching
+  _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+  _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  _camFwd.set(0, 0, 1).applyQuaternion(camera.quaternion);
+
+  // 4. Step Volumetric Flame/Smoke/Water Billboards & Particles with Buoyant Curl & Fluid Splashes
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
-    const decayRate = p.type === 'fire' ? 1.55 : (p.type === 'spark' ? 1.25 : 0.42);
+    const decayRate = p.type === 'fire'
+      ? 1.55
+      : (p.type === 'spark'
+        ? 1.25
+        : (p.type === 'ripple'
+          ? 1.35
+          : (p.type === 'mist'
+            ? 1.15
+            : (p.type === 'water' ? 0.95 : 0.42))));
     p.life -= dt * decayRate;
 
     if (p.type === 'fire') {
@@ -1158,10 +1455,42 @@ function stepSimulation(dt, elapsed) {
       p.vel.x += Math.sin(elapsed * 12.0 + p.seed) * 1.4 * dt;
       p.vel.y -= 1.6 * dt;
     } else if (p.type === 'water') {
-      p.vel.y -= 4.5 * dt;
+      // Realistic gravity + mild aerodynamic drag
+      p.vel.y -= 9.8 * dt;
+      const drag = Math.max(0.84, 1.0 - 0.65 * dt);
+      p.vel.x *= drag;
+      p.vel.z *= drag;
+    } else if (p.type === 'mist') {
+      const drag = Math.max(0.76, 1.0 - 2.6 * dt);
+      p.vel.multiplyScalar(drag);
+      p.vel.y += 0.32 * dt;
+      const grow = p.baseScale * (0.85 + (1.0 - p.life) * 1.65);
+      p.sprite.scale.setScalar(grow);
+    } else if (p.type === 'ripple') {
+      const wf = waterFloors[p.floor];
+      if (wf) {
+        const wd = wf.getDepthAt(p.sprite.position.x, p.sprite.position.z);
+        p.sprite.position.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
+      }
+      const expand = p.baseScale * (0.45 + (1.0 - p.life) * 2.15);
+      p.sprite.scale.setScalar(expand);
     }
 
     p.sprite.position.addScaledVector(p.vel, dt);
+
+    // Falling water droplets collide cleanly with the water surface / floor slab instead of clipping through
+    if (p.type === 'water' && p.vel.y < 0) {
+      const wf = waterFloors[p.floor];
+      const px = p.sprite.position.x;
+      const pz = p.sprite.position.z;
+      const waterY = wf ? (p.floor * FLOOR_HEIGHT + wf.getDepthAt(px, pz) + 0.012) : (p.floor * FLOOR_HEIGHT + 0.012);
+      if (p.sprite.position.y <= waterY) {
+        if (wf && p.vel.y < -2.2 && Math.abs(px) < 4.0 && Math.abs(pz) < 2.8) {
+          wf.addSplashImpulse(px, pz, 0.16, 0.28);
+        }
+        p.life = 0;
+      }
+    }
 
     const ceilLimit = (p.floor + 1) * FLOOR_HEIGHT - 0.18;
     if (p.type === 'fire' && p.sprite.position.y >= ceilLimit && (p.sprite.position.x < 2.2 || p.floor === 2)) {
@@ -1186,9 +1515,30 @@ function stepSimulation(dt, elapsed) {
     }
 
     if (p.isShader) {
-      p.sprite.quaternion.copy(camera.quaternion);
-      p.sprite.material.uniforms.uTime.value = elapsed;
-      p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
+      if (p.type === 'water') {
+        // Align liquid droplet streak along screen-space velocity vector
+        const vxScreen = p.vel.dot(_camRight);
+        const vyScreen = p.vel.dot(_camUp);
+        const screenSpeed = Math.hypot(vxScreen, vyScreen);
+        p.sprite.quaternion.copy(camera.quaternion);
+        if (screenSpeed > 0.15) {
+          const angle = Math.atan2(-vxScreen, vyScreen);
+          _rollQuat.setFromAxisAngle(_camFwd, angle);
+          p.sprite.quaternion.premultiply(_rollQuat);
+          const stretch = 1.0 + Math.min(3.4, screenSpeed * 0.36);
+          p.sprite.scale.set(p.baseScale * 0.44, p.baseScale * 0.56 * stretch, 1);
+        } else {
+          p.sprite.scale.set(p.baseScale * 0.48, p.baseScale * 0.48, 1);
+        }
+        p.sprite.material.uniforms.uTime.value = elapsed;
+        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
+      } else if (p.type === 'ripple') {
+        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
+      } else {
+        p.sprite.quaternion.copy(camera.quaternion);
+        p.sprite.material.uniforms.uTime.value = elapsed;
+        p.sprite.material.uniforms.uLife.value = Math.max(0, p.life);
+      }
     } else {
       p.sprite.material.opacity = Math.max(0, p.life * 0.92);
     }
@@ -1249,13 +1599,22 @@ window.__firesim = {
   },
   sprayWater(floor, x, z, amount = 0.05) {
     const f = Math.max(0, Math.min(NUM_FLOORS - 1, floor));
-    waterFloors[f].addWaterAt(x, z, amount);
+    waterFloors[f].addWaterAt(x, z, amount, { impulse: Math.min(1.1, amount * 7.5), radius: 0.55 });
     const pt = new THREE.Vector3(x, f * FLOOR_HEIGHT + 0.2, z);
+    const wd = waterFloors[f].getDepthAt(x, z);
+    spawnParticle('ripple', new THREE.Vector3(x, f * FLOOR_HEIGHT + wd + 0.015, z), new THREE.Vector3(), f, 0.52);
     for (const item of flammables) {
       if (item.floor === f && item.group.position.distanceTo(pt) < 1.65) {
         item.wetness = Math.min(1.0, item.wetness + 0.09);
         if (item.burning || item.temp > 120) {
           item.temp -= 55;
+          spawnParticle(
+            'steam',
+            pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.35, 0.15, (Math.random() - 0.5) * 0.35)),
+            new THREE.Vector3((Math.random() - 0.5) * 0.5, 1.4, (Math.random() - 0.5) * 0.5),
+            f,
+            0.65
+          );
           if (item.temp < 145) item.burning = false;
         }
       }
