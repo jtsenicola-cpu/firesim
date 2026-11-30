@@ -1284,7 +1284,7 @@ function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
   const obstacles = env?.obstacles || [];
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
-    if (!ob) continue;
+    if (!ob || ob.destroyed) continue;
     const minX = ob.minX ?? (ob.x - (ob.w ?? 1.0) * 0.5);
     const maxX = ob.maxX ?? (ob.x + (ob.w ?? 1.0) * 0.5);
     const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
@@ -1364,7 +1364,7 @@ function isPointBlockedBySolidEnv(x, y, z, pad, env) {
   const obstacles = env?.obstacles || [];
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
-    if (!ob) continue;
+    if (!ob || ob.destroyed) continue;
     const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
     const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
     if (y + FIGHTER_HEIGHT < minY + 0.1 || y > maxY - 0.1) continue;
@@ -1411,7 +1411,7 @@ export function findBestCoverSpot(fighter, primaryThreat, allThreats = [], env =
   const obstacles = env?.obstacles || [];
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
-    if (!ob) continue;
+    if (!ob || ob.destroyed) continue;
     const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
     const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
     if (fy + 1.4 < minY || fy > maxY - 0.5) continue;
@@ -2360,6 +2360,63 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
     }
   }
 
+  // Damage / demolish destructible Filipino town buildings, vehicles, walls & street objects in blast radius
+  const townPool = env.townObjects && env.townObjects.length > 0 ? env.townObjects : (env.obstacles || []);
+  if (townPool.length > 0) {
+    for (let oi = 0; oi < townPool.length; oi++) {
+      const ob = townPool[oi];
+      if (!ob || ob.destroyed || ob.destructible === false) continue;
+      const minX = ob.minX ?? (ob.x - (ob.w ?? 1.0) * 0.5);
+      const maxX = ob.maxX ?? (ob.x + (ob.w ?? 1.0) * 0.5);
+      const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+      const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+      const minZ = ob.minZ ?? (ob.z - (ob.d ?? 1.0) * 0.5);
+      const maxZ = ob.maxZ ?? (ob.z + (ob.d ?? 1.0) * 0.5);
+      const nearX = clamp(x, minX, maxX);
+      const nearY = clamp(y, minY, maxY);
+      const nearZ = clamp(z, minZ, maxZ);
+      const d = Math.hypot(nearX - x, nearY - y, nearZ - z);
+      if (d <= radius * 0.95) {
+        const falloff = clamp(1 - d / (radius * 1.05), 0.28, 1.0);
+        const applied = wallDmg * 1.15 * falloff;
+        let broke = false;
+        if (!Object.isFrozen(ob)) {
+          const curHp = ob.hp ?? ob.maxHp ?? 1.0;
+          const nextHp = Math.max(0, curHp - applied);
+          ob.hp = nextHp;
+          ob.integrity = (ob.maxHp ?? 1.0) > 0 ? nextHp / (ob.maxHp ?? 1.0) : 0;
+          if (nextHp <= 0) {
+            ob.destroyed = true;
+            broke = true;
+          }
+        }
+        if (broke) {
+          match.stats.totalWallSmashes++;
+          if (owner) owner.wallsSmashed++;
+        }
+        const dx = ob.x - x;
+        const dz = ob.z - z;
+        const inv = 1 / (Math.hypot(dx, dz) || 1);
+        events.push({
+          type: 'town_damage',
+          fighterId: owner ? owner.id : null,
+          townObjectId: ob.id,
+          name: ob.name || 'Town Structure',
+          x: nearX,
+          y: nearY,
+          z: nearZ,
+          dirX: dx * inv,
+          dirY: 0.28,
+          dirZ: dz * inv,
+          damage: applied,
+          reason: 'blast',
+          destroyed: broke,
+          alreadyApplied: !Object.isFrozen(ob)
+        });
+      }
+    }
+  }
+
   // Smash / trigger nearby furniture & solvent cans
   if (env.props) {
     for (let pi = 0; pi < env.props.length; pi++) {
@@ -2516,6 +2573,40 @@ function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
       speed: 12.0,
       damage: spec.wallDamage,
       subtle: spec.wallDamage < 0.3
+    });
+  } else if (hitWall && rayRes.obstacleRef && rayRes.obstacleRef.destructible !== false && !rayRes.obstacleRef.destroyed && (spec.wallDamage ?? 0) > 0) {
+    const ob = rayRes.obstacleRef;
+    let broke = false;
+    if (!Object.isFrozen(ob)) {
+      const curHp = ob.hp ?? ob.maxHp ?? 1.0;
+      const nextHp = Math.max(0, curHp - spec.wallDamage);
+      ob.hp = nextHp;
+      ob.integrity = (ob.maxHp ?? 1.0) > 0 ? nextHp / (ob.maxHp ?? 1.0) : 0;
+      if (nextHp <= 0) {
+        ob.destroyed = true;
+        broke = true;
+      }
+    }
+    if (broke) {
+      match.stats.totalWallSmashes++;
+      fighter.wallsSmashed++;
+    }
+    events.push({
+      type: 'town_damage',
+      fighterId: fighter.id,
+      townObjectId: ob.id,
+      name: ob.name || 'Town Structure',
+      x: endX,
+      y: endY,
+      z: endZ,
+      dirX: dx,
+      dirY: dy,
+      dirZ: dz,
+      damage: spec.wallDamage,
+      reason: 'bullet',
+      subtle: spec.wallDamage < 0.28,
+      destroyed: broke,
+      alreadyApplied: !Object.isFrozen(ob)
     });
   }
 
@@ -2758,11 +2849,11 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     }
   }
 
-  // 2b. Solid Filipino town buildings & street cover objects (jeepneys, tricycles, CHB walls, market stalls, waiting sheds)
+  // 2b. Solid destructible Filipino town buildings & street cover objects (jeepneys, tricycles, CHB walls, market stalls, waiting sheds)
   const obstacles = env.obstacles || [];
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
-    if (!ob) continue;
+    if (!ob || ob.destroyed) continue;
     const halfW = (ob.w ?? 1.0) * 0.5 + FIGHTER_RADIUS;
     const halfD = (ob.d ?? 1.0) * 0.5 + FIGHTER_RADIUS;
     const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
@@ -2779,18 +2870,60 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
       fighter.wallImpactCooldown = 0.3;
       match.stats.totalEnvHits++;
       if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
-      applyDamage(match, fighter, attacker, clamp(6 + speed * 0.62, 7, 16), events, `${ob.name || 'Building'} Impact`);
-      setCommentary(match, events, `💥 ${fighter.name} slammed into ${ob.name || 'a town building'}!`, fighter.id, 'env');
-      if (penX < penZ) {
-        const sgn = dx >= 0 ? 1 : -1;
-        fighter.x = ob.x + sgn * halfW;
-        fighter.vx = -fighter.vx * 0.45 + sgn * 1.8;
-      } else {
-        const sgn = dz >= 0 ? 1 : -1;
-        fighter.z = ob.z + sgn * halfD;
-        fighter.vz = -fighter.vz * 0.45 + sgn * 1.8;
+      const slamDmg = clamp(0.42 + (speed - 5.8) * 0.11, 0.45, 1.35);
+      let broke = false;
+      if (ob.destructible !== false) {
+        if (!Object.isFrozen(ob)) {
+          const curHp = ob.hp ?? ob.maxHp ?? 1.0;
+          const nextHp = Math.max(0, curHp - slamDmg);
+          ob.hp = nextHp;
+          ob.integrity = (ob.maxHp ?? 1.0) > 0 ? nextHp / (ob.maxHp ?? 1.0) : 0;
+          if (nextHp <= 0) {
+            ob.destroyed = true;
+            broke = true;
+          }
+        }
+        if (broke) {
+          match.stats.totalWallSmashes++;
+          if (attacker && attacker.id !== fighter.id) attacker.wallsSmashed++;
+        }
+        const inv = 1 / (speed || 1);
+        events.push({
+          type: 'town_damage',
+          fighterId: fighter.id,
+          townObjectId: ob.id,
+          name: ob.name || 'Town Structure',
+          x: fighter.x,
+          y: fighter.y + 0.9,
+          z: fighter.z,
+          dirX: fighter.vx * inv,
+          dirY: 0.18,
+          dirZ: fighter.vz * inv,
+          damage: slamDmg,
+          reason: 'slam',
+          destroyed: broke,
+          alreadyApplied: !Object.isFrozen(ob)
+        });
       }
-      fighter.vy = Math.max(fighter.vy * 0.45, 2.0);
+      applyDamage(match, fighter, attacker, clamp(6 + speed * 0.62, 7, 16), events, `${ob.name || 'Building'} Impact`);
+      if (broke) {
+        setCommentary(match, events, `💥 ${fighter.name} crashed RIGHT THROUGH ${ob.name || 'a town structure'}!`, fighter.id, 'env');
+        fighter.vx *= 0.68;
+        fighter.vz *= 0.68;
+        fighter.vy = Math.max(fighter.vy * 0.45, 1.6);
+      } else {
+        setCommentary(match, events, `💥 ${fighter.name} slammed into ${ob.name || 'a town building'}!`, fighter.id, 'env');
+        if (penX < penZ) {
+          const sgn = dx >= 0 ? 1 : -1;
+          fighter.x = ob.x + sgn * halfW;
+          fighter.vx = -fighter.vx * 0.45 + sgn * 1.8;
+        } else {
+          const sgn = dz >= 0 ? 1 : -1;
+          fighter.z = ob.z + sgn * halfD;
+          fighter.vz = -fighter.vz * 0.45 + sgn * 1.8;
+        }
+        fighter.vy = Math.max(fighter.vy * 0.45, 2.0);
+      }
     } else {
       if (penX < penZ) {
         const sgn = dx >= 0 ? 1 : -1;
@@ -2800,6 +2933,39 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
         const sgn = dz >= 0 ? 1 : -1;
         fighter.z = ob.z + sgn * halfD;
         if (fighter.vz * sgn < 0) fighter.vz = 0;
+      }
+    }
+  }
+
+  // 2c. Light destructible non-solid street clutter (monoblock tables & chairs) smashed when fighters crash through
+  if (isHighSpeed && speed > 4.2 && env.townObjects) {
+    for (let i = 0; i < env.townObjects.length; i++) {
+      const ob = env.townObjects[i];
+      if (!ob || ob.destroyed || ob.solid || ob.kind !== 'monoblock_set') continue;
+      if (Math.abs(fighter.x - ob.x) < ob.w * 0.5 + FIGHTER_RADIUS && Math.abs(fighter.z - ob.z) < ob.d * 0.5 + FIGHTER_RADIUS && fighter.y < ob.maxY + 0.3) {
+        if (!Object.isFrozen(ob)) {
+          ob.hp = 0;
+          ob.integrity = 0;
+          ob.destroyed = true;
+        }
+        const inv = 1 / (speed || 1);
+        events.push({
+          type: 'town_damage',
+          fighterId: fighter.id,
+          townObjectId: ob.id,
+          name: ob.name,
+          x: ob.x,
+          y: fighter.y + 0.5,
+          z: ob.z,
+          dirX: fighter.vx * inv,
+          dirY: 0.25,
+          dirZ: fighter.vz * inv,
+          damage: 1.0,
+          reason: 'slam',
+          destroyed: true,
+          alreadyApplied: !Object.isFrozen(ob)
+        });
+        break;
       }
     }
   }
@@ -2876,7 +3042,23 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
         fighter.vx = nx * Math.max(3.5, speed * 0.42);
         fighter.vz = nz * Math.max(3.5, speed * 0.42);
         fighter.vy = Math.max(fighter.vy, 3.0);
-        events.push({ type: 'lamp_slam', fighterId: fighter.id, x: lp.x, y: fighter.y + 1.1, z: lp.z, speed });
+        events.push({ type: 'lamp_slam', fighterId: fighter.id, townObjectId: lp.townId || null, x: lp.x, y: fighter.y + 1.1, z: lp.z, speed });
+        if (lp.townId) {
+          events.push({
+            type: 'town_damage',
+            fighterId: fighter.id,
+            townObjectId: lp.townId,
+            name: 'Electric Utility Pole',
+            x: lp.x,
+            y: fighter.y + 1.1,
+            z: lp.z,
+            dirX: -nx,
+            dirY: 0.2,
+            dirZ: -nz,
+            damage: clamp(0.45 + speed * 0.08, 0.5, 1.2),
+            reason: 'slam'
+          });
+        }
         applyDamage(match, fighter, attacker, clamp(7 + speed * 0.5, 7, 15), events, 'Streetlight Slam');
         setCommentary(match, events, `⚡ ${fighter.name} wrapped around a steel streetlight!`, fighter.id, 'env');
         break;
@@ -2899,7 +3081,23 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
         fighter.vx = nx * Math.max(3.2, speed * 0.4);
         fighter.vz = nz * Math.max(3.2, speed * 0.4);
         fighter.vy = Math.max(fighter.vy, 2.8);
-        events.push({ type: 'tree_slam', fighterId: fighter.id, x: tr.x, y: fighter.y + 1.0, z: tr.z, speed });
+        events.push({ type: 'tree_slam', fighterId: fighter.id, townObjectId: tr.townId || null, x: tr.x, y: fighter.y + 1.0, z: tr.z, speed });
+        if (tr.townId) {
+          events.push({
+            type: 'town_damage',
+            fighterId: fighter.id,
+            townObjectId: tr.townId,
+            name: 'Coconut Palm',
+            x: tr.x,
+            y: fighter.y + 1.0,
+            z: tr.z,
+            dirX: -nx,
+            dirY: 0.2,
+            dirZ: -nz,
+            damage: clamp(0.45 + speed * 0.08, 0.5, 1.2),
+            reason: 'slam'
+          });
+        }
         applyDamage(match, fighter, attacker, clamp(6 + speed * 0.48, 6, 14), events, 'Tree Impact');
         setCommentary(match, events, `🌲 ${fighter.name} slammed into a yard tree!`, fighter.id, 'env');
         break;
@@ -2963,7 +3161,7 @@ function stepProjectiles(match, dt, env, events) {
       if (!detonated && env.obstacles) {
         for (let oi = 0; oi < env.obstacles.length; oi++) {
           const ob = env.obstacles[oi];
-          if (!ob) continue;
+          if (!ob || ob.destroyed) continue;
           const hw = (ob.w ?? 1.0) * 0.5 + proj.radius;
           const hd = (ob.d ?? 1.0) * 0.5 + proj.radius;
           const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
@@ -3040,7 +3238,7 @@ function stepProjectiles(match, dt, env, events) {
       if (env.obstacles) {
         for (let oi = 0; oi < env.obstacles.length; oi++) {
           const ob = env.obstacles[oi];
-          if (!ob) continue;
+          if (!ob || ob.destroyed) continue;
           const hw = (ob.w ?? 1.0) * 0.5 + proj.radius;
           const hd = (ob.d ?? 1.0) * 0.5 + proj.radius;
           const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
@@ -3160,6 +3358,58 @@ function stepProjectiles(match, dt, env, events) {
             speed: spd,
             damage: proj.explosive ? 1.0 : 0.45
           });
+          break;
+        }
+      }
+    }
+
+    if (!impacted && env.obstacles) {
+      for (let oi = 0; oi < env.obstacles.length; oi++) {
+        const ob = env.obstacles[oi];
+        if (!ob || ob.destroyed) continue;
+        const hw = (ob.w ?? 1.0) * 0.5 + proj.radius;
+        const hd = (ob.d ?? 1.0) * 0.5 + proj.radius;
+        const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+        const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+        if (
+          Math.abs(proj.x - ob.x) < hw &&
+          Math.abs(proj.z - ob.z) < hd &&
+          proj.y >= minY &&
+          proj.y <= maxY
+        ) {
+          impacted = true;
+          if (ob.destructible !== false) {
+            const dmg = proj.explosive ? 1.15 : 0.48;
+            let broke = false;
+            if (!Object.isFrozen(ob)) {
+              const curHp = ob.hp ?? ob.maxHp ?? 1.0;
+              const nextHp = Math.max(0, curHp - dmg);
+              ob.hp = nextHp;
+              ob.integrity = (ob.maxHp ?? 1.0) > 0 ? nextHp / (ob.maxHp ?? 1.0) : 0;
+              if (nextHp <= 0) {
+                ob.destroyed = true;
+                broke = true;
+              }
+            }
+            const spd = Math.hypot(proj.vx, proj.vy, proj.vz);
+            const inv = 1 / (spd || 1);
+            events.push({
+              type: 'town_damage',
+              fighterId: proj.ownerId,
+              townObjectId: ob.id,
+              name: ob.name || 'Town Structure',
+              x: proj.x,
+              y: proj.y,
+              z: proj.z,
+              dirX: proj.vx * inv,
+              dirY: proj.vy * inv,
+              dirZ: proj.vz * inv,
+              damage: dmg,
+              reason: proj.explosive ? 'blast' : 'slam',
+              destroyed: broke,
+              alreadyApplied: !Object.isFrozen(ob)
+            });
+          }
           break;
         }
       }
@@ -3578,17 +3828,25 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       f.underFireTimer = Math.max(f.underFireTimer, opp.firingWeapon ? 1.4 : 0.65);
     }
 
-    // Helper: checks if fighter's held weapon has a valid line of fire (never waste bullets into indestructible buildings)
+    // Helper: checks if fighter's held weapon has a valid line of fire (never waste bullets into distant solid cover)
     const canWeaponEngageOpp = (weaponObj) => {
       if (!weaponObj || weaponObj.ammo <= 0) return false;
       const wSpec = WEAPON_SPECS[weaponObj.type];
       if (!wSpec) return false;
       if (weaponObj.type === WEAPON_TYPES.GRENADE) return true; // Can lob over low cover
       if (losToOpp.clear) return true;
-      // RPG can intentionally breach a destructible house wall shielding an opponent within blast radius!
-      if (weaponObj.type === WEAPON_TYPES.RPG && losToOpp.blockRef && !losToOpp.blockRef.destroyed) {
-        const wallToOpp = dist2D(losToOpp.blockRef.x, losToOpp.blockRef.z, opp.x, opp.z);
-        if (wallToOpp <= (wSpec.blastRadius ?? 4.6) + 0.6) return true;
+      // RPG can intentionally breach a destructible wall or town cover shielding an opponent within blast radius!
+      if (weaponObj.type === WEAPON_TYPES.RPG) {
+        if (losToOpp.blockRef && !losToOpp.blockRef.destroyed) {
+          const wallToOpp = dist2D(losToOpp.blockRef.x, losToOpp.blockRef.z, opp.x, opp.z);
+          if (wallToOpp <= (wSpec.blastRadius ?? 4.6) + 0.6) return true;
+        }
+        if (losToOpp.obstacleRef && !losToOpp.obstacleRef.destroyed && losToOpp.obstacleRef.destructible !== false) {
+          const ob = losToOpp.obstacleRef;
+          const nearX = clamp(opp.x, ob.minX ?? (ob.x - (ob.w ?? 1) * 0.5), ob.maxX ?? (ob.x + (ob.w ?? 1) * 0.5));
+          const nearZ = clamp(opp.z, ob.minZ ?? (ob.z - (ob.d ?? 1) * 0.5), ob.maxZ ?? (ob.z + (ob.d ?? 1) * 0.5));
+          if (dist2D(nearX, nearZ, opp.x, opp.z) <= (wSpec.blastRadius ?? 4.6) + 0.4) return true;
+        }
       }
       return false;
     };

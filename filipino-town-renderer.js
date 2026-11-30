@@ -13,12 +13,21 @@ import {
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
   WELCOME_ARCHES,
+  BASKETBALL_HOOPS,
   COCONUT_PALMS,
   FIESTA_BANDERITAS,
   UTILITY_POLES
 } from './filipino-town.js';
 
 const GROUND_Y = -0.18;
+
+function tagTier(tier, ...objs) {
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o) continue;
+    o.userData.damageTier = tier;
+  }
+}
 
 function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#facc15', subText = '') {
   const canvas = document.createElement('canvas');
@@ -234,6 +243,7 @@ function buildSimbahan(b, mats) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.2, 0.14, b.d + 1.4), mats.stonePad);
   pad.position.set(0, 0.07, 0.2);
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.85, metalness: 0.02 });
@@ -273,6 +283,7 @@ function buildSimbahan(b, mats) {
   ped2.position.set(0.6, 0.14 + naveH + 1.5, b.d * 0.5 - 0.15);
   const cornice = new THREE.Mesh(new THREE.BoxGeometry(b.w - 1.2, 0.24, 0.55), trimMat);
   cornice.position.set(0.6, 0.14 + naveH + 0.04, b.d * 0.5 - 0.12);
+  tagTier('upper', ped1, ped2, cornice);
   g.add(ped1, ped2, cornice);
 
   // Pitched terracotta roof
@@ -281,6 +292,7 @@ function buildSimbahan(b, mats) {
   roof.scale.set(1.0, 1.0, (b.d + 0.4) / (b.w - 1.0));
   roof.position.set(0.6, 0.14 + naveH + 1.05, -0.1);
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   // Arched front wooden church portal + rose window
@@ -311,22 +323,26 @@ function buildSimbahan(b, mats) {
     const pil = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.85, 0.36), trimMat);
     pil.position.set(towerX + px, belfryY + 0.92, towerZ + pz);
     pil.castShadow = true;
+    tagTier('upper', pil);
     g.add(pil);
   }
   const bell = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.58, 10), goldMat);
   bell.position.set(towerX, belfryY + 1.15, towerZ);
+  tagTier('upper', bell);
   g.add(bell);
 
   // Belfry dome cap & golden cross at the summit
   const dome = new THREE.Mesh(new THREE.ConeGeometry(1.42, 1.55, 8), roofMat);
   dome.position.set(towerX, belfryY + 1.85 + 0.75, towerZ);
   dome.castShadow = true;
+  tagTier('roof', dome);
   g.add(dome);
 
   const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 0.14), goldMat);
   crossV.position.set(towerX, belfryY + 3.85, towerZ);
   const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.14), goldMat);
   crossH.position.set(towerX, belfryY + 4.12, towerZ);
+  tagTier('roof', crossV, crossH);
   g.add(crossV, crossH);
 
   // Pediment cross as well
@@ -334,6 +350,7 @@ function buildSimbahan(b, mats) {
   smCrossV.position.set(0.6, 0.14 + naveH + 2.35, b.d * 0.5 - 0.15);
   const smCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.1), goldMat);
   smCrossH.position.set(0.6, 0.14 + naveH + 2.5, b.d * 0.5 - 0.15);
+  tagTier('roof', smCrossV, smCrossH);
   g.add(smCrossV, smCrossH);
 
   return g;
@@ -352,6 +369,7 @@ function buildSariSariStore(b, mats) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.1, b.d + 0.8), mats.stonePad);
   pad.position.set(0, 0.05, 0.2);
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   // Lower blue & upper cream block
@@ -363,6 +381,7 @@ function buildSariSariStore(b, mats) {
   upper.position.y = 0.1 + 1.35 + (b.h - 1.35) * 0.5;
   upper.castShadow = true;
   upper.receiveShadow = true;
+  tagTier('upper', upper);
   g.add(lower, upper);
 
   // Slanted corrugated GI roof
@@ -370,6 +389,7 @@ function buildSariSariStore(b, mats) {
   roof.position.set(0, 0.1 + b.h + 0.12, 0.05);
   roof.rotation.x = 0.08;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   // Front service window recess + security bars (rehas) + wooden counter ledge
@@ -406,11 +426,13 @@ function buildSariSariStore(b, mats) {
   awning.position.set(0, 2.42, b.d * 0.5 + 0.58);
   awning.rotation.x = 0.24;
   awning.castShadow = true;
+  tagTier('roof', awning);
   g.add(awning);
 
   // Painted signboard
   const sign = createSignMesh("ALING NENA'S", 3.5, 0.72, '#1d4ed8', '#fef08a', '#f97316', 'SARI-SARI STORE');
   sign.position.set(0, 0.1 + b.h - 0.25, b.d * 0.5 + 0.08);
+  tagTier('roof', sign);
   g.add(sign);
 
   return g;
@@ -429,6 +451,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.0, 0.14, b.d + 1.6), mats.stonePad);
   pad.position.set(0, 0.07, 0.4);
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   // Main civic hall block (recessed slightly for front covered portico)
@@ -442,6 +465,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   const porticoRoof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.4, 0.36, 1.45), wallMat);
   porticoRoof.position.set(0, 0.14 + b.h - 0.25, b.d * 0.5 - 0.55);
   porticoRoof.castShadow = true;
+  tagTier('upper', porticoRoof);
   g.add(porticoRoof);
 
   for (const cx of [-b.w * 0.44, -b.w * 0.16, b.w * 0.16, b.w * 0.44]) {
@@ -456,6 +480,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   blueBand.position.set(0, 0.14 + b.h - 0.12, b.d * 0.5 + 0.18);
   const redBand = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.45, 0.18, 0.14), redBandMat);
   redBand.position.set(0, 0.14 + b.h - 0.34, b.d * 0.5 + 0.18);
+  tagTier('upper', blueBand, redBand);
   g.add(blueBand, redBand);
 
   // Wide hipped GI roof
@@ -464,6 +489,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   roof.scale.set(1.0, 1.0, (b.d + 0.6) / b.w);
   roof.position.set(0, 0.14 + b.h + 0.85, 0);
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   // Front double entry doors & office windows
@@ -473,12 +499,14 @@ function buildBarangayHall(b, mats, animatedFlags) {
   for (const wx of [-2.8, 2.8]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.35, 0.12), glassMat);
     win.position.set(wx, 2.25, b.d * 0.5 - 1.08);
+    tagTier('upper', win);
     g.add(win);
   }
 
   // Official Barangay Hall signboard
   const sign = createSignMesh('BARANGAY HALL', 4.4, 0.78, '#1e3a8a', '#ffffff', '#facc15', 'SAN ISIDRO · PILIPINAS');
   sign.position.set(0, 0.14 + b.h + 0.32, b.d * 0.5 + 0.15);
+  tagTier('roof', sign);
   g.add(sign);
 
   // Standing Flagpole with Philippine Flag in front of Barangay Hall!
@@ -486,6 +514,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   const poleZ = b.d * 0.5 + 0.9;
   const poleBase = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, 0.45, 8), mats.stonePad);
   poleBase.position.set(poleX, 0.22, poleZ);
+  tagTier('foundation', poleBase);
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 6.2, 8), mats.chrome);
   pole.position.set(poleX, 3.3, poleZ);
   pole.castShadow = true;
@@ -499,8 +528,9 @@ function buildBarangayHall(b, mats, animatedFlags) {
   const flagMesh = new THREE.Mesh(flagGeom, flagMat);
   flagMesh.position.set(poleX, 5.88, poleZ);
   flagMesh.castShadow = true;
+  tagTier('upper', pole, flagMesh);
   g.add(poleBase, pole, flagMesh);
-  animatedFlags.push({ mesh: flagMesh, baseY: 5.88 });
+  animatedFlags.push({ mesh: flagMesh, baseY: 5.88, ownerId: `town_${b.id}` });
 
   return g;
 }
@@ -516,6 +546,7 @@ function buildPalengke(b, mats) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.5, 0.12, b.d + 0.5), mats.stonePad);
   pad.position.y = 0.06;
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   // Solid market stall counters + back partition wall (provides great cover!)
@@ -556,6 +587,7 @@ function buildPalengke(b, mats) {
     );
     fruit.scale.set(1.2, 0.7, 1.0);
     fruit.position.set(bx, 1.84, b.d * 0.28);
+    tagTier('upper', basket, fruit);
     g.add(basket, fruit);
   }
 
@@ -571,10 +603,12 @@ function buildPalengke(b, mats) {
   const tarp = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.08, 0.95), tarpMat);
   tarp.position.set(0, b.h - 0.15, b.d * 0.5 + 0.35);
   tarp.rotation.x = 0.32;
+  tagTier('roof', roofL, roofR, tarp);
   g.add(roofL, roofR, tarp);
 
   const sign = createSignMesh('PALENGKE', 3.8, 0.7, '#0f766e', '#ffffff', '#facc15', 'PUBLIC MARKET');
   sign.position.set(0, b.h + 0.15, b.d * 0.5 + 0.12);
+  tagTier('roof', sign);
   g.add(sign);
 
   return g;
@@ -615,12 +649,14 @@ function buildBahayKubo(b, mats) {
   cabin.position.y = stiltH + 0.16 + cabinH * 0.5;
   cabin.castShadow = true;
   cabin.receiveShadow = true;
+  tagTier('upper', cabin);
   g.add(cabin);
 
   // Propped-open nipa window shutters (tukod!)
   const shutter = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.72), nipaMat);
   shutter.position.set(0.6, stiltH + 1.38, b.d * 0.5 + 0.14);
   shutter.rotation.x = -0.45;
+  tagTier('upper', shutter);
   g.add(shutter);
 
   // Bamboo entry ladder on front-left
@@ -643,6 +679,7 @@ function buildBahayKubo(b, mats) {
   roof.scale.set(1.0, 1.0, b.d / b.w);
   roof.position.y = stiltH + 0.16 + cabinH + 0.88;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   return g;
@@ -680,6 +717,7 @@ function buildBahayNaBato(b, mats) {
   upper.position.y = lowerH + upperH * 0.5;
   upper.castShadow = true;
   upper.receiveShadow = true;
+  tagTier('upper', upper);
   g.add(upper);
 
   // Gridded capiz-shell sliding windows along front & back facades
@@ -687,6 +725,7 @@ function buildBahayNaBato(b, mats) {
     for (const wx of [-2.2, 0, 2.2]) {
       const capiz = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.28, 0.1), capizMat);
       capiz.position.set(wx, lowerH + upperH * 0.56, sz * ((b.d + 0.25) * 0.5 + 0.02));
+      tagTier('upper', capiz);
       g.add(capiz);
     }
   }
@@ -697,6 +736,7 @@ function buildBahayNaBato(b, mats) {
   roof.scale.set(1.0, 1.0, (b.d + 0.7) / b.w);
   roof.position.y = lowerH + upperH + 0.92;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   return g;
@@ -717,6 +757,7 @@ function buildShopBuilding(b, mats) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.1, b.d + 0.8), mats.stonePad);
   pad.position.set(0, 0.05, -0.2);
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), wallMat);
@@ -737,24 +778,28 @@ function buildShopBuilding(b, mats) {
     new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.7, roughness: 0.15 })
   );
   glassCase.position.set(0, 1.44, faceZ - 0.16);
+  tagTier('upper', glassCase);
   g.add(counter, glassCase);
 
   const awning = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.15, 0.08, 1.35), awningMat);
   awning.position.set(0, 2.38, faceZ - 0.58);
   awning.rotation.x = -0.24;
   awning.castShadow = true;
+  tagTier('roof', awning);
   g.add(awning);
 
   const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.55, 0.16, b.d + 0.55), roofMat);
   roof.position.set(0, 0.1 + b.h + 0.14, 0);
   roof.rotation.x = -0.07;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   if (isBakery) {
     const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.15, 0.55), mats.chbMat);
     chimney.position.set(b.w * 0.32, 0.1 + b.h + 0.65, b.d * 0.25);
     chimney.castShadow = true;
+    tagTier('roof', chimney);
     g.add(chimney);
   }
 
@@ -769,6 +814,7 @@ function buildShopBuilding(b, mats) {
   );
   sign.rotation.y = Math.PI;
   sign.position.set(0, 0.1 + b.h - 0.26, faceZ - 0.08);
+  tagTier('roof', sign);
   g.add(sign);
 
   return g;
@@ -782,6 +828,7 @@ function buildKiosko(b, mats) {
   base.position.y = 0.275;
   base.castShadow = true;
   base.receiveShadow = true;
+  tagTier('foundation', base);
   g.add(base);
 
   // Waist-high balustrade wall around the kiosko (solid low cover!)
@@ -797,6 +844,7 @@ function buildKiosko(b, mats) {
     const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 2.2, 8), mats.whitePlaster);
     pil.position.set(Math.cos(a) * r, 0.55 + 1.1, Math.sin(a) * r);
     pil.castShadow = true;
+    tagTier('upper', pil);
     g.add(pil);
   }
 
@@ -806,6 +854,7 @@ function buildKiosko(b, mats) {
   );
   roof.position.y = 0.55 + 2.2 + 0.72;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   const finial = new THREE.Mesh(
@@ -813,12 +862,13 @@ function buildKiosko(b, mats) {
     new THREE.MeshStandardMaterial({ color: b.accentColor, metalness: 0.7, roughness: 0.3 })
   );
   finial.position.y = 0.55 + 2.2 + 1.56;
+  tagTier('roof', finial);
   g.add(finial);
 
   return g;
 }
 
-function buildBasketballCourt(b, mats) {
+function buildBasketballCourt(b) {
   const g = new THREE.Group();
   g.position.set(b.x, GROUND_Y, b.z);
 
@@ -830,31 +880,34 @@ function buildBasketballCourt(b, mats) {
   const slab = new THREE.Mesh(new THREE.BoxGeometry(b.w, 0.06, b.d), courtMat);
   slab.position.y = 0.03;
   slab.receiveShadow = true;
+  slab.userData.noRaycast = true;
   g.add(slab);
 
-  // West & East basketball hoop stanchions, backboards, orange rims & nets
+  return g;
+}
+
+function buildBasketballHoop(hp, mats) {
+  const g = new THREE.Group();
+  g.position.set(hp.x, GROUND_Y, hp.z);
+  const side = hp.side;
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.6 });
   const boardMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
   const netMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, wireframe: true });
 
-  for (const side of [-1, 1]) {
-    const hx = side * (b.w * 0.5 - 0.35);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 3.6, 8), mats.darkSteel);
-    pole.position.set(hx, 1.8, 0);
-    pole.castShadow = true;
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 0.12), mats.darkSteel);
-    arm.position.set(hx - side * 0.4, 3.35, 0);
-    const board = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.15, 1.75), boardMat);
-    board.position.set(hx - side * 0.82, 3.35, 0);
-    board.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 6, 14), rimMat);
-    rim.rotation.x = Math.PI * 0.5;
-    rim.position.set(hx - side * 1.08, 3.05, 0);
-    const net = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.14, 0.42, 8, 2, true), netMat);
-    net.position.set(hx - side * 1.08, 2.82, 0);
-    g.add(pole, arm, board, rim, net);
-  }
-
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 3.6, 8), mats.darkSteel.clone());
+  pole.position.set(0, 1.8, 0);
+  pole.castShadow = true;
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 0.12), mats.darkSteel.clone());
+  arm.position.set(-side * 0.4, 3.35, 0);
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.15, 1.75), boardMat);
+  board.position.set(-side * 0.82, 3.35, 0);
+  board.castShadow = true;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 6, 14), rimMat);
+  rim.rotation.x = Math.PI * 0.5;
+  rim.position.set(-side * 1.08, 3.05, 0);
+  const net = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.14, 0.42, 8, 2, true), netMat);
+  net.position.set(-side * 1.08, 2.82, 0);
+  g.add(pole, arm, board, rim, net);
   return g;
 }
 
@@ -869,6 +922,7 @@ function buildWaitingShed(b, mats) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.1, b.d + 0.3), mats.stonePad);
   pad.position.y = 0.05;
   pad.receiveShadow = true;
+  tagTier('foundation', pad);
   g.add(pad);
 
   // Back concrete wall (faces south) + side wing walls
@@ -897,6 +951,7 @@ function buildWaitingShed(b, mats) {
   roof.position.set(0, 2.48, -0.05);
   roof.rotation.x = 0.12;
   roof.castShadow = true;
+  tagTier('roof', roof);
   g.add(roof);
 
   return g;
@@ -1127,14 +1182,15 @@ function buildMonoblockSet(p) {
   return g;
 }
 
-function buildCoconutPalms(mats) {
+function buildCoconutPalms(registerVisual) {
   const g = new THREE.Group();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.92 });
-  const frondMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.75, side: THREE.DoubleSide });
-  const coconutMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.75 });
 
   for (let i = 0; i < COCONUT_PALMS.length; i++) {
     const palm = COCONUT_PALMS[i];
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.92 });
+    const frondMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.75, side: THREE.DoubleSide });
+    const coconutMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.75 });
+
     const pg = new THREE.Group();
     pg.position.set(palm.x, GROUND_Y, palm.z);
 
@@ -1187,26 +1243,32 @@ function buildCoconutPalms(mats) {
       pg.add(frondGroup);
     }
     g.add(pg);
+    registerVisual(`palm_${palm.id}`, pg);
   }
   return g;
 }
 
-function buildUtilityPolesAndWires(mats) {
+function buildUtilityPolesAndWires(mats, registerVisual, wireSpans) {
   const g = new THREE.Group();
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
   const wireMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.65 });
 
   for (let i = 0; i < UTILITY_POLES.length; i++) {
     const up = UTILITY_POLES[i];
+    const pg = new THREE.Group();
+    pg.position.set(up.x, GROUND_Y, up.z);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 6.4, 8), poleMat);
-    pole.position.set(up.x, GROUND_Y + 3.2, up.z);
+    pole.position.set(0, 3.2, 0);
     pole.castShadow = true;
-    const cross = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.45), mats.darkWood);
-    cross.position.set(up.x, GROUND_Y + 5.95, up.z);
-    g.add(pole, cross);
+    const cross = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.45), mats.darkWood.clone());
+    cross.position.set(0, 5.95, 0);
+    pg.add(pole, cross);
+    g.add(pg);
+    registerVisual(`pole_${up.id}`, pg);
 
     if (i > 0) {
       const prev = UTILITY_POLES[i - 1];
+      const lines = [];
       for (const wz of [-0.55, 0.55]) {
         const pts = [];
         const steps = 8;
@@ -1220,8 +1282,12 @@ function buildUtilityPolesAndWires(mats) {
           ));
         }
         const geom = new THREE.BufferGeometry().setFromPoints(pts);
-        g.add(new THREE.Line(geom, wireMat));
+        const line = new THREE.Line(geom, wireMat);
+        line.userData.noRaycast = true;
+        g.add(line);
+        lines.push(line);
       }
+      wireSpans.push({ poleA: i - 1, poleB: i, lines });
     }
   }
   return g;
@@ -1267,7 +1333,9 @@ function buildFiestaBanderitas() {
         });
       }
     }
-    g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(linePts), cordMat));
+    const cord = new THREE.Line(new THREE.BufferGeometry().setFromPoints(linePts), cordMat);
+    cord.userData.noRaycast = true;
+    g.add(cord);
   }
 
   const inst = new THREE.InstancedMesh(triGeom, triMat, placements.length);
@@ -1296,23 +1364,25 @@ function buildFiestaBanderitas() {
   return { group: g, inst, placements };
 }
 
-function buildWelcomeArches(mats) {
+function buildWelcomeArches(registerVisual) {
   const g = new THREE.Group();
-  const blueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45 });
-  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
 
   for (let i = 0; i < WELCOME_ARCHES.length; i++) {
     const arch = WELCOME_ARCHES[i];
     const span = Math.abs(arch.zSouth - arch.zNorth);
     const midZ = (arch.zNorth + arch.zSouth) * 0.5;
+    const blueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
+
+    const ag = new THREE.Group();
+    ag.position.set(arch.x, GROUND_Y + arch.clearanceY + 0.42, midZ);
 
     // Overhead concrete/steel arch beam connecting the two sidewalk pillars
     const beam = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.72, span + 0.8), blueMat);
-    beam.position.set(arch.x, GROUND_Y + arch.clearanceY + 0.42, midZ);
     beam.castShadow = true;
     const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.16, span + 0.9), goldMat);
-    topTrim.position.set(arch.x, GROUND_Y + arch.clearanceY + 0.82, midZ);
-    g.add(beam, topTrim);
+    topTrim.position.y = 0.4;
+    ag.add(beam, topTrim);
 
     // Double-sided painted welcome banner facing West & East along the boulevard
     const signW = span - 1.2;
@@ -1326,20 +1396,121 @@ function buildWelcomeArches(mats) {
       'MALIGAYANG PAGDATING'
     );
     sign.rotation.y = Math.PI * 0.5;
-    sign.position.set(arch.x + 0.42, GROUND_Y + arch.clearanceY + 0.42, midZ);
+    sign.position.set(0.42, 0, 0);
     const signBack = sign.clone();
     signBack.rotation.y = -Math.PI * 0.5;
-    signBack.position.set(arch.x - 0.42, GROUND_Y + arch.clearanceY + 0.42, midZ);
-    g.add(sign, signBack);
+    signBack.position.set(-0.42, 0, 0);
+    ag.add(sign, signBack);
+
+    g.add(ag);
+    registerVisual(`arch_${arch.id}`, ag);
   }
   return g;
 }
 
 /**
- * Builds and attaches the complete 3D Filipino town ("Barangay San Isidro") to `scene`.
- * Returns `{ group, update(elapsed) }` for subtle flag & fiesta banderitas breeze animation.
+ * Builds an atmospheric jagged ruin / scorched wreckage remnant left on the ground
+ * after a Filipino town building or street object collapses.
  */
-export function buildFilipinoTown(scene) {
+function buildRuinRemnant(obj) {
+  const rg = new THREE.Group();
+  rg.position.set(obj.x, GROUND_Y, obj.z);
+  rg.userData.noRaycast = true;
+
+  const baseColor = new THREE.Color(obj.debrisColor ?? 0x64748b);
+  baseColor.lerp(new THREE.Color(0x1f242b), Math.min(0.82, 0.35 + (obj.charAmount ?? 0) * 0.55));
+  const ruinMat = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.96, metalness: obj.materialType === 'metal' ? 0.35 : 0.04 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x262626, roughness: 0.98 });
+
+  if (obj.category === 'building') {
+    const hw = obj.w * 0.44;
+    const hd = obj.d * 0.44;
+    const isWood = obj.materialType === 'wood';
+    // Jagged broken perimeter wall teeth + central rubble mound
+    const spots = [
+      [-hw, -hd, 0.65], [hw, -hd, 0.52], [-hw, hd, 0.48], [hw, hd, 0.58],
+      [0, -hd, 0.44], [0, hd, 0.38], [-hw * 0.5, 0, 0.34], [hw * 0.45, 0.2, 0.36]
+    ];
+    for (let i = 0; i < spots.length; i++) {
+      const [sx, sz, hScale] = spots[i];
+      const toothH = (isWood ? 0.36 : 0.55) * hScale + (i % 3) * 0.14;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          isWood ? 0.32 : Math.min(1.4, obj.w * 0.24),
+          toothH,
+          isWood ? 0.32 : Math.min(1.1, obj.d * 0.22)
+        ),
+        i % 2 === 0 ? ruinMat : darkMat
+      );
+      tooth.position.set(sx, 0.12 + toothH * 0.5, sz);
+      tooth.rotation.set((i % 2 ? 0.12 : -0.1), (i * 0.4) % 1.2, (i % 3 - 1) * 0.15);
+      tooth.castShadow = true;
+      tooth.receiveShadow = true;
+      tooth.userData.noRaycast = true;
+      rg.add(tooth);
+    }
+    const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(Math.min(obj.w, obj.d) * 0.26, 0), darkMat);
+    mound.scale.set(1.5, 0.32, 1.3);
+    mound.position.set(0, 0.24, 0);
+    mound.receiveShadow = true;
+    mound.userData.noRaycast = true;
+    rg.add(mound);
+  } else if (obj.kind === 'jeepney' || obj.kind === 'tricycle') {
+    // Blackened, collapsed vehicle chassis frame
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(obj.w * 0.88, 0.28, obj.d * 0.82), darkMat);
+    chassis.position.set(0, 0.18, 0);
+    chassis.rotation.set(0.06, 0.08, -0.09);
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    chassis.userData.noRaycast = true;
+    const crumpled = new THREE.Mesh(new THREE.BoxGeometry(obj.w * 0.56, 0.22, obj.d * 0.64), ruinMat);
+    crumpled.position.set(-0.15, 0.34, 0.04);
+    crumpled.rotation.set(-0.14, 0.12, 0.18);
+    crumpled.userData.noRaycast = true;
+    rg.add(chassis, crumpled);
+  } else if (obj.kind === 'chb_wall' || obj.kind === 'bleachers' || obj.kind === 'arch_pillar') {
+    const count = obj.kind === 'arch_pillar' ? 2 : 4;
+    const alongX = obj.w >= obj.d;
+    const span = alongX ? obj.w : obj.d;
+    const thick = Math.max(0.28, alongX ? obj.d : obj.w);
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 0 : (i / (count - 1) - 0.5) * (span * 0.72);
+      const th = 0.22 + (i % 3) * 0.1;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(alongX ? (span / count) * 0.88 : thick, th, alongX ? thick : (span / count) * 0.88),
+        i % 2 === 0 ? ruinMat : darkMat
+      );
+      tooth.position.set(alongX ? t : 0, th * 0.5, alongX ? 0 : t);
+      tooth.rotation.z = (i % 2 ? 0.1 : -0.09);
+      tooth.receiveShadow = true;
+      tooth.userData.noRaycast = true;
+      rg.add(tooth);
+    }
+  } else if (obj.kind === 'coconut_palm' || obj.kind === 'utility_pole') {
+    const stumpH = obj.kind === 'coconut_palm' ? 0.65 : 0.78;
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.21, stumpH, 7), ruinMat);
+    stump.position.y = stumpH * 0.5;
+    stump.rotation.z = 0.14;
+    stump.castShadow = true;
+    stump.userData.noRaycast = true;
+    rg.add(stump);
+  } else if (obj.kind !== 'welcome_arch') {
+    // Light flattened splinter/plastic remnant for carts, crates, monoblocks, hoops
+    const scrap = new THREE.Mesh(new THREE.BoxGeometry(obj.w * 0.55, 0.1, obj.d * 0.55), ruinMat);
+    scrap.position.y = 0.06;
+    scrap.rotation.y = 0.35;
+    scrap.userData.noRaycast = true;
+    rg.add(scrap);
+  }
+
+  return rg;
+}
+
+/**
+ * Builds and attaches the complete destructible 3D Filipino town ("Barangay San Isidro") to `scene`.
+ * Returns `{ group, visualsById, syncObject, syncAll, applySeismicSway, resetSeismicSway, applyWindShudder, update(elapsed) }`.
+ */
+export function buildFilipinoTown(scene, townState = null) {
   const group = new THREE.Group();
   group.name = 'filipino-town';
 
@@ -1353,7 +1524,78 @@ export function buildFilipinoTown(scene) {
     chbMat: new THREE.MeshStandardMaterial({ map: chbTex, roughness: 0.92, metalness: 0.02 })
   };
 
+  const sharedMatsSet = new Set(Object.values(mats));
   const animatedFlags = [];
+  const wireSpans = [];
+  const visualsById = new Map();
+  const ruinsGroup = new THREE.Group();
+  ruinsGroup.name = 'filipino-town-ruins';
+  group.add(ruinsGroup);
+
+  const _charColor = new THREE.Color(0x1b1917);
+
+  function registerVisual(id, rootGroup) {
+    const roofMeshes = [];
+    const upperMeshes = [];
+    const coreMeshes = [];
+    const foundationMeshes = [];
+    const matEntries = [];
+    const clonedForObj = new Map();
+
+    rootGroup.traverse((child) => {
+      if (!child.isMesh) return;
+      const tier = child.userData.damageTier || 'core';
+      if (tier === 'foundation') {
+        foundationMeshes.push(child);
+        child.userData.noRaycast = true;
+      } else {
+        child.userData.townObjectId = id;
+        child.userData.noRaycast = false;
+        if (tier === 'roof') roofMeshes.push(child);
+        else if (tier === 'upper') upperMeshes.push(child);
+        else coreMeshes.push(child);
+      }
+
+      // Clone any shared base material per object so charring/damage stays localized to this building/prop
+      if (child.material && !Array.isArray(child.material)) {
+        if (sharedMatsSet.has(child.material)) {
+          let localClone = clonedForObj.get(child.material);
+          if (!localClone) {
+            localClone = child.material.clone();
+            clonedForObj.set(child.material, localClone);
+          }
+          child.material = localClone;
+        }
+        if (child.material.color && !matEntries.some((e) => e.mat === child.material)) {
+          matEntries.push({
+            mat: child.material,
+            baseHex: child.material.color.getHex(),
+            tier
+          });
+        }
+      }
+    });
+
+    const vis = {
+      id,
+      rootGroup,
+      origPos: rootGroup.position.clone(),
+      origRot: rootGroup.rotation.clone(),
+      roofMeshes,
+      upperMeshes,
+      coreMeshes,
+      foundationMeshes,
+      matEntries,
+      roofHidden: false,
+      upperHidden: false,
+      destroyedApplied: false,
+      ruinGroup: null,
+      shudderX: 0,
+      shudderZ: 0
+    };
+    visualsById.set(id, vis);
+    return vis;
+  }
 
   // 1. Distinct Filipino Town Buildings
   for (let i = 0; i < FILIPINO_BUILDINGS.length; i++) {
@@ -1367,53 +1609,66 @@ export function buildFilipinoTown(scene) {
     else if (b.kind === 'bahay_na_bato') meshGroup = buildBahayNaBato(b, mats);
     else if (b.kind === 'karinderya' || b.kind === 'panaderia') meshGroup = buildShopBuilding(b, mats);
     else if (b.kind === 'kiosko') meshGroup = buildKiosko(b, mats);
-    else if (b.kind === 'basketball_court') meshGroup = buildBasketballCourt(b, mats);
+    else if (b.kind === 'basketball_court') meshGroup = buildBasketballCourt(b);
     else if (b.kind === 'waiting_shed') meshGroup = buildWaitingShed(b, mats);
-    if (meshGroup) group.add(meshGroup);
+    if (meshGroup) {
+      group.add(meshGroup);
+      if (b.solidFootprint) {
+        registerVisual(`town_${b.id}`, meshGroup);
+      } else {
+        meshGroup.traverse((c) => { c.userData.noRaycast = true; });
+      }
+    }
+  }
+
+  // 1b. Destructible Basketball Court Hoops
+  for (let i = 0; i < BASKETBALL_HOOPS.length; i++) {
+    const hp = BASKETBALL_HOOPS[i];
+    const hg = buildBasketballHoop(hp, mats);
+    group.add(hg);
+    registerVisual(`hoop_${hp.id}`, hg);
   }
 
   // 2. Street Objects & Cover Props
-  const bleacherMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
-  const pillarMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 });
-  const pillarBandMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.5 });
-
   for (let i = 0; i < FILIPINO_PROPS.length; i++) {
     const p = FILIPINO_PROPS[i];
+    let pg = null;
     if (p.kind === 'jeepney') {
-      group.add(buildJeepney(p, mats));
+      pg = buildJeepney(p, mats);
     } else if (p.kind === 'tricycle') {
-      group.add(buildTricycle(p, mats));
+      pg = buildTricycle(p, mats);
     } else if (p.kind === 'street_cart') {
-      group.add(buildStreetCart(p, mats));
+      pg = buildStreetCart(p, mats);
     } else if (p.kind === 'chb_wall') {
-      const wg = new THREE.Group();
-      wg.position.set(p.x, GROUND_Y, p.z);
+      pg = new THREE.Group();
+      pg.position.set(p.x, GROUND_Y, p.z);
       const wall = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h - 0.08, p.d), mats.chbMat);
       wall.position.y = (p.h - 0.08) * 0.5;
       wall.castShadow = true;
       wall.receiveShadow = true;
       const cap = new THREE.Mesh(new THREE.BoxGeometry(p.w + 0.08, 0.1, p.d + 0.08), mats.stonePad);
       cap.position.y = p.h - 0.05;
-      wg.add(wall, cap);
-      group.add(wg);
+      pg.add(wall, cap);
     } else if (p.kind === 'bleachers') {
-      const bg = new THREE.Group();
-      bg.position.set(p.x, GROUND_Y, p.z);
+      pg = new THREE.Group();
+      pg.position.set(p.x, GROUND_Y, p.z);
+      const bleacherMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
       for (let tier = 0; tier < 3; tier++) {
         const step = new THREE.Mesh(new THREE.BoxGeometry(p.w, 0.48, 0.42), bleacherMat);
         step.position.set(0, 0.24 + tier * 0.46, -0.4 + tier * 0.4);
         step.castShadow = true;
         step.receiveShadow = true;
-        bg.add(step);
+        pg.add(step);
       }
-      group.add(bg);
     } else if (p.kind === 'crate_cluster') {
-      group.add(buildCrateCluster(p, mats));
+      pg = buildCrateCluster(p, mats);
     } else if (p.kind === 'monoblock_set') {
-      group.add(buildMonoblockSet(p));
+      pg = buildMonoblockSet(p);
     } else if (p.kind === 'arch_pillar') {
-      const pg = new THREE.Group();
+      pg = new THREE.Group();
       pg.position.set(p.x, GROUND_Y, p.z);
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 });
+      const pillarBandMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.5 });
       const base = new THREE.Mesh(new THREE.BoxGeometry(p.w + 0.16, 0.5, p.d + 0.16), pillarBandMat);
       base.position.y = 0.25;
       const shaft = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h - 0.5, p.d), pillarMat);
@@ -1421,21 +1676,19 @@ export function buildFilipinoTown(scene) {
       shaft.castShadow = true;
       shaft.receiveShadow = true;
       pg.add(base, shaft);
+    }
+    if (pg) {
       group.add(pg);
+      registerVisual(`prop_${p.id}`, pg);
     }
   }
 
   // 3. Welcome Arches, Coconut Palms, Utility Poles, and Fiesta Banderitas
-  group.add(buildWelcomeArches(mats));
-  group.add(buildCoconutPalms(mats));
-  group.add(buildUtilityPolesAndWires(mats));
+  group.add(buildWelcomeArches(registerVisual));
+  group.add(buildCoconutPalms(registerVisual));
+  group.add(buildUtilityPolesAndWires(mats, registerVisual, wireSpans));
   const banderitas = buildFiestaBanderitas();
   group.add(banderitas.group);
-
-  // Mark all town scenery non-raycastable for Sandbox interior tools so clicks fall through cleanly
-  group.traverse((child) => {
-    child.userData.noRaycast = true;
-  });
 
   scene.add(group);
 
@@ -1445,12 +1698,158 @@ export function buildFilipinoTown(scene) {
   const _tmpEuler = new THREE.Euler();
   const _tmpScale = new THREE.Vector3(1, 1, 1);
 
+  function syncObject(objOrId) {
+    const obj = typeof objOrId === 'string'
+      ? townState?.byId?.get(objOrId)
+      : objOrId;
+    if (!obj) return;
+    const vis = visualsById.get(obj.id);
+    if (!vis) return;
+
+    // Progressive roof & upper-story detachment
+    if (obj.roofDestroyed && !vis.roofHidden) {
+      vis.roofHidden = true;
+      for (let i = 0; i < vis.roofMeshes.length; i++) {
+        vis.roofMeshes[i].visible = false;
+        vis.roofMeshes[i].userData.noRaycast = true;
+      }
+    }
+    if (obj.upperDestroyed && !vis.upperHidden) {
+      vis.upperHidden = true;
+      for (let i = 0; i < vis.upperMeshes.length; i++) {
+        vis.upperMeshes[i].visible = false;
+        vis.upperMeshes[i].userData.noRaycast = true;
+      }
+    }
+
+    // Darken/char materials progressively with fire & structural damage
+    const darken = Math.min(0.86, Math.max((obj.charAmount ?? 0) * 0.82, (1 - (obj.integrity ?? 1)) * 0.28));
+    for (let i = 0; i < vis.matEntries.length; i++) {
+      const me = vis.matEntries[i];
+      me.mat.color.setHex(me.baseHex);
+      if (darken > 0.01) {
+        me.mat.color.lerp(_charColor, me.tier === 'foundation' ? darken * 0.55 : darken);
+      }
+    }
+
+    if (obj.destroyed) {
+      if (!vis.destroyedApplied) {
+        vis.destroyedApplied = true;
+        for (let i = 0; i < vis.coreMeshes.length; i++) {
+          vis.coreMeshes[i].visible = false;
+          vis.coreMeshes[i].userData.noRaycast = true;
+        }
+        for (let i = 0; i < vis.upperMeshes.length; i++) {
+          vis.upperMeshes[i].visible = false;
+          vis.upperMeshes[i].userData.noRaycast = true;
+        }
+        for (let i = 0; i < vis.roofMeshes.length; i++) {
+          vis.roofMeshes[i].visible = false;
+          vis.roofMeshes[i].userData.noRaycast = true;
+        }
+        // Reset root transform cleanly so foundation pad sits flat
+        vis.rootGroup.position.copy(vis.origPos);
+        vis.rootGroup.rotation.copy(vis.origRot);
+
+        // Snap overhead utility wires attached to a destroyed pole
+        if (obj.category === 'utility_pole' && obj.poleIndex != null) {
+          for (let wi = 0; wi < wireSpans.length; wi++) {
+            const ws = wireSpans[wi];
+            if (ws.poleA === obj.poleIndex || ws.poleB === obj.poleIndex) {
+              for (let li = 0; li < ws.lines.length; li++) {
+                ws.lines[li].visible = false;
+              }
+            }
+          }
+        }
+
+        // Leave atmospheric jagged ruined base / scorched wreckage
+        vis.ruinGroup = buildRuinRemnant(obj);
+        ruinsGroup.add(vis.ruinGroup);
+      }
+      return;
+    }
+
+    // Progressive structural lean / sag & impact shudder before collapse
+    const dmg = 1 - (obj.integrity ?? 1);
+    const leanSign = (obj.x >= 0 ? 1 : -1);
+    const lean = dmg > 0.15 ? (dmg - 0.15) * 0.095 : 0;
+    const hitShake = (obj.hitFlash ?? 0) * 0.055;
+    vis.rootGroup.rotation.set(
+      vis.origRot.x + lean * 0.55 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+      vis.origRot.y,
+      vis.origRot.z + lean * leanSign + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
+    );
+    vis.rootGroup.position.set(
+      vis.origPos.x + vis.shudderX + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+      vis.origPos.y - dmg * (obj.category === 'building' ? 0.08 : 0.04),
+      vis.origPos.z + vis.shudderZ + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
+    );
+  }
+
+  function syncAll() {
+    if (!townState) return;
+    for (let i = 0; i < townState.objects.length; i++) {
+      syncObject(townState.objects[i]);
+    }
+  }
+
+  function applyWindShudder(id, shakeAmt) {
+    const vis = visualsById.get(id);
+    if (!vis || vis.destroyedApplied) return;
+    vis.shudderX = (Math.random() - 0.5) * shakeAmt;
+    vis.shudderZ = (Math.random() - 0.5) * shakeAmt;
+    vis.rootGroup.position.x = vis.origPos.x + vis.shudderX;
+    vis.rootGroup.position.z = vis.origPos.z + vis.shudderZ;
+    vis.rootGroup.rotation.z = vis.origRot.z + (Math.random() - 0.5) * shakeAmt * 1.4;
+  }
+
+  function applySeismicSway(quake, computeGroundAccel) {
+    if (!townState || !quake || !quake.active) return;
+    for (let i = 0; i < townState.objects.length; i++) {
+      const obj = townState.objects[i];
+      if (obj.destroyed) continue;
+      const vis = visualsById.get(obj.id);
+      if (!vis) continue;
+      const g = computeGroundAccel(quake, obj.x, obj.z, Math.max(0.6, obj.fullH ?? obj.h));
+      if (!g) continue;
+      vis.rootGroup.position.set(
+        vis.origPos.x + g.dispX,
+        vis.origPos.y + g.dispY * 0.5,
+        vis.origPos.z + g.dispZ
+      );
+      vis.rootGroup.rotation.z = vis.origRot.z - g.dispX * 0.38;
+      vis.rootGroup.rotation.x = vis.origRot.x + g.dispZ * 0.28;
+    }
+  }
+
+  function resetSeismicSway() {
+    if (!townState) return;
+    for (let i = 0; i < townState.objects.length; i++) {
+      const obj = townState.objects[i];
+      const vis = visualsById.get(obj.id);
+      if (!vis) continue;
+      vis.shudderX = 0;
+      vis.shudderZ = 0;
+      if (!obj.destroyed) {
+        syncObject(obj);
+      }
+    }
+  }
+
   return {
     group,
+    visualsById,
+    syncObject,
+    syncAll,
+    applyWindShudder,
+    applySeismicSway,
+    resetSeismicSway,
     update(elapsed) {
-      // Gentle tropical breeze on Barangay Hall Philippine Flag
+      // Gentle tropical breeze on Barangay Hall Philippine Flag (only while still attached)
       for (let i = 0; i < animatedFlags.length; i++) {
         const fl = animatedFlags[i];
+        if (!fl.mesh.visible) continue;
         fl.mesh.rotation.y = Math.sin(elapsed * 3.1 + i) * 0.22;
         fl.mesh.rotation.z = Math.sin(elapsed * 4.4 + i) * 0.04;
       }

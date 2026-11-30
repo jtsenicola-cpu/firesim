@@ -92,8 +92,17 @@ import {
   TOWN_NAME,
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
-  COCONUT_PALMS,
-  getTownCoverObstacles
+  createFilipinoTownState,
+  damageTownObject,
+  igniteTownObject,
+  extinguishTownObject,
+  stepTownObjects,
+  applyExplosionToTown,
+  applyTornadoToTown,
+  applyFloodToTown,
+  applyEarthquakeToTown,
+  applyMeteorToTown,
+  distanceToTownObjectAABB
 } from './filipino-town.js';
 import { buildFilipinoTown } from './filipino-town-renderer.js';
 
@@ -490,10 +499,11 @@ trunkInst.instanceMatrix.needsUpdate = true;
 crownInst.instanceMatrix.needsUpdate = true;
 scene.add(trunkInst, crownInst);
 
-// Filipino Town ("Barangay San Isidro") buildings & street objects: Simbahan, Barangay Hall,
-// Sari-Sari Store, Palengke, Bahay Kubo, Bahay na Bato, Karinderya, Panaderia, Basketball Court,
-// Plaza Kiosko, Waiting Sheds, Jeepneys, Tricycles, CHB walls, Welcome Arches, Palms & Banderitas
-const filipinoTown = buildFilipinoTown(scene);
+// Filipino Town ("Barangay San Isidro") destructible buildings & street objects: Simbahan, Barangay Hall,
+// Sari-Sari Store, Palengke, Bahay Kubo, Bahay na Bato, Karinderya, Panaderia, Basketball Court & Hoops,
+// Plaza Kiosko, Waiting Sheds, Jeepneys, Tricycles, CHB walls, Welcome Arches, Palms, Poles & Banderitas
+const filipinoTownState = createFilipinoTownState();
+const filipinoTown = buildFilipinoTown(scene, filipinoTownState);
 
 // Cinematic Warm-Key + Cool-Rim Lighting covering the 4x enlarged arena & all 4 houses
 scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.54));
@@ -1908,6 +1918,319 @@ function triggerSolventExplosion(item, originPos) {
       }
     }
   }
+  // Blast also damages nearby destructible Filipino town buildings & street objects
+  const townBlastResults = applyExplosionToTown(filipinoTownState, origin, 3.8, 0.95, { reason: 'blast' });
+  for (let i = 0; i < townBlastResults.length; i++) {
+    handleTownDamageResult(townBlastResults[i], { impactPoint: origin, reason: 'blast' });
+  }
+}
+
+function triggerTownVehicleExplosion(obj, origin, depth = 0) {
+  const blastR = obj.blastRadius || 4.0;
+  const blastPow = obj.blastPower || 0.85;
+  audio.playExplosion();
+  addCameraShake(Math.min(0.95, 0.52 + blastPow * 0.35));
+  physics.applyImpulseAtPoint(origin, blastR, 3.8 + blastPow * 1.4, 0.65);
+
+  if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+    dmVisuals.spawnShockwave(origin.x, Math.max(-0.15, origin.y - 0.3), origin.z, 0xf97316, blastR * 1.15);
+    spawnDeathmatchFire(activeDeathmatch, origin.x, -0.18, origin.z, {
+      radius: Math.max(1.8, blastR * 0.52),
+      intensity: 1.25,
+      ttl: 10.0
+    });
+    for (let fi = 0; fi < activeDeathmatch.fighters.length; fi++) {
+      const f = activeDeathmatch.fighters[fi];
+      if (!f || f.state === 'ko') continue;
+      const d = Math.hypot(f.x - origin.x, f.z - origin.z);
+      if (d <= blastR) {
+        const falloff = Math.max(0.25, 1.0 - d / blastR);
+        f.hp = Math.max(0, f.hp - 36 * blastPow * falloff);
+        f.burnTimer = Math.max(f.burnTimer, 4.2 * falloff);
+        const dx = f.x - origin.x;
+        const dz = f.z - origin.z;
+        const inv = 1 / (Math.hypot(dx, dz) || 1);
+        f.vx += dx * inv * (8.5 * falloff);
+        f.vz += dz * inv * (8.5 * falloff);
+        f.vy = Math.max(f.vy, 5.2 * falloff);
+        f.grounded = false;
+      }
+    }
+  }
+
+  const fireCount = Math.max(10, Math.round(24 * MOBILE_FX_SCALE));
+  for (let i = 0; i < fireCount; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 1.8 + Math.random() * 4.2;
+    spawnParticle(
+      i % 4 === 0 ? 'smoke' : 'fire',
+      origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8)),
+      new THREE.Vector3(Math.cos(ang) * spd, 1.5 + Math.random() * 3.4, Math.sin(ang) * spd),
+      0,
+      i % 4 === 0 ? 1.4 : 1.15,
+      1.5,
+      -1
+    );
+  }
+  const sparkCount = Math.max(8, Math.round(20 * MOBILE_FX_SCALE));
+  for (let i = 0; i < sparkCount; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 2.6 + Math.random() * 5.0;
+    spawnParticle(
+      'spark',
+      origin.clone().add(new THREE.Vector3(0, 0.4, 0)),
+      new THREE.Vector3(Math.cos(ang) * spd, 1.8 + Math.random() * 3.6, Math.sin(ang) * spd),
+      0,
+      0.15,
+      1.1,
+      -1
+    );
+  }
+  spawnDustBurst(origin, 0, 8, 1.25, 2.8);
+
+  // Damage nearby core house structural blocks & ignite nearby flammables
+  for (const house of houses) {
+    if (Math.hypot(house.offsetX - origin.x, house.offsetZ - origin.z) > blastR + 5.5) continue;
+    for (const b of house.structuralBlocks) {
+      if (b.destroyed) continue;
+      const bp = b.origPos ?? b.mesh.position;
+      const dist = origin.distanceTo(bp);
+      if (dist < blastR * 0.85) {
+        const dmg = (1.0 - dist / (blastR * 0.85)) * 0.65 * blastPow;
+        if (damageBlock(b, dmg)) {
+          spawnBlockFracture(b, origin, bp.clone().sub(origin).normalize(), 'blast');
+        }
+      }
+    }
+  }
+
+  // Chain-reaction damage to adjacent destructible town buildings & vehicles (depth-capped)
+  if (depth < 2) {
+    const chainResults = applyExplosionToTown(filipinoTownState, origin, blastR, 0.95 * blastPow, {
+      ignoreId: obj.id,
+      reason: 'explosion'
+    });
+    for (let i = 0; i < chainResults.length; i++) {
+      handleTownDamageResult(chainResults[i], { impactPoint: origin, reason: 'explosion', chainDepth: depth + 1 });
+    }
+  }
+}
+
+function handleTownDamageResult(res, opts = {}) {
+  if (!res || !res.hit || !res.obj) return res;
+  const obj = res.obj;
+  const center = new THREE.Vector3(obj.x, Math.max(0.2, obj.y), obj.z);
+  const pt = opts.impactPoint ? opts.impactPoint.clone() : center;
+  const dir = opts.impactDir
+    ? opts.impactDir.clone().normalize()
+    : center.clone().sub(pt).normalize();
+  if (dir.lengthSq() < 0.01) dir.set(0, 1, 0);
+  const scaleFx = MOBILE_FX_SCALE;
+  const reason = opts.reason || obj.collapseReason || 'breach';
+
+  // Progressive roof detachment
+  if (res.roofDetached && !res.destroyed) {
+    const roofPt = new THREE.Vector3(obj.x, obj.minY + (obj.fullH ?? obj.h) * 0.88, obj.z);
+    const roofCol = obj.roofColor ?? 0x9a3412;
+    if (obj.materialType === 'wood' || obj.materialType === 'mixed') {
+      spawnTimberSplinters(roofPt, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.2, obj.w * 0.45), roofCol, dir, 1.25);
+      audio.playWoodSnap();
+    } else {
+      spawnRubbleChunks(roofPt, roofCol, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.2, obj.w * 0.45), 1.65, obj.materialType === 'metal' ? 'metal' : 'masonry');
+      audio.playImpactCrunch();
+    }
+    spawnDustBurst(roofPt, 0, Math.max(3, Math.round(5 * scaleFx)), 1.05, 2.2);
+    addCameraShake(0.2);
+  }
+
+  // Progressive upper story / awning / belfry detachment
+  if (res.upperDetached && !res.destroyed) {
+    const upperPt = new THREE.Vector3(obj.x, obj.minY + (obj.fullH ?? obj.h) * 0.65, obj.z);
+    spawnRubbleChunks(upperPt, obj.debrisColor ?? 0x94a3b8, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.0, obj.w * 0.4), 1.9, obj.materialType === 'metal' ? 'metal' : 'masonry');
+    if ((obj.glassCount ?? 0) > 0) {
+      spawnGlassShards(upperPt, 0, dir, 1.1);
+      audio.playGlassShatter();
+    }
+    spawnDustBurst(upperPt, 0, Math.max(3, Math.round(5 * scaleFx)), 1.0, 2.1);
+    audio.playImpactCrunch();
+    addCameraShake(0.22);
+  }
+
+  if (res.destroyed) {
+    // Unblock outdoor shallow-water grid when a solid town building collapses so water flows through the ruins!
+    if (obj.category === 'building' && obj.solid) {
+      outdoorWater.setObstacleRect(obj.minX, obj.maxX, obj.minZ, obj.maxZ, false);
+    }
+
+    const spread = Math.max(0.55, Math.min(2.6, Math.max(obj.w, obj.d) * 0.42));
+    const rubCount = Math.max(0, Math.round((obj.rubbleCount ?? 6) * scaleFx));
+    const timCount = Math.max(0, Math.round((obj.timberCount ?? 0) * scaleFx));
+    const isCharred = (obj.charAmount ?? 0) > 0.45;
+    const debrisCol = isCharred ? 0x26211e : (obj.debrisColor ?? 0x94a3b8);
+
+    if (rubCount > 0) {
+      spawnRubbleChunks(
+        center,
+        debrisCol,
+        Math.min(12, rubCount),
+        spread,
+        obj.materialType === 'plastic' ? 0.85 : (obj.materialType === 'metal' ? 2.1 : 1.9),
+        obj.materialType === 'metal' ? 'metal' : 'masonry'
+      );
+    }
+    if (timCount > 0) {
+      spawnTimberSplinters(
+        center,
+        Math.min(10, timCount),
+        spread,
+        isCharred ? 0x241f1c : (obj.kind === 'bahay_kubo' ? 0xb48a54 : 0x7c5332),
+        dir,
+        1.15
+      );
+    }
+    if ((obj.glassCount ?? 0) > 0) {
+      spawnGlassShards(center, 0, dir, 1.15);
+      audio.playGlassShatter();
+    }
+
+    spawnDustBurst(center, 0, obj.category === 'building' ? Math.max(5, Math.round(10 * scaleFx)) : Math.max(3, Math.round(5 * scaleFx)), obj.category === 'building' ? 1.45 : 0.9, 2.4);
+    physics.applyImpulseAtPoint(center, Math.max(2.6, spread * 2.0), obj.category === 'building' ? 2.6 : 1.8, 0.5);
+
+    if (obj.materialType === 'wood') {
+      audio.playWoodSnap();
+    } else if (obj.materialType === 'metal') {
+      audio.playDebrisImpact(0.95, 'metal');
+    } else {
+      audio.playImpactCrunch();
+    }
+    addCameraShake(obj.category === 'building' ? 0.42 : 0.24);
+
+    // Special reaction 1: Jeepney / Tricycle fuel-tank explosion!
+    if (res.explosiveTriggered) {
+      triggerTownVehicleExplosion(obj, center, opts.chainDepth ?? 0);
+    }
+
+    // Special reaction 2: Blue 200L Water Drum ruptures and splashes real physical water onto the street!
+    if (res.waterReleased) {
+      const waterAmt = obj.waterAmount || 1.85;
+      outdoorWater.addWaterAt(obj.x, obj.z, waterAmt, { impulse: 1.45, radius: 1.4 });
+      audio.playSteamHiss();
+      const dropCount = Math.max(6, Math.round(14 * scaleFx));
+      for (let i = 0; i < dropCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 1.4 + Math.random() * 3.0;
+        spawnParticle(
+          i % 3 === 0 ? 'mist' : 'water',
+          center.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.25, (Math.random() - 0.5) * 0.5)),
+          new THREE.Vector3(Math.cos(ang) * spd, 1.6 + Math.random() * 2.4, Math.sin(ang) * spd),
+          0,
+          i % 3 === 0 ? 0.65 : 0.22,
+          1.0,
+          -1
+        );
+      }
+      // Splashed water extinguishes nearby burning town objects
+      for (let i = 0; i < filipinoTownState.objects.length; i++) {
+        const other = filipinoTownState.objects[i];
+        if (!other.destroyed && other.burning && Math.hypot(other.x - obj.x, other.z - obj.z) < 3.6) {
+          extinguishTownObject(filipinoTownState, other, 0.75);
+        }
+      }
+    }
+
+    // Special reaction 3: Meralco Electric Utility Pole arc sparks!
+    if (res.electricalArc) {
+      const topPt = new THREE.Vector3(obj.x, obj.minY + 5.6, obj.z);
+      const arcCount = Math.max(8, Math.round(18 * scaleFx));
+      for (let i = 0; i < arcCount; i++) {
+        spawnParticle(
+          'spark',
+          topPt.clone(),
+          new THREE.Vector3((Math.random() - 0.5) * 6.0, 0.8 + Math.random() * 3.5, (Math.random() - 0.5) * 6.0),
+          0,
+          0.16,
+          1.25,
+          -1
+        );
+      }
+      audio.playDebrisImpact(0.95, 'metal');
+    }
+
+    // Cascade any dependent structures (e.g. Welcome Arch collapsing when a supporting pillar breaks!)
+    if (res.cascaded && res.cascaded.length > 0) {
+      for (let i = 0; i < res.cascaded.length; i++) {
+        handleTownDamageResult(res.cascaded[i], { reason: 'collapse', chainDepth: (opts.chainDepth ?? 0) + 1 });
+      }
+    }
+  } else if (!opts.quiet) {
+    // Non-lethal hit chips & feedback
+    if (reason === 'tornado') {
+      filipinoTown.applyWindShudder(obj.id, Math.min(0.1, (1 - obj.integrity) * 0.06 + 0.03));
+      if (Math.random() < 0.14 * scaleFx) {
+        spawnDustBurst(pt, 0, 2, 0.55, 1.8);
+      }
+    } else if (reason === 'earthquake' || reason === 'flood') {
+      if (Math.random() < 0.12 * scaleFx) {
+        spawnDustBurst(pt, 0, 2, 0.5, 1.4);
+      }
+    } else if (!opts.subtle && Math.random() < 0.78) {
+      if (obj.materialType === 'wood') {
+        spawnTimberSplinters(pt, 2, 0.35, obj.debrisColor ?? 0x7c5332, dir, 0.9);
+        audio.playWoodSnap();
+      } else {
+        spawnRubbleChunks(pt, obj.debrisColor ?? 0x94a3b8, 2, 0.38, 1.8, obj.materialType === 'metal' ? 'metal' : 'masonry');
+        audio.playImpactCrunch();
+      }
+      spawnDustBurst(pt, 0, 3, 0.55, 1.2);
+      addCameraShake(0.08);
+    } else if (opts.subtle && Math.random() < 0.5) {
+      spawnDustBurst(pt, 0, 2, 0.4, 1.2);
+    }
+  }
+
+  filipinoTown.syncObject(obj);
+  return res;
+}
+
+function applyTownObjectDamage(idOrObj, amount, opts = {}) {
+  const res = damageTownObject(filipinoTownState, idOrObj, amount, opts);
+  return handleTownDamageResult(res, opts);
+}
+
+function stepFilipinoTownSimulation(dt, elapsed) {
+  const fireResults = stepTownObjects(filipinoTownState, dt);
+  for (let i = 0; i < fireResults.length; i++) {
+    handleTownDamageResult(fireResults[i], { reason: 'fire' });
+  }
+
+  // Emit live flames, sparks & smoke on burning town buildings/vehicles/palms & decay hit flashes
+  const objs = filipinoTownState.objects;
+  for (let i = 0; i < objs.length; i++) {
+    const obj = objs[i];
+    if (obj.destroyed) continue;
+    if (obj.burning) {
+      if (Math.random() < Math.min(0.75, dt * 18) * MOBILE_FX_SCALE) {
+        const sx = (Math.random() - 0.5) * Math.min(obj.w * 0.75, 3.6);
+        const sz = (Math.random() - 0.5) * Math.min(obj.d * 0.75, 3.2);
+        const sy = obj.minY + 0.35 + Math.random() * Math.min(obj.h * 0.72, 2.8);
+        const kind = Math.random() < 0.65 ? 'fire' : (Math.random() < 0.7 ? 'smoke' : 'spark');
+        spawnParticle(
+          kind,
+          new THREE.Vector3(obj.x + sx, sy, obj.z + sz),
+          new THREE.Vector3((Math.random() - 0.5) * 1.1, 1.6 + Math.random() * 2.2, (Math.random() - 0.5) * 1.1),
+          0,
+          kind === 'spark' ? 0.12 : (obj.category === 'building' ? 0.92 : 0.68),
+          1.2,
+          -1
+        );
+      }
+      filipinoTown.syncObject(obj);
+    } else if (obj.hitFlash > 0) {
+      filipinoTown.syncObject(obj);
+    }
+  }
+
+  filipinoTown.update(elapsed);
 }
 
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, houseIndex = null) {
@@ -2327,6 +2650,7 @@ function clearEarthquake() {
   seismicFissureMesh.visible = false;
   seismicFissureMat.uniforms.uIntensity.value = 0;
   restoreEarthquakeBlockOffsets();
+  filipinoTown.resetSeismicSway();
   const btn = document.getElementById('btn-quake');
   if (btn) btn.classList.remove('active');
 }
@@ -2626,11 +2950,7 @@ let _lastDmHudSig = '';
 const _dmCamDesiredPos = new THREE.Vector3();
 const _dmCamDesiredTarget = new THREE.Vector3();
 const _dmLampPosts = lampPostSpots.map(([lx, lz]) => ({ x: lx, z: lz }));
-const _dmTrees = [
-  ...treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc })),
-  ...COCONUT_PALMS.map((cp) => ({ x: cp.x, z: cp.z, radius: 0.36 }))
-];
-const _dmTownObstacles = getTownCoverObstacles();
+const _dmBaseTrees = treeSpots.map(([tx, tz, sc]) => ({ x: tx, z: tz, radius: 0.45 * sc }));
 
 function getDeathmatchSpawnAnchor(options = {}) {
   if (Number.isFinite(options.anchorX) && Number.isFinite(options.anchorZ)) {
@@ -2907,6 +3227,51 @@ function buildDeathmatchEnvSnapshot() {
     timberAdded++;
   }
 
+  // Live destructible Filipino town obstacles, non-solid objects, palms, utility poles & burning town fires
+  const townObstacles = [];
+  const townObjects = [];
+  const dmTrees = [..._dmBaseTrees];
+  const dmLampPosts = [..._dmLampPosts];
+  for (let i = 0; i < filipinoTownState.objects.length; i++) {
+    const o = filipinoTownState.objects[i];
+    if (o.destroyed) continue;
+    const snap = {
+      id: o.id,
+      sourceId: o.sourceId,
+      kind: o.kind,
+      name: o.name,
+      category: o.category,
+      x: o.x,
+      y: o.y,
+      z: o.z,
+      w: o.w,
+      h: o.h,
+      d: o.d,
+      minX: o.minX,
+      maxX: o.maxX,
+      minY: o.minY,
+      maxY: o.maxY,
+      minZ: o.minZ,
+      maxZ: o.maxZ,
+      coverType: o.coverType,
+      solid: o.solid,
+      destructible: true,
+      hp: o.hp,
+      maxHp: o.maxHp,
+      destroyed: false
+    };
+    townObjects.push(snap);
+    if (o.solid) townObstacles.push(snap);
+    if (o.category === 'palm') {
+      dmTrees.push({ x: o.x, z: o.z, radius: o.radius ?? 0.36, townId: o.id });
+    } else if (o.category === 'utility_pole') {
+      dmLampPosts.push({ x: o.x, z: o.z, townId: o.id });
+    }
+    if (o.burning) {
+      fires.push({ x: o.x, y: o.minY + 0.4, z: o.z, radius: Math.max(1.8, Math.max(o.w, o.d) * 0.55), intensity: 1.15, ref: o });
+    }
+  }
+
   return {
     getGroundY: (x, y, z) => getSupportingFloorY(x, y, z),
     getWaterAt: (x, y, z) => {
@@ -2927,12 +3292,13 @@ function buildDeathmatchEnvSnapshot() {
       return h.floorTemps[f] ?? 22;
     },
     blocks,
-    obstacles: _dmTownObstacles,
+    obstacles: townObstacles,
+    townObjects,
     windows: wins,
     props,
     hazards: {
-      lampPosts: _dmLampPosts,
-      trees: _dmTrees,
+      lampPosts: dmLampPosts,
+      trees: dmTrees,
       fires,
       tornadoes: activeTornadoes,
       flashFlood: activeFlashFlood,
@@ -2964,6 +3330,18 @@ function handleDeathmatchEvents(events) {
         dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.6), ev.z, 0xfb923c, 2.6);
         audio.playImpactCrunch();
         addCameraShake(0.36);
+      }
+    } else if (ev.type === 'town_damage') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const dir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0.15, ev.dirZ || 1).normalize();
+      const res = applyTownObjectDamage(ev.townObjectId, ev.damage ?? 0.5, {
+        reason: ev.reason || 'slam',
+        impactPoint: pt,
+        impactDir: dir,
+        subtle: Boolean(ev.subtle)
+      });
+      if (!ev.subtle && res && res.hit) {
+        dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.5), ev.z, res.destroyed ? 0xf97316 : 0xfb923c, res.destroyed ? 3.2 : 2.2);
       }
     } else if (ev.type === 'window_smash') {
       const win = windows[ev.windowId];
@@ -3029,6 +3407,10 @@ function handleDeathmatchEvents(events) {
             const ang = Math.random() * Math.PI * 2;
             const spd = 1.6 + Math.random() * 3.2;
             spawnParticle(k % 4 === 0 ? 'smoke' : 'fire', pt.clone(), new THREE.Vector3(Math.cos(ang) * spd, 1.0 + Math.random() * 2.2, Math.sin(ang) * spd), f, 1.2, 1.4, hIdx);
+          }
+          const townPropBlast = applyExplosionToTown(filipinoTownState, pt, 3.8, 0.9, { reason: 'blast' });
+          for (let ti = 0; ti < townPropBlast.length; ti++) {
+            handleTownDamageResult(townPropBlast[ti], { impactPoint: pt, reason: 'blast' });
           }
         }
         dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0xf97316, 4.2);
@@ -3266,6 +3648,19 @@ function handleDeathmatchEvents(events) {
             cf.stampFireSource(ev.endX - endHouse.offsetX, ev.endZ - endHouse.offsetZ, 560, 0.85, 1.2, stepDt);
           }
         }
+        // Flamethrower also ignites nearby flammable Filipino town structures, vehicles & palms!
+        for (let ti = 0; ti < filipinoTownState.objects.length; ti++) {
+          const to = filipinoTownState.objects[ti];
+          if (to.destroyed || !to.flammable) continue;
+          if (distanceToTownObjectAABB(to, endPt.x, endPt.y, endPt.z) < 1.85) {
+            if (to.wetness > 0) {
+              to.wetness = Math.max(0, to.wetness - 0.65 * stepDt);
+            } else {
+              to.burnTemp = Math.min(720, to.burnTemp + 320 * stepDt);
+              if (to.burnTemp >= 260) igniteTownObject(filipinoTownState, to, to.burnTemp);
+            }
+          }
+        }
       } else {
         for (let k = 0; k < 2; k++) {
           const frac = 0.1 + Math.random() * 0.8;
@@ -3311,6 +3706,18 @@ function handleDeathmatchEvents(events) {
                 audio.playSteamHiss();
               }
               if (item.temp < 145) item.burning = false;
+            }
+          }
+        }
+        // Watergun extinguishes & wets nearby burning Filipino town buildings/objects!
+        for (let ti = 0; ti < filipinoTownState.objects.length; ti++) {
+          const to = filipinoTownState.objects[ti];
+          if (to.destroyed) continue;
+          if (distanceToTownObjectAABB(to, endPt.x, endPt.y, endPt.z) < 2.0) {
+            const ext = extinguishTownObject(filipinoTownState, to, 0.55 * stepDt);
+            if (ext || (to.burning && Math.random() < 0.35)) {
+              spawnParticle('steam', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7), 0, 0.68, 1.0, -1);
+              audio.playSteamHiss();
             }
           }
         }
@@ -3519,9 +3926,19 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
     if (hits.length > 0) {
       const hit = hits[0];
       const item = hit.object.userData.flammableItem;
+      const townObjId = hit.object.userData.townObjectId;
       if (item && !item.shattered && item.wetness < 0.55) {
         item.burning = true;
         item.temp = Math.max(item.temp, 360);
+      } else if (townObjId && igniteTownObject(filipinoTownState, townObjId, 410)) {
+        const pt = hit.point;
+        for (let k = 0; k < 5; k++) {
+          spawnParticle('fire', pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.1, (Math.random() - 0.5) * 0.3)), new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.4 + Math.random() * 1.4, (Math.random() - 0.5) * 0.9), 0, 0.58, 1.15, -1);
+        }
+        if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+          const gy = getSupportingFloorY(pt.x, pt.y + 0.4, pt.z);
+          spawnDeathmatchFire(activeDeathmatch, pt.x, gy, pt.z, { radius: 2.0, intensity: 1.2, ttl: 12.0 });
+        }
       } else if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
         // In Deathmatch mode, Ignite spawns real damaging ground fire pools & directly ignites nearby fighters!
         const pt = hit.point;
@@ -3541,15 +3958,23 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast && (
         (h.object.userData.structuralBlock && !h.object.userData.structuralBlock.destroyed) ||
         (h.object.userData.windowObj && !h.object.userData.windowObj.broken) ||
-        (h.object.userData.flammableItem && !h.object.userData.flammableItem.shattered)
+        (h.object.userData.flammableItem && !h.object.userData.flammableItem.shattered) ||
+        (h.object.userData.townObjectId && !filipinoTownState.byId.get(h.object.userData.townObjectId)?.destroyed)
       ));
     if (hits.length > 0) {
       const hit = hits[0];
       const winObj = hit.object.userData.windowObj;
       const flamItem = hit.object.userData.flammableItem;
       const block = hit.object.userData.structuralBlock;
+      const townObjId = hit.object.userData.townObjectId;
 
-      if (winObj && !winObj.broken) {
+      if (townObjId) {
+        applyTownObjectDamage(townObjId, 0.35 * dtScale, {
+          reason: 'breach',
+          impactPoint: hit.point,
+          impactDir: raycaster.ray.direction
+        });
+      } else if (winObj && !winObj.broken) {
         shatterWindow(winObj, raycaster.ray.direction.clone().normalize(), 'breach');
         addCameraShake(0.16);
       } else if (flamItem && !flamItem.shattered) {
@@ -3666,12 +4091,33 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
           dirZ
         });
       } else {
-        // If spraying the outside face of a house wall, run off right along the exterior base
+        // If spraying the outside face of a house wall or solid town building, run off along the exterior base
         if (hitExteriorWallFace && hitHouse) {
           const lx = pt.x - hitHouse.offsetX;
           const lz = pt.z - hitHouse.offsetZ;
           if (Math.abs(lx) > 4.06) outdoorSprayX = hitHouse.offsetX + Math.sign(lx) * 4.45;
           if (Math.abs(lz) > 2.86) outdoorSprayZ = hitHouse.offsetZ + Math.sign(lz) * 3.25;
+        }
+        const hitTownId = hit.object.userData.townObjectId;
+        if (hitTownId) {
+          const to = filipinoTownState.byId.get(hitTownId);
+          if (to && !to.destroyed) {
+            const wasBurning = to.burning;
+            extinguishTownObject(filipinoTownState, to, 0.16 * dtScale);
+            if (wasBurning && Math.random() < 0.45) {
+              spawnParticle('steam', pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.5, (Math.random() - 0.5) * 0.6), 0, 0.72, 1.0, -1);
+              audio.playSteamHiss();
+            }
+            if (to.category === 'building' && to.solid) {
+              const rx = pt.x - to.x;
+              const rz = pt.z - to.z;
+              if (Math.abs(rx) / Math.max(0.5, to.w) > Math.abs(rz) / Math.max(0.5, to.d)) {
+                outdoorSprayX = to.x + Math.sign(rx || 1) * (to.w * 0.5 + 0.42);
+              } else {
+                outdoorSprayZ = to.z + Math.sign(rz || 1) * (to.d * 0.5 + 0.42);
+              }
+            }
+          }
         }
         outdoorWater.addWaterAt(outdoorSprayX, outdoorSprayZ, 0.085 * dtScale * pressureBoost, {
           impulse: 0.65 + pressureNorm * 1.0,
@@ -4328,6 +4774,16 @@ function stepTornadoes(dt, elapsed, extraAtmos = null) {
       }
     }
 
+    // 1b. Tornado wind-load damage & roof uplift on destructible Filipino town buildings & street objects
+    const townTornadoResults = applyTornadoToTown(filipinoTownState, torn, computeTornadoWindAt, dt);
+    for (let ti = 0; ti < townTornadoResults.length; ti++) {
+      const tr = townTornadoResults[ti];
+      const wDir = tr.wind
+        ? new THREE.Vector3(tr.wind.vx, Math.max(2.0, tr.wind.vy), tr.wind.vz).normalize()
+        : new THREE.Vector3(0, 1, 0);
+      handleTownDamageResult(tr, { reason: 'tornado', impactDir: wDir });
+    }
+
     // Cross-disaster synergy: Tornado sweeping over an active outdoor Flash Flood spins up into a giant waterspout!
     if (activeFlashFlood && activeFlashFlood.active) {
       const floodSurf = computeFloodSurfaceAt(activeFlashFlood, torn.x, torn.z);
@@ -4676,6 +5132,17 @@ function stepFlashFloodDisaster(dt, elapsed) {
     }
   }
 
+  // Hydrodynamic bore-ramming damage on submerged destructible Filipino town buildings & street objects
+  const townFloodResults = applyFloodToTown(filipinoTownState, flood, computeFloodSurfaceAt, dt);
+  for (let ti = 0; ti < townFloodResults.length; ti++) {
+    const fr = townFloodResults[ti];
+    const pushDir = new THREE.Vector3(flood.direction, 0.22, (Math.random() - 0.5) * 0.2).normalize();
+    handleTownDamageResult(fr, { reason: 'flood', impactDir: pushDir });
+    if (fr.destroyed) {
+      physics.applyDirectionalImpulse(new THREE.Vector3(fr.obj.x, fr.obj.y, fr.obj.z), pushDir, 3.4, 2.4 * flood.intensity);
+    }
+  }
+
   // Foaming whitewater spray along the leading bore wave crest (throttled for mobile)
   if (flood.phase === 'surge' && Math.random() < 0.85 * MOBILE_FX_SCALE) {
     const sprayZ = (Math.random() - 0.5) * 14.0;
@@ -4818,6 +5285,16 @@ function stepEarthquakeDisaster(dt, elapsed) {
         }
       }
     }
+  }
+
+  // Elastic seismic sway & base-shear collapse on destructible Filipino town buildings, palms, poles & arches
+  filipinoTown.applySeismicSway(quake, computeQuakeGroundAccel);
+  const townQuakeResults = applyEarthquakeToTown(filipinoTownState, quake, computeQuakeGroundAccel, dt);
+  for (let ti = 0; ti < townQuakeResults.length; ti++) {
+    const qr = townQuakeResults[ti];
+    const g = qr.groundAccel;
+    const shearDir = g ? new THREE.Vector3(-g.ax, 2.5, -g.az).normalize() : new THREE.Vector3(0, 1, 0);
+    handleTownDamageResult(qr, { reason: 'earthquake', impactDir: shearDir });
   }
 
   // Rising seismic dust clouds along street & house foundations
@@ -5022,6 +5499,14 @@ function executeMeteorImpact(meteor) {
     }
   }
 
+  // 1b. Meteor crater vaporization & blast overpressure across all Filipino town buildings & objects
+  const townMeteorResults = applyMeteorToTown(filipinoTownState, origin, meteor.craterRadius, meteor.blastRadius);
+  for (let ti = 0; ti < townMeteorResults.length; ti++) {
+    const mr = townMeteorResults[ti];
+    const blastDir = new THREE.Vector3(mr.obj.x - origin.x, Math.max(1.5, mr.obj.y - origin.y + 1.2), mr.obj.z - origin.z).normalize();
+    handleTownDamageResult(mr, { reason: 'meteor', impactPoint: origin, impactDir: blastDir });
+  }
+
   // Place crater decal on actual surviving surface below impact (never floating above a vaporized roof!)
   const craterSupportY = getSupportingFloorY(origin.x, origin.y + 0.25, origin.z);
   const craterY = Math.min(origin.y, craterSupportY);
@@ -5205,7 +5690,7 @@ function stepSimulation(dt, elapsed) {
   const meteorFlash = stepMeteors(dt, elapsed);
   const totalTornadoIntensity = stepTornadoes(dt, elapsed, { floodIntensity, meteorFlash });
   stepDeathmatchMode(dt, elapsed);
-  filipinoTown.update(elapsed);
+  stepFilipinoTownSimulation(dt, elapsed);
 
   // 1. Step 3D shallow-water wave grids, stairwell cascades, exterior spilloffs & outdoor neighborhood water
   if ((waterSyncFrame++ & 7) === 0) {
@@ -7025,7 +7510,14 @@ window.__firesim = {
         name: TOWN_NAME,
         buildingCount: FILIPINO_BUILDINGS.length,
         propCount: FILIPINO_PROPS.length,
-        obstacleCount: _dmTownObstacles.length
+        obstacleCount: filipinoTownState.solidObstacles.filter((o) => !o.destroyed).length,
+        totalObstacles: filipinoTownState.solidObstacles.length,
+        intactBuildings: filipinoTownState.objects.filter((o) => o.category === 'building' && !o.destroyed).length,
+        totalDestructibleBuildings: filipinoTownState.objects.filter((o) => o.category === 'building').length,
+        intactObjects: filipinoTownState.objects.filter((o) => !o.destroyed).length,
+        totalObjects: filipinoTownState.objects.length,
+        destroyedObjects: filipinoTownState.objects.filter((o) => o.destroyed).map((o) => o.id),
+        burningObjects: filipinoTownState.objects.filter((o) => o.burning && !o.destroyed).map((o) => o.id)
       },
       houseCount: houses.length,
       cutawayEnabled,
@@ -7218,6 +7710,22 @@ window.__firesim = {
       spawnBlockFracture(b);
     }
     return fractured;
+  },
+  damageTownObject(id, amount = 1.0, reason = 'breach') {
+    const res = applyTownObjectDamage(id, amount, { reason });
+    composer.render();
+    return {
+      hit: Boolean(res?.hit),
+      destroyed: Boolean(res?.destroyed),
+      roofDetached: Boolean(res?.roofDetached),
+      upperDetached: Boolean(res?.upperDetached),
+      integrity: res?.obj ? Number(res.obj.integrity.toFixed(3)) : null
+    };
+  },
+  igniteTownObject(id) {
+    const ok = igniteTownObject(filipinoTownState, id, 420);
+    composer.render();
+    return ok;
   },
   focusHouse(indexOrNull = null) {
     focusHouse(indexOrNull);

@@ -83,11 +83,23 @@ import {
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
   WELCOME_ARCHES,
+  BASKETBALL_HOOPS,
   COCONUT_PALMS,
   FIESTA_BANDERITAS,
   UTILITY_POLES,
   FILIPINO_TOWN_OBSTACLES,
   getTownCoverObstacles,
+  getActiveTownObstacles,
+  createFilipinoTownState,
+  damageTownObject,
+  igniteTownObject,
+  extinguishTownObject,
+  stepTownObjects,
+  applyExplosionToTown,
+  applyTornadoToTown,
+  applyFloodToTown,
+  applyEarthquakeToTown,
+  applyMeteorToTown,
   isInsideTownObstacle,
   isInsideAnyStructure
 } from '../filipino-town.js';
@@ -2570,6 +2582,202 @@ test('Deathmatch tactical cover AI uses building cover, avoids blind reckless ru
     firefightDm.stats.totalPeekShots >= 1 || firefightDm.stats.totalShotsFired >= 2,
     `Expected fighters to engage tactically with peek/cover fire (peekShots=${firefightDm.stats.totalPeekShots}, shots=${firefightDm.stats.totalShotsFired})`
   );
+});
+
+test('Filipino town buildings and street objects are all destructible with progressive tiers, cascades, fire, and special reactions', () => {
+  // Every solid town obstacle descriptor is marked destructible
+  assert.ok(FILIPINO_TOWN_OBSTACLES.length > 0);
+  for (const ob of FILIPINO_TOWN_OBSTACLES) {
+    assert.equal(ob.destructible, true, `Expected town obstacle ${ob.id} to be destructible`);
+    assert.ok(ob.maxHp > 0, `Expected town obstacle ${ob.id} to have positive maxHp`);
+  }
+
+  const town = createFilipinoTownState();
+  const expectedTotal =
+    FILIPINO_BUILDINGS.filter((b) => b.solidFootprint).length +
+    FILIPINO_PROPS.length +
+    BASKETBALL_HOOPS.length +
+    WELCOME_ARCHES.length +
+    COCONUT_PALMS.length +
+    UTILITY_POLES.length;
+  assert.equal(town.objects.length, expectedTotal, `Expected ${expectedTotal} destructible town objects, got ${town.objects.length}`);
+
+  // 1. Progressive destruction on San Isidro Parish Church (Simbahan): roof detaches, then upper belfry, then full collapse
+  const simbahan = town.byId.get('town_simbahan');
+  assert.ok(simbahan, 'Simbahan should exist in town state');
+  assert.equal(isInsideTownObstacle(simbahan.x, simbahan.z, 0, true, town), true, 'Intact Simbahan should block footprint');
+
+  const hit1 = damageTownObject(town, 'town_simbahan', simbahan.maxHp * 0.56, { reason: 'breach' });
+  assert.equal(hit1.roofDetached, true, 'Heavy damage should detach Simbahan roof tier first');
+  assert.equal(hit1.destroyed, false, 'Simbahan should still be standing after partial breach');
+
+  const hit2 = damageTownObject(town, 'town_simbahan', simbahan.maxHp * 0.20, { reason: 'breach' });
+  assert.equal(hit2.upperDetached, true, 'Further damage should collapse Simbahan upper belfry/pediment');
+  assert.equal(hit2.destroyed, false);
+
+  const hit3 = damageTownObject(town, 'town_simbahan', simbahan.maxHp, { reason: 'breach' });
+  assert.equal(hit3.destroyed, true, 'Depleting HP must collapse Simbahan');
+  assert.equal(simbahan.destroyed, true);
+  assert.equal(isInsideTownObstacle(simbahan.x, simbahan.z, 0, true, town), false, 'Collapsed Simbahan must no longer block footprint');
+
+  // 2. Cascading collapse: destroying one Welcome Arch pillar collapses the overhead Welcome Arch beam!
+  const westArch = town.byId.get('arch_welcome_arch_west');
+  assert.equal(westArch.destroyed, false);
+  const pillarBreak = damageTownObject(town, 'prop_arch_west_north_pillar', 5.0, { reason: 'blast' });
+  assert.equal(pillarBreak.destroyed, true);
+  assert.equal(westArch.destroyed, true, 'Overhead Welcome Arch must collapse when a supporting pillar is destroyed');
+  assert.ok(pillarBreak.cascaded.some((c) => c.obj?.id === 'arch_welcome_arch_west'), 'Cascade list should report collapsed Welcome Arch');
+
+  // 3. Special object reactions: Jeepney fuel explosion, Water Drum water release, Utility Pole electrical arc, Monoblock/Hoop/Palm shatter
+  const jeepRes = damageTownObject(town, 'prop_jeep_1', 5.0, { reason: 'blast' });
+  assert.equal(jeepRes.destroyed, true);
+  assert.equal(jeepRes.explosiveTriggered, true, 'Destroying a Jeepney should trigger a fuel-tank explosion');
+
+  const crateRes = damageTownObject(town, 'prop_crates_sari', 5.0, { reason: 'breach' });
+  assert.equal(crateRes.destroyed, true);
+  assert.equal(crateRes.waterReleased, true, 'Destroying a crate cluster with blue 200L water drum should release water');
+
+  const poleRes = damageTownObject(town, 'pole_utility_pole_0', 5.0, { reason: 'breach' });
+  assert.equal(poleRes.destroyed, true);
+  assert.equal(poleRes.electricalArc, true, 'Destroying a utility pole should trigger an electrical arc');
+
+  const monoRes = damageTownObject(town, 'prop_monoblock_sari', 1.0, { reason: 'slam' });
+  const hoopRes = damageTownObject(town, 'hoop_hoop_west', 2.0, { reason: 'breach' });
+  const palmRes = damageTownObject(town, 'palm_palm_0', 2.0, { reason: 'breach' });
+  assert.equal(monoRes.destroyed, true, 'Monoblock table set should be destructible');
+  assert.equal(hoopRes.destroyed, true, 'Basketball hoop should be destructible');
+  assert.equal(palmRes.destroyed, true, 'Coconut palm should be destructible');
+
+  // 4. Fire ignition, charring, destruction on Bahay Kubo & extinguishing with water
+  const kuboWest = town.byId.get('town_bahay_kubo_west');
+  const kuboNorth = town.byId.get('town_bahay_kubo_north');
+  assert.equal(igniteTownObject(town, 'town_bahay_kubo_west', 420), true, 'Bamboo/nipa Bahay Kubo should ignite');
+  assert.equal(igniteTownObject(town, 'town_bahay_kubo_north', 420), true);
+  assert.equal(extinguishTownObject(town, 'town_bahay_kubo_north', 0.8), true, 'Water should extinguish burning Bahay Kubo');
+  assert.equal(kuboNorth.burning, false);
+
+  for (let i = 0; i < 160; i++) {
+    stepTownObjects(town, 0.08);
+    if (kuboWest.destroyed) break;
+  }
+  assert.equal(kuboWest.destroyed, true, 'Sustained fire should burn down bamboo/nipa Bahay Kubo');
+  assert.equal(kuboNorth.destroyed, false, 'Extinguished Bahay Kubo should survive');
+});
+
+test('Disasters (Tornado, Flash Flood, Earthquake, Meteor) damage and destroy Filipino town buildings and objects', () => {
+  // 1. Tornado over Sari-Sari Store & Tricycle
+  const townT = createFilipinoTownState();
+  const sari = townT.byId.get('town_sari_sari_store');
+  const torn = createTornado(sari.x, sari.z, { wanderRadius: 0, spinUpTime: 0.05 });
+  for (let i = 0; i < 200; i++) {
+    stepTornado(torn, 0.05);
+    applyTornadoToTown(townT, torn, computeTornadoWindAt, 0.05);
+  }
+  assert.ok(sari.roofDestroyed, 'Tornado wind uplift should tear roof off Sari-Sari Store');
+  assert.ok(sari.integrity < 0.5 || sari.destroyed, `Tornado should heavily damage or destroy Sari-Sari Store (integrity=${sari.integrity})`);
+
+  // 2. Flash Flood sweeping through street carts, monoblocks & CHB walls
+  const townF = createFilipinoTownState();
+  const flood = createFlashFlood({ direction: 1, startX: -32, endX: 65, surgeTime: 3.5, peakDepth: 2.6, minZ: -20, maxZ: 26 });
+  boostFlashFlood(flood);
+  for (let i = 0; i < 160; i++) {
+    stepFlashFlood(flood, 0.05);
+    applyFloodToTown(townF, flood, computeFloodSurfaceAt, 0.05);
+  }
+  const floodDestroyed = townF.objects.filter((o) => o.destroyed).length;
+  assert.ok(floodDestroyed >= 5, `Flash Flood should demolish vulnerable Filipino town street objects & walls, destroyed=${floodDestroyed}`);
+
+  // 3. Earthquake shearing town buildings & walls
+  const townQ = createFilipinoTownState();
+  const quake = createEarthquake({ seed: 2.3, epicenterX: 16, epicenterZ: 0 });
+  triggerEarthquakeAftershock(quake);
+  for (let i = 0; i < 180; i++) {
+    stepEarthquake(quake, 0.05);
+    applyEarthquakeToTown(townQ, quake, computeQuakeGroundAccel, 0.05);
+  }
+  const quakeDamaged = townQ.objects.filter((o) => o.integrity < 0.85).length;
+  assert.ok(quakeDamaged >= 10, `Earthquake should structurally damage Filipino town buildings/objects, damaged=${quakeDamaged}`);
+
+  // 4. Meteor Strike vaporizing Barangay Hall & blasting nearby objects
+  const townM = createFilipinoTownState();
+  const brgy = townM.byId.get('town_barangay_hall');
+  const meteorHits = applyMeteorToTown(townM, { x: brgy.x, y: 0, z: brgy.z }, 3.4, 13.0);
+  assert.ok(meteorHits.length >= 2, 'Meteor strike should hit Barangay Hall and nearby street objects');
+  assert.equal(brgy.destroyed, true, 'Direct meteor impact should vaporize Barangay Hall');
+});
+
+test('Deathmatch weapons and fighter slams destroy Filipino town cover and dynamically clear line-of-sight', () => {
+  const town = createFilipinoTownState();
+  const townEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    obstacles: town.solidObstacles,
+    townObjects: town.objects,
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  // Church Patio CHB wall blocks crouched LOS initially
+  const chb = town.byId.get('prop_chb_church_front');
+  assert.equal(hasLineOfSight(-23.0, 0.72, 3.2, -23.0, 0.72, 0.2, townEnv).clear, false);
+
+  // Fighter with RPG blasts through CHB wall shielding opponent!
+  const dm = createDeathmatchState({ anchorX: -23.0, anchorZ: 3.5, separation: 4.5, fighterCount: 2, weapons: [], fireHazards: false });
+  const f0 = dm.fighters[0];
+  const f1 = dm.fighters[1];
+  f0.x = -23.0; f0.z = 4.0;
+  f1.x = -23.0; f1.z = 0.4;
+  const rpg = spawnDeathmatchWeapon(dm, WEAPON_TYPES.RPG, f0.x, -0.18, f0.z);
+  rpg.heldBy = f0.id;
+  f0.weapon = rpg;
+  f0.weaponCooldown = 0;
+
+  let sawTownDamageEvent = false;
+  for (let i = 0; i < 140; i++) {
+    const evs = stepDeathmatch(dm, 0.03, townEnv);
+    if (evs.some((e) => e.type === 'town_damage')) sawTownDamageEvent = true;
+    if (chb.destroyed) break;
+  }
+
+  assert.equal(sawTownDamageEvent, true, 'Deathmatch combat should emit town_damage events when hitting Filipino town cover');
+  assert.equal(chb.destroyed, true, 'RPG blast should demolish the Church Patio CHB wall');
+  assert.equal(
+    hasLineOfSight(-23.0, 0.72, 3.2, -23.0, 0.72, 0.2, townEnv).clear,
+    true,
+    'Once CHB wall is destroyed, line-of-sight through its former position must be clear'
+  );
+  assert.equal(
+    getActiveTownObstacles(town).some((o) => o.id === chb.id),
+    false,
+    'Destroyed town cover must be excluded from active obstacles'
+  );
+
+  // High-speed thrown fighter slamming into a street cart shatters it!
+  const cart = town.byId.get('prop_cart_1');
+  assert.equal(cart.destroyed, false);
+  const slamDm = createDeathmatchState({ anchorX: cart.x - 1.5, anchorZ: cart.z, separation: 8.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const thrown = slamDm.fighters[0];
+  thrown.x = cart.x - 0.85;
+  thrown.z = cart.z;
+  thrown.y = 0.25;
+  thrown.vx = 13.5;
+  thrown.vy = 1.5;
+  thrown.vz = 0;
+  thrown.state = 'airborne';
+  thrown.grounded = false;
+  thrown.wallImpactCooldown = 0;
+
+  let cartSlamEv = false;
+  for (let i = 0; i < 20; i++) {
+    const evs = stepDeathmatch(slamDm, 0.025, townEnv);
+    if (evs.some((e) => e.type === 'town_damage' && e.townObjectId === cart.id)) cartSlamEv = true;
+    if (cart.destroyed) break;
+  }
+  assert.equal(cartSlamEv, true, 'High-speed fighter slam into street cart should emit town_damage');
+  assert.equal(cart.destroyed, true, 'High-speed fighter slam should shatter the street-food pushcart');
 });
 
 
