@@ -698,6 +698,8 @@ export function createFighterRig(fighter) {
     weaponKey: null,
     muzzleLight,
     groundRing,
+    ringMat,
+    baseAccentHex: fighter.accentHex,
     glowLight,
     primaryMat,
     accentMat,
@@ -728,9 +730,21 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.primaryMat.emissiveIntensity = 0.14 + (fighter.rage / 100) * 0.35;
   }
 
-  rig.glowLight.color.setHex(fighter.burnTimer > 0 ? 0xff6b1a : fighter.accentHex);
+  rig.glowLight.color.setHex(fighter.burnTimer > 0 ? 0xff6b1a : (fighter.isPlayer ? 0xfacc15 : fighter.accentHex));
   rig.glowLight.intensity = fighter.state === 'ko' ? 0.2 : (fighter.burnTimer > 0 ? 2.2 : (0.85 + (fighter.rage / 100) * 0.7));
   rig.groundRing.visible = fighter.grounded && fighter.state !== 'ko';
+  if (rig.ringMat) {
+    if (fighter.isPlayer) {
+      const pulse = 1.18 + Math.sin(elapsed * 6.5) * 0.08;
+      rig.groundRing.scale.set(pulse, pulse, 1);
+      rig.ringMat.color.setHex(0xfacc15);
+      rig.ringMat.opacity = 0.92;
+    } else {
+      rig.groundRing.scale.set(1, 1, 1);
+      rig.ringMat.color.setHex(rig.baseAccentHex ?? fighter.accentHex);
+      rig.ringMat.opacity = 0.65;
+    }
+  }
 
   // Reset pose defaults
   rig.bodyPivot.position.set(0, 0.94, 0);
@@ -796,7 +810,7 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     rig.leftLeg.hip.rotation.set(-0.18, 0, -0.15);
     rig.rightLeg.hip.rotation.set(0.18, 0, 0.15);
-  } else if (st === 'in_cover') {
+  } else if (st === 'in_cover' || (fighter.isPlayer && fighter.crouching && Math.hypot(fighter.vx, fighter.vz) < 0.8 && !fighter.firingWeapon)) {
     // Low tactical crouch behind building/jeepney/CHB cover!
     const breathe = Math.sin(elapsed * 4.5 + fighter.id) * 0.025;
     rig.bodyPivot.position.y = 0.64 + breathe;
@@ -819,7 +833,7 @@ export function updateFighterRig(rig, fighter, elapsed) {
       rig.leftArm.elbow.rotation.set(-1.6, 0, 0);
       rig.rightArm.elbow.rotation.set(-1.6, 0, 0);
     }
-  } else if (st === 'seek_cover') {
+  } else if (st === 'seek_cover' || (fighter.isPlayer && fighter.crouching && !fighter.firingWeapon)) {
     // Low crouched tactical sprint darting for building cover!
     const spd = Math.hypot(fighter.vx, fighter.vz);
     const moveAmt = Math.min(1, spd / 4.2);
@@ -844,14 +858,14 @@ export function updateFighterRig(rig, fighter, elapsed) {
       rig.leftArm.elbow.rotation.set(-1.35, 0, 0);
       rig.rightArm.elbow.rotation.set(-1.35, 0, 0);
     }
-  } else if (st === 'firing_weapon' || st === 'peek_fire') {
+  } else if (st === 'firing_weapon' || st === 'peek_fire' || (fighter.isPlayer && fighter.firingWeapon && hasWeapon)) {
     const isPeek = st === 'peek_fire';
     const peekLean = isPeek ? -(fighter.peekDirSign || 1) * 0.22 : 0;
     const spd = Math.hypot(fighter.vx, fighter.vz);
     const moveAmt = Math.min(1, spd / 3.2);
     const stride = Math.sin(p) * 0.45 * moveAmt;
     const recoil = Math.sin(elapsed * 44 + fighter.id) * 0.035;
-    rig.bodyPivot.position.y = isPeek ? 0.85 : 0.90;
+    rig.bodyPivot.position.y = fighter.crouching ? 0.72 : (isPeek ? 0.85 : 0.90);
     rig.torsoPivot.rotation.set(-0.08 + recoil, -0.18, peekLean);
     rig.headPivot.rotation.set(0, 0.16, -peekLean * 0.4);
 

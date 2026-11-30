@@ -84,6 +84,11 @@ import {
   createDeathmatchState,
   spawnDeathmatchWeapon,
   spawnDeathmatchFire,
+  joinDeathmatchAsFighter,
+  leaveDeathmatchPlayer,
+  setDeathmatchPlayerInput,
+  getPlayerFighter,
+  findNearbyPlayerInteractable,
   stepDeathmatch,
   restartDeathmatch
 } from './deathmatch.js';
@@ -2936,16 +2941,401 @@ const structuralBlockById = new Map(structuralBlocks.map((b) => [b.id, b]));
 const _dmHudEl = document.getElementById('dm-hud');
 const _dmObjectiveEl = document.getElementById('dm-objective');
 const _dmTickerEl = document.getElementById('dm-ticker');
+const _dmJoinBtn = document.getElementById('btn-dm-join');
 const _dmFollowBtn = document.getElementById('btn-dm-follow');
 const _dmCards = [0, 1, 2, 3].map((idx) => ({
   card: document.getElementById(`dm-card-${idx}`),
   name: document.getElementById(`dm-f${idx}-name`),
+  role: document.getElementById(`dm-f${idx}-role`),
   kills: document.getElementById(`dm-f${idx}-kills`),
   hpBar: document.getElementById(`dm-f${idx}-hp`),
   weapon: document.getElementById(`dm-f${idx}-weapon`),
   hpText: document.getElementById(`dm-f${idx}-hp-text`)
 }));
+const _dmPlayerHudEl = document.getElementById('dm-player-hud');
+const _dmCrosshairEl = document.getElementById('dm-crosshair');
+const _dmTargetLabelEl = document.getElementById('dm-target-label');
+const _dmPlayerStatusEl = document.getElementById('dm-player-status');
+const _dmInteractPromptEl = document.getElementById('dm-interact-prompt');
+const _dmPbarIdEl = document.getElementById('dm-pbar-id');
+const _dmPbarHpEl = document.getElementById('dm-pbar-hp');
+const _dmPbarStamEl = document.getElementById('dm-pbar-stam');
+const _dmPbarHpTextEl = document.getElementById('dm-pbar-hp-text');
+const _dmPbarWeaponEl = document.getElementById('dm-pbar-weapon');
+const _dmPbarKdEl = document.getElementById('dm-pbar-kd');
+const _dmLockHintEl = document.getElementById('dm-lock-hint');
+const _dmTouchStickEl = document.getElementById('dm-touch-stick');
+const _dmTouchKnobEl = document.getElementById('dm-touch-knob');
 let _lastDmHudSig = '';
+
+// Player-controlled fighter camera & input state
+const dmKeysDown = new Set();
+let dmPlayerYaw = 0;
+let dmPlayerPitch = -0.06;
+let dmPlayerMouseFire = false;
+let dmPlayerMouseGrapple = false;
+let dmPlayerTouchFire = false;
+let dmPlayerTouchMoveF = 0;
+let dmPlayerTouchMoveR = 0;
+let dmTouchStickPointerId = null;
+let dmTouchLookPointerId = null;
+let dmTouchLookLastX = 0;
+let dmTouchLookLastY = 0;
+let dmMouseDragLook = false;
+let dmMouseDragLastX = 0;
+let dmMouseDragLastY = 0;
+let dmHitFlashTimer = 0;
+let dmAimTargetFighter = null;
+let dmProgrammaticInputOverride = false;
+const _dmPlayerCamPos = new THREE.Vector3();
+const _dmPlayerLookTarget = new THREE.Vector3();
+const _dmPlayerAimPoint = new THREE.Vector3();
+const _dmPlayerAimDir = new THREE.Vector3();
+
+function isDeathmatchPlayerActive() {
+  return Boolean(
+    gameMode === GAME_MODES.DEATHMATCH &&
+    activeDeathmatch &&
+    activeDeathmatch.playerFighterId != null &&
+    getPlayerFighter(activeDeathmatch)
+  );
+}
+
+function resetDeathmatchPlayerInputDevices() {
+  dmKeysDown.clear();
+  dmPlayerMouseFire = false;
+  dmPlayerMouseGrapple = false;
+  dmPlayerTouchFire = false;
+  dmPlayerTouchMoveF = 0;
+  dmPlayerTouchMoveR = 0;
+  dmTouchStickPointerId = null;
+  dmTouchLookPointerId = null;
+  dmMouseDragLook = false;
+  if (_dmTouchKnobEl) _dmTouchKnobEl.style.transform = 'translate(-50%, -50%)';
+}
+
+function exitDeathmatchPointerLock() {
+  try {
+    if (document.pointerLockElement === renderer.domElement && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+  } catch {}
+}
+
+function snapDeathmatchPlayerCamera(fighter) {
+  if (!fighter) return;
+  dmPlayerYaw = fighter.yaw || 0;
+  dmPlayerPitch = -0.06;
+  const fwdX = Math.sin(dmPlayerYaw);
+  const fwdZ = Math.cos(dmPlayerYaw);
+  const rightX = -Math.cos(dmPlayerYaw);
+  const rightZ = Math.sin(dmPlayerYaw);
+  const cosP = Math.cos(dmPlayerPitch);
+  const sinP = Math.sin(dmPlayerPitch);
+  const pivotX = fighter.x + rightX * 0.55;
+  const pivotY = fighter.y + 1.62;
+  const pivotZ = fighter.z + rightZ * 0.55;
+  const dist = 5.4;
+  camera.position.set(
+    pivotX - fwdX * cosP * dist,
+    Math.max(fighter.y + 0.75, pivotY - sinP * dist + 0.65),
+    pivotZ - fwdZ * cosP * dist
+  );
+  _dmPlayerLookTarget.set(pivotX + fwdX * cosP * 24, pivotY + sinP * 24, pivotZ + fwdZ * cosP * 24);
+  camera.lookAt(_dmPlayerLookTarget);
+  controls.target.copy(_dmPlayerLookTarget);
+}
+
+function joinDeathmatchPlayer(fighterId = 0) {
+  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) {
+    setGameMode(GAME_MODES.DEATHMATCH);
+  }
+  if (!activeDeathmatch) return null;
+  const fighter = joinDeathmatchAsFighter(activeDeathmatch, fighterId);
+  if (!fighter) return null;
+  resetDeathmatchPlayerInputDevices();
+  controls.enabled = false;
+  isPointerDown = false;
+  hoseStreamMesh.visible = false;
+  snapDeathmatchPlayerCamera(fighter);
+  syncDeathmatchHud(true);
+  syncDeathmatchPlayerHud(null);
+  showDisasterHint(`🎮 Joined as ${fighter.name.toUpperCase()}! WASD move · Mouse aim · LMB fire/punch · RMB grapple/ram`, 3400);
+  return fighter;
+}
+
+function leaveDeathmatchPlayerMode() {
+  if (!activeDeathmatch || activeDeathmatch.playerFighterId == null) return false;
+  const ok = leaveDeathmatchPlayer(activeDeathmatch);
+  resetDeathmatchPlayerInputDevices();
+  exitDeathmatchPointerLock();
+  controls.enabled = (tool === 'orbit');
+  syncDeathmatchHud(true);
+  syncDeathmatchPlayerHud(null);
+  if (ok) {
+    showDisasterHint('👁️ Returned to Spectate Mode — AI resumed control', 1800);
+  }
+  return ok;
+}
+
+function syncDeathmatchPlayerHud(env = null) {
+  const active = isDeathmatchPlayerActive();
+  document.body.classList.toggle('dm-playing', active);
+  if (_dmPlayerHudEl) _dmPlayerHudEl.classList.toggle('visible', active);
+  if (!active) {
+    dmAimTargetFighter = null;
+    return;
+  }
+  const f = getPlayerFighter(activeDeathmatch);
+  if (!f) return;
+
+  if (_dmPbarIdEl) _dmPbarIdEl.textContent = `🎮 YOU · ${f.name.toUpperCase()}`;
+  if (_dmPbarHpEl) _dmPbarHpEl.style.width = `${Math.max(0, Math.min(100, (f.hp / f.maxHp) * 100))}%`;
+  if (_dmPbarStamEl) _dmPbarStamEl.style.width = `${Math.max(0, Math.min(100, (f.stamina / f.maxStamina) * 100))}%`;
+  if (_dmPbarHpTextEl) {
+    const fx = f.burnTimer > 0 ? '🔥 ' : (f.wetTimer > 0 ? '💧 ' : '');
+    _dmPbarHpTextEl.textContent = f.state === 'ko' ? 'DEAD' : `${fx}${Math.ceil(f.hp)} HP`;
+  }
+  if (_dmPbarWeaponEl) {
+    _dmPbarWeaponEl.textContent = f.heldProp
+      ? `🪨 ${f.heldProp.name}`
+      : formatFighterWeaponBadge(f);
+  }
+  if (_dmPbarKdEl) _dmPbarKdEl.textContent = `${f.kills} K / ${f.deaths} D`;
+
+  if (_dmPlayerStatusEl) {
+    if (activeDeathmatch.matchOver) {
+      _dmPlayerStatusEl.textContent = `🏆 ${activeDeathmatch.matchOver.winnerName.toUpperCase()} WINS! New match starting...`;
+      _dmPlayerStatusEl.classList.add('visible');
+    } else if (f.state === 'ko') {
+      _dmPlayerStatusEl.textContent = `☠️ ELIMINATED · Respawning in ${Math.max(1, Math.ceil(f.respawnTimer))}s`;
+      _dmPlayerStatusEl.classList.add('visible');
+    } else if (f.state === 'grabbed') {
+      _dmPlayerStatusEl.textContent = '🤼 GRABBED BY OPPONENT!';
+      _dmPlayerStatusEl.classList.add('visible');
+    } else {
+      _dmPlayerStatusEl.classList.remove('visible');
+    }
+  }
+
+  if (_dmCrosshairEl) {
+    _dmCrosshairEl.style.display = f.state === 'ko' ? 'none' : '';
+    _dmCrosshairEl.classList.toggle('locked-target', Boolean(dmAimTargetFighter));
+    _dmCrosshairEl.classList.toggle('hit-flash', dmHitFlashTimer > 0);
+  }
+  if (_dmTargetLabelEl) {
+    if (dmAimTargetFighter && f.state !== 'ko') {
+      _dmTargetLabelEl.textContent = `${dmAimTargetFighter.name.toUpperCase()} · ${Math.ceil(dmAimTargetFighter.hp)} HP`;
+      _dmTargetLabelEl.classList.add('visible');
+    } else {
+      _dmTargetLabelEl.classList.remove('visible');
+    }
+  }
+
+  if (_dmInteractPromptEl) {
+    if (f.state !== 'ko' && f.heldProp) {
+      _dmInteractPromptEl.textContent = `[LMB / E] Hurl ${f.heldProp.name}`;
+      _dmInteractPromptEl.classList.add('visible');
+    } else if (f.state !== 'ko' && env) {
+      const interactable = findNearbyPlayerInteractable(activeDeathmatch, f, env, 2.35);
+      if (interactable) {
+        _dmInteractPromptEl.textContent = interactable.label;
+        _dmInteractPromptEl.classList.add('visible');
+      } else {
+        _dmInteractPromptEl.classList.remove('visible');
+      }
+    } else {
+      _dmInteractPromptEl.classList.remove('visible');
+    }
+  }
+
+  if (_dmLockHintEl) {
+    const locked = document.pointerLockElement === renderer.domElement;
+    _dmLockHintEl.textContent = locked
+      ? 'Mouse locked · ESC to unlock'
+      : 'Click arena to lock mouse · Arrow keys also turn';
+  }
+}
+
+function updateDeathmatchPlayerCameraAndAim(dt, env) {
+  const f = getPlayerFighter(activeDeathmatch);
+  if (!f) return;
+
+  // Allow keyboard ArrowLeft/ArrowRight smooth turning for trackpad/keyboard players
+  const turnInput = (dmKeysDown.has('ArrowLeft') ? 1 : 0) - (dmKeysDown.has('ArrowRight') ? 1 : 0);
+  if (turnInput !== 0) {
+    dmPlayerYaw += turnInput * 2.55 * dt;
+    while (dmPlayerYaw > Math.PI) dmPlayerYaw -= Math.PI * 2;
+    while (dmPlayerYaw < -Math.PI) dmPlayerYaw += Math.PI * 2;
+  }
+
+  const fwdX = Math.sin(dmPlayerYaw);
+  const fwdZ = Math.cos(dmPlayerYaw);
+  const rightX = -Math.cos(dmPlayerYaw);
+  const rightZ = Math.sin(dmPlayerYaw);
+  const cosP = Math.cos(dmPlayerPitch);
+  const sinP = Math.sin(dmPlayerPitch);
+  const lookDirX = fwdX * cosP;
+  const lookDirY = sinP;
+  const lookDirZ = fwdZ * cosP;
+
+  if (f.state === 'ko') {
+    // Smooth elevated spectator view over downed fighter until respawn
+    _dmPlayerCamPos.set(f.x - fwdX * 7.2, Math.max(2.6, f.y + 4.4), f.z - fwdZ * 7.2);
+    _dmPlayerLookTarget.set(f.x, f.y + 0.7, f.z);
+    const alpha = 1 - Math.exp(-5.0 * dt);
+    camera.position.lerp(_dmPlayerCamPos, alpha);
+    camera.lookAt(_dmPlayerLookTarget);
+    controls.target.copy(_dmPlayerLookTarget);
+    dmAimTargetFighter = null;
+    return;
+  }
+
+  const isSniper = Boolean(f.weapon && f.weapon.type === WEAPON_TYPES.SNIPER_RIFLE);
+  const camDist = isSniper ? 3.85 : (f.crouching ? 4.45 : 5.35);
+  const shoulderOffset = isSniper ? 0.62 : 0.54;
+  const pivotX = f.x + rightX * shoulderOffset;
+  const pivotY = f.y + (f.crouching ? 1.24 : 1.62);
+  const pivotZ = f.z + rightZ * shoulderOffset;
+
+  const minCamY = getSupportingFloorY(pivotX - lookDirX * camDist, pivotY + 1.0, pivotZ - lookDirZ * camDist) + 0.55;
+  _dmPlayerCamPos.set(
+    pivotX - lookDirX * camDist,
+    Math.max(minCamY, pivotY - lookDirY * camDist + 0.62),
+    pivotZ - lookDirZ * camDist
+  );
+  _dmPlayerLookTarget.set(
+    pivotX + lookDirX * 28.0,
+    pivotY + lookDirY * 28.0,
+    pivotZ + lookDirZ * 28.0
+  );
+
+  const camAlpha = 1 - Math.exp(-16.0 * dt);
+  camera.position.lerp(_dmPlayerCamPos, camAlpha);
+  camera.lookAt(_dmPlayerLookTarget);
+  controls.target.copy(_dmPlayerLookTarget);
+
+  // Compute exact world aim point under the center crosshair ray so bullets/RPGs land dead-center!
+  _dmPlayerAimDir.copy(_dmPlayerLookTarget).sub(camera.position).normalize();
+  const ox = camera.position.x;
+  const oy = camera.position.y;
+  const oz = camera.position.z;
+  const dx = _dmPlayerAimDir.x;
+  const dy = _dmPlayerAimDir.y;
+  const dz = _dmPlayerAimDir.z;
+
+  let bestT = 42.0;
+  let lockedFighter = null;
+
+  // Check ground plane intersection
+  if (dy < -0.005) {
+    const tGround = (-0.18 - oy) / dy;
+    if (tGround > 1.5 && tGround < bestT) bestT = tGround;
+  }
+
+  // Check solid buildings / walls along crosshair ray
+  const checkBoxList = (list) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b || b.destroyed) continue;
+      const minX = b.minX ?? (b.x - (b.w ?? 1) * 0.5);
+      const maxX = b.maxX ?? (b.x + (b.w ?? 1) * 0.5);
+      const minY = b.minY ?? ((b.y ?? 1) - (b.h ?? 2) * 0.5);
+      const maxY = b.maxY ?? ((b.y ?? 1) + (b.h ?? 2) * 0.5);
+      const minZ = b.minZ ?? (b.z - (b.d ?? 1) * 0.5);
+      const maxZ = b.maxZ ?? (b.z + (b.d ?? 1) * 0.5);
+      let tmin = 0.8;
+      let tmax = bestT;
+      if (Math.abs(dx) < 1e-6) {
+        if (ox < minX || ox > maxX) continue;
+      } else {
+        let t1 = (minX - ox) / dx;
+        let t2 = (maxX - ox) / dx;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+      if (Math.abs(dy) < 1e-6) {
+        if (oy < minY || oy > maxY) continue;
+      } else {
+        let t1 = (minY - oy) / dy;
+        let t2 = (maxY - oy) / dy;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (oz < minZ || oz > maxZ) continue;
+      } else {
+        let t1 = (minZ - oz) / dz;
+        let t2 = (maxZ - oz) / dz;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+      if (tmin < bestT) bestT = tmin;
+    }
+  };
+  if (env) {
+    checkBoxList(env.blocks);
+    checkBoxList(env.obstacles);
+  }
+
+  // Check living opponent fighters along crosshair ray (highlight crosshair & snap aim to center mass!)
+  for (let i = 0; i < activeDeathmatch.fighters.length; i++) {
+    const opp = activeDeathmatch.fighters[i];
+    if (!opp || opp.id === f.id || opp.state === 'ko') continue;
+    const cy = opp.y + (opp.crouching ? 0.68 : 1.0);
+    const toX = opp.x - ox;
+    const toY = cy - oy;
+    const toZ = opp.z - oz;
+    const proj = toX * dx + toY * dy + toZ * dz;
+    if (proj <= camDist * 0.7 || proj >= bestT) continue;
+    const px = ox + dx * proj;
+    const py = oy + dy * proj;
+    const pz = oz + dz * proj;
+    if (Math.hypot(opp.x - px, opp.z - pz) <= 0.72 && Math.abs(cy - py) <= (opp.crouching ? 0.72 : 1.08)) {
+      bestT = proj;
+      lockedFighter = opp;
+    }
+  }
+
+  dmAimTargetFighter = lockedFighter;
+  if (lockedFighter) {
+    _dmPlayerAimPoint.set(lockedFighter.x, lockedFighter.y + (lockedFighter.crouching ? 0.68 : 1.0), lockedFighter.z);
+  } else {
+    _dmPlayerAimPoint.set(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT);
+  }
+
+  // Push live keyboard/mouse/touch controls into Deathmatch player input
+  if (dmProgrammaticInputOverride) {
+    if (Number.isFinite(activeDeathmatch.playerInput?.yaw)) dmPlayerYaw = activeDeathmatch.playerInput.yaw;
+    if (Number.isFinite(activeDeathmatch.playerInput?.pitch)) dmPlayerPitch = activeDeathmatch.playerInput.pitch;
+    return;
+  }
+  const kbF = (dmKeysDown.has('KeyW') || dmKeysDown.has('ArrowUp') ? 1 : 0) - (dmKeysDown.has('KeyS') || dmKeysDown.has('ArrowDown') ? 1 : 0);
+  const kbR = (dmKeysDown.has('KeyD') ? 1 : 0) - (dmKeysDown.has('KeyA') ? 1 : 0);
+  const moveF = Math.max(-1, Math.min(1, kbF + dmPlayerTouchMoveF));
+  const moveR = Math.max(-1, Math.min(1, kbR + dmPlayerTouchMoveR));
+
+  setDeathmatchPlayerInput(activeDeathmatch, {
+    moveForward: moveF,
+    moveRight: moveR,
+    yaw: dmPlayerYaw,
+    pitch: dmPlayerPitch,
+    sprint: dmKeysDown.has('ShiftLeft') || dmKeysDown.has('ShiftRight'),
+    crouch: dmKeysDown.has('KeyC') || dmKeysDown.has('ControlLeft'),
+    fire: dmPlayerMouseFire || dmPlayerTouchFire || dmKeysDown.has('KeyF') || dmKeysDown.has('KeyJ'),
+    grapple: dmPlayerMouseGrapple || dmKeysDown.has('KeyG') || dmKeysDown.has('KeyK'),
+    aimX: _dmPlayerAimPoint.x,
+    aimY: _dmPlayerAimPoint.y,
+    aimZ: _dmPlayerAimPoint.z
+  });
+}
 
 const _dmCamDesiredPos = new THREE.Vector3();
 const _dmCamDesiredTarget = new THREE.Vector3();
@@ -2986,12 +3376,14 @@ function syncDeathmatchHud(force = false) {
   if (!_dmHudEl) return;
   if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) {
     _dmHudEl.classList.remove('visible');
+    syncDeathmatchPlayerHud(null);
     return;
   }
   _dmHudEl.classList.add('visible');
 
   const fighters = activeDeathmatch.fighters;
   const killLimit = activeDeathmatch.killLimit;
+  const playerId = activeDeathmatch.playerFighterId;
   let maxKills = 0;
   let leader = fighters[0];
   for (let i = 0; i < fighters.length; i++) {
@@ -3005,10 +3397,10 @@ function syncDeathmatchHud(force = false) {
     ? `🏆 ${activeDeathmatch.matchOver.winnerName.toUpperCase()} WINS (${activeDeathmatch.matchOver.kills}/${killLimit})`
     : `☠️ DEATHMATCH · FIRST TO ${killLimit} KILLS${maxKills > 0 ? ` · 👑 ${leader.name.toUpperCase()} ${maxKills}/${killLimit}` : ''}`;
 
-  const parts = [objText, activeDeathmatch.lastCommentary];
+  const parts = [objText, activeDeathmatch.lastCommentary, String(playerId ?? 'spec')];
   for (let i = 0; i < fighters.length; i++) {
     const f = fighters[i];
-    parts.push(`${Math.ceil(f.hp)}|${f.kills}|${f.state}|${formatFighterWeaponBadge(f)}`);
+    parts.push(`${Math.ceil(f.hp)}|${f.kills}|${f.state}|${f.isPlayer ? 1 : 0}|${formatFighterWeaponBadge(f)}`);
   }
   const sig = parts.join('||');
   if (!force && sig === _lastDmHudSig) return;
@@ -3016,6 +3408,14 @@ function syncDeathmatchHud(force = false) {
 
   if (_dmObjectiveEl) _dmObjectiveEl.textContent = objText;
   if (_dmTickerEl) _dmTickerEl.textContent = activeDeathmatch.lastCommentary;
+  if (_dmJoinBtn) {
+    const joined = playerId != null;
+    _dmJoinBtn.classList.toggle('active', joined);
+    _dmJoinBtn.textContent = joined ? '👁️ Spectate' : '🎮 Join Match';
+    _dmJoinBtn.title = joined
+      ? 'Leave fighter control and return to spectator camera'
+      : 'Join Deathmatch and replace a fighter (or click any fighter card below)';
+  }
 
   for (let i = 0; i < _dmCards.length; i++) {
     const ui = _dmCards[i];
@@ -3027,10 +3427,16 @@ function syncDeathmatchHud(force = false) {
     }
     ui.card.style.display = '';
     const isLeader = maxKills > 0 && f.kills === maxKills;
+    const isPlayer = Boolean(f.isPlayer && playerId === f.id);
     ui.card.classList.toggle('leader', isLeader);
+    ui.card.classList.toggle('player', isPlayer);
     ui.card.classList.toggle('dead', f.state === 'ko');
     ui.card.classList.toggle('burning', f.state !== 'ko' && (f.burnTimer > 0 || f.inFire));
+    ui.card.title = isPlayer
+      ? `You are controlling ${f.name.toUpperCase()} (click another fighter to switch, or click Spectate to leave)`
+      : `Click to join Deathmatch and replace ${f.name.toUpperCase()}`;
     if (ui.name) ui.name.textContent = `${isLeader ? '👑 ' : ''}${f.name.toUpperCase()}`;
+    if (ui.role) ui.role.textContent = isPlayer ? 'YOU' : 'PLAY';
     if (ui.kills) ui.kills.textContent = `${f.kills}/${killLimit}`;
     if (ui.hpBar) ui.hpBar.style.width = `${Math.max(0, Math.min(100, (f.hp / f.maxHp) * 100))}%`;
     if (ui.weapon) ui.weapon.textContent = formatFighterWeaponBadge(f);
@@ -3058,30 +3464,43 @@ function setGameMode(nextMode, options = {}) {
   }
 
   if (gameMode === GAME_MODES.DEATHMATCH) {
+    resetDeathmatchPlayerInputDevices();
+    exitDeathmatchPointerLock();
     const anchor = getDeathmatchSpawnAnchor(options);
     activeDeathmatch = createDeathmatchState({
       anchorX: anchor.anchorX,
       anchorZ: anchor.anchorZ,
       groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ),
       fighterCount: options.fighterCount,
-      killLimit: options.killLimit
+      killLimit: options.killLimit,
+      playerFighterId: options.playerFighterId
     });
     dmVisuals.attachMatch(activeDeathmatch);
     setDeathmatchFollowCam(options.followCam !== false);
-    if (options.frameNow !== false) {
+    const pf = getPlayerFighter(activeDeathmatch);
+    if (pf) {
+      controls.enabled = false;
+      snapDeathmatchPlayerCamera(pf);
+    } else if (options.frameNow !== false) {
+      controls.enabled = (tool === 'orbit');
       camera.position.set(ARENA_CENTER.x - 2.0, 26.0, ARENA_CENTER.z + 48.0);
       controls.target.set(ARENA_CENTER.x, 1.4, ARENA_CENTER.z);
       camera.updateProjectionMatrix();
       controls.update();
     }
     syncDeathmatchHud(true);
+    syncDeathmatchPlayerHud(null);
     if (changed) {
-      showDisasterHint(`☠️ Barangay San Isidro Deathmatch: First to ${activeDeathmatch.killLimit} kills! Tactical cover AI, scattered weapons & fire hazards active!`, 3200);
+      showDisasterHint(`☠️ Barangay San Isidro Deathmatch: First to ${activeDeathmatch.killLimit} kills! Click 🎮 Join Match or any fighter card to fight!`, 3400);
     }
   } else {
+    resetDeathmatchPlayerInputDevices();
+    exitDeathmatchPointerLock();
     activeDeathmatch = null;
     dmVisuals.clear();
+    controls.enabled = (tool === 'orbit');
     syncDeathmatchHud(true);
+    syncDeathmatchPlayerHud(null);
     if (changed) {
       updateCameraFraming();
       controls.update();
@@ -3102,10 +3521,16 @@ function startDeathmatchRestart(options = {}) {
     anchorZ: anchor.anchorZ,
     groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ),
     fighterCount: options.fighterCount,
-    killLimit: options.killLimit
+    killLimit: options.killLimit,
+    preservePlayer: options.preservePlayer !== false
   });
   dmVisuals.attachMatch(activeDeathmatch);
+  const pf = getPlayerFighter(activeDeathmatch);
+  if (pf) {
+    snapDeathmatchPlayerCamera(pf);
+  }
   syncDeathmatchHud(true);
+  syncDeathmatchPlayerHud(null);
   showDisasterHint(`☠️ Deathmatch #${activeDeathmatch.matchNumber} — First to ${activeDeathmatch.killLimit} kills!`, 2000);
 }
 
@@ -3308,8 +3733,20 @@ function buildDeathmatchEnvSnapshot() {
 }
 
 function handleDeathmatchEvents(events) {
+  const playerId = activeDeathmatch?.playerFighterId;
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
+    if (
+      playerId != null &&
+      (
+        (ev.type === 'weapon_shot' && ev.fighterId === playerId && ev.hitFighter) ||
+        (ev.type === 'weapon_stream' && ev.fighterId === playerId && ev.hitFighter) ||
+        (ev.type === 'strike_hit' && ev.attackerId === playerId) ||
+        (ev.type === 'kill' && ev.killerId === playerId)
+      )
+    ) {
+      dmHitFlashTimer = 0.14;
+    }
     if (ev.type === 'wall_smash') {
       const b = structuralBlockById.get(ev.blockId);
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
@@ -3746,7 +4183,12 @@ function handleDeathmatchEvents(events) {
 
 function stepDeathmatchMode(dt, elapsed) {
   if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return;
+  dmHitFlashTimer = Math.max(0, dmHitFlashTimer - dt);
   const env = buildDeathmatchEnvSnapshot();
+  const playerActiveBefore = isDeathmatchPlayerActive();
+  if (playerActiveBefore) {
+    updateDeathmatchPlayerCameraAndAim(dt, env);
+  }
   const events = stepDeathmatch(activeDeathmatch, dt, env);
   if (events.length > 0) {
     handleDeathmatchEvents(events);
@@ -3822,51 +4264,64 @@ function stepDeathmatchMode(dt, elapsed) {
   dmVisuals.sync(activeDeathmatch, elapsed, dt);
   syncDeathmatchHud(false);
 
-  // Smooth cinematic follow camera framing living Deathmatch combatants across the 4x enlarged map
-  if (dmFollowCam && !(tool === 'orbit' && isPointerDown)) {
-    const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
-    const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    let sumX = 0, sumY = 0, sumZ = 0;
-    for (let i = 0; i < pool.length; i++) {
-      const f = pool[i];
-      sumX += f.x;
-      sumY += f.y;
-      sumZ += f.z;
-      if (f.x < minX) minX = f.x;
-      if (f.x > maxX) maxX = f.x;
-      if (f.z < minZ) minZ = f.z;
-      if (f.z > maxZ) maxZ = f.z;
+  if (isDeathmatchPlayerActive()) {
+    updateDeathmatchPlayerCameraAndAim(dt, env);
+    syncDeathmatchPlayerHud(env);
+  } else {
+    syncDeathmatchPlayerHud(null);
+    // Smooth cinematic follow camera framing living Deathmatch combatants across the 4x enlarged map
+    if (dmFollowCam && !(tool === 'orbit' && isPointerDown)) {
+      const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
+      const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      let sumX = 0, sumY = 0, sumZ = 0;
+      for (let i = 0; i < pool.length; i++) {
+        const f = pool[i];
+        sumX += f.x;
+        sumY += f.y;
+        sumZ += f.z;
+        if (f.x < minX) minX = f.x;
+        if (f.x > maxX) maxX = f.x;
+        if (f.z < minZ) minZ = f.z;
+        if (f.z > maxZ) maxZ = f.z;
+      }
+      const midX = sumX / pool.length;
+      const midY = sumY / pool.length + 1.05;
+      const midZ = sumZ / pool.length;
+      const spread = Math.hypot(maxX - minX, maxZ - minZ);
+      const camDist = Math.max(11.5, Math.min(72.0, 10.5 + spread * 0.78));
+      const camHeight = Math.max(5.8, Math.min(36.0, 5.2 + spread * 0.34 + Math.max(0, midY - 1.0) * 0.55));
+      _dmCamDesiredTarget.set(midX, midY, midZ - 0.6);
+      _dmCamDesiredPos.set(midX - 1.8, camHeight, midZ + camDist);
+      const alpha = 1 - Math.exp(-3.2 * dt);
+      controls.target.lerp(_dmCamDesiredTarget, alpha);
+      camera.position.lerp(_dmCamDesiredPos, alpha);
     }
-    const midX = sumX / pool.length;
-    const midY = sumY / pool.length + 1.05;
-    const midZ = sumZ / pool.length;
-    const spread = Math.hypot(maxX - minX, maxZ - minZ);
-    const camDist = Math.max(11.5, Math.min(72.0, 10.5 + spread * 0.78));
-    const camHeight = Math.max(5.8, Math.min(36.0, 5.2 + spread * 0.34 + Math.max(0, midY - 1.0) * 0.55));
-    _dmCamDesiredTarget.set(midX, midY, midZ - 0.6);
-    _dmCamDesiredPos.set(midX - 1.8, camHeight, midZ + camDist);
-    const alpha = 1 - Math.exp(-3.2 * dt);
-    controls.target.lerp(_dmCamDesiredTarget, alpha);
-    camera.position.lerp(_dmCamDesiredPos, alpha);
   }
 }
 
 function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
   if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return null;
-  const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
-  const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
-  let midX = activeDeathmatch.anchorX;
-  let midZ = activeDeathmatch.anchorZ;
-  if (pool.length > 0) {
-    midX = pool.reduce((s, f) => s + f.x, 0) / pool.length;
-    midZ = pool.reduce((s, f) => s + f.z, 0) / pool.length;
+  const pf = getPlayerFighter(activeDeathmatch);
+  let wx, wz;
+  if (!Number.isFinite(x) && !Number.isFinite(z) && pf && pf.state !== 'ko') {
+    wx = pf.x + Math.sin(pf.yaw) * 3.2;
+    wz = pf.z + Math.cos(pf.yaw) * 3.2;
+  } else {
+    const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
+    const pool = alive.length > 0 ? alive : activeDeathmatch.fighters;
+    let midX = activeDeathmatch.anchorX;
+    let midZ = activeDeathmatch.anchorZ;
+    if (pool.length > 0) {
+      midX = pool.reduce((s, f) => s + f.x, 0) / pool.length;
+      midZ = pool.reduce((s, f) => s + f.z, 0) / pool.length;
+    }
+    wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 16.0;
+    wz = Number.isFinite(z) ? z : midZ + (Math.random() - 0.5) * 12.0;
   }
-  let wx = Number.isFinite(x) ? x : midX + (Math.random() - 0.5) * 16.0;
-  let wz = Number.isFinite(z) ? z : midZ + (Math.random() - 0.5) * 12.0;
   wx = Math.max(ARENA_BOUNDS.minX + 2.0, Math.min(ARENA_BOUNDS.maxX - 2.0, wx));
   wz = Math.max(ARENA_BOUNDS.minZ + 2.0, Math.min(ARENA_BOUNDS.maxZ - 2.0, wz));
-  if (!Number.isFinite(x) && !Number.isFinite(z) && getHouseAt(wx, wz)) {
+  if (!Number.isFinite(x) && !Number.isFinite(z) && !pf && getHouseAt(wx, wz)) {
     wz = wz >= 0 ? 5.8 : -6.2;
   }
   const wy = getSupportingFloorY(wx, 1.0, wz);
@@ -3884,7 +4339,41 @@ function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
 
 document.getElementById('btn-mode-sandbox')?.addEventListener('click', () => setGameMode(GAME_MODES.SANDBOX));
 document.getElementById('btn-mode-deathmatch')?.addEventListener('click', () => setGameMode(GAME_MODES.DEATHMATCH));
-_dmFollowBtn?.addEventListener('click', () => setDeathmatchFollowCam(!dmFollowCam));
+_dmJoinBtn?.addEventListener('click', () => {
+  audio.unlock();
+  if (isDeathmatchPlayerActive()) {
+    leaveDeathmatchPlayerMode();
+  } else {
+    joinDeathmatchPlayer(0);
+  }
+});
+_dmCards.forEach((ui, idx) => {
+  if (!ui.card) return;
+  const selectFighter = () => {
+    audio.unlock();
+    if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return;
+    if (activeDeathmatch.playerFighterId === idx) {
+      showDisasterHint(`🎮 Already fighting as ${activeDeathmatch.fighters[idx]?.name?.toUpperCase() || 'FIGHTER'}! Click Spectate to leave.`, 1600);
+      return;
+    }
+    joinDeathmatchPlayer(idx);
+  };
+  ui.card.addEventListener('click', selectFighter);
+  ui.card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      selectFighter();
+    }
+  });
+});
+_dmFollowBtn?.addEventListener('click', () => {
+  if (isDeathmatchPlayerActive()) {
+    leaveDeathmatchPlayerMode();
+    setDeathmatchFollowCam(true);
+    return;
+  }
+  setDeathmatchFollowCam(!dmFollowCam);
+});
 document.getElementById('btn-dm-drop-flamer')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.FLAMETHROWER));
 document.getElementById('btn-dm-drop-rpg')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.RPG));
 document.getElementById('btn-dm-drop-watergun')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.WATERGUN));
@@ -3894,7 +4383,140 @@ document.getElementById('btn-dm-drop-grenade')?.addEventListener('click', () => 
 document.getElementById('btn-dm-drop-sniper')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.SNIPER_RIFLE));
 document.getElementById('btn-dm-restart')?.addEventListener('click', () => startDeathmatchRestart());
 
+// Keyboard controls when fighting in Deathmatch
+window.addEventListener('keydown', (e) => {
+  if (!isDeathmatchPlayerActive()) return;
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  dmProgrammaticInputOverride = false;
+  const code = e.code;
+  if (
+    code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD' ||
+    code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' ||
+    code === 'Space' || code === 'KeyC' || code === 'ControlLeft' ||
+    code === 'ShiftLeft' || code === 'ShiftRight' ||
+    code === 'KeyF' || code === 'KeyJ' || code === 'KeyG' || code === 'KeyK' ||
+    code === 'KeyE' || code === 'KeyQ'
+  ) {
+    if (code === 'Space' || code.startsWith('Arrow')) {
+      e.preventDefault();
+    }
+    const isRepeat = dmKeysDown.has(code);
+    dmKeysDown.add(code);
+    if (!isRepeat) {
+      if (code === 'Space') setDeathmatchPlayerInput(activeDeathmatch, { jump: true });
+      if (code === 'KeyF' || code === 'KeyJ') setDeathmatchPlayerInput(activeDeathmatch, { firePressed: true });
+      if (code === 'KeyG' || code === 'KeyK') setDeathmatchPlayerInput(activeDeathmatch, { grapplePressed: true });
+      if (code === 'KeyE') setDeathmatchPlayerInput(activeDeathmatch, { interactPressed: true });
+      if (code === 'KeyQ') setDeathmatchPlayerInput(activeDeathmatch, { dropWeapon: true });
+    }
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  dmKeysDown.delete(e.code);
+});
+
+document.addEventListener('pointerlockchange', () => {
+  if (isDeathmatchPlayerActive()) {
+    syncDeathmatchPlayerHud(null);
+  }
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (!isDeathmatchPlayerActive()) return;
+  if (document.pointerLockElement === renderer.domElement) {
+    dmProgrammaticInputOverride = false;
+    dmPlayerYaw -= e.movementX * 0.0024;
+    while (dmPlayerYaw > Math.PI) dmPlayerYaw -= Math.PI * 2;
+    while (dmPlayerYaw < -Math.PI) dmPlayerYaw += Math.PI * 2;
+    dmPlayerPitch = Math.max(-0.45, Math.min(0.52, dmPlayerPitch - e.movementY * 0.0020));
+  }
+});
+
+// Mobile / Touch virtual stick & action buttons for Deathmatch player control
+if (_dmTouchStickEl) {
+  const updateTouchStick = (clientX, clientY) => {
+    const rect = _dmTouchStickEl.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = rect.width * 0.42;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const len = Math.hypot(dx, dy);
+    if (len > maxR && len > 1e-4) {
+      dx = (dx / len) * maxR;
+      dy = (dy / len) * maxR;
+    }
+    dmProgrammaticInputOverride = false;
+    dmPlayerTouchMoveR = Math.max(-1, Math.min(1, dx / maxR));
+    dmPlayerTouchMoveF = Math.max(-1, Math.min(1, -dy / maxR));
+    if (_dmTouchKnobEl) {
+      _dmTouchKnobEl.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), calc(-50% + ${dy.toFixed(1)}px))`;
+    }
+  };
+  _dmTouchStickEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    audio.unlock();
+    dmTouchStickPointerId = e.pointerId;
+    try { _dmTouchStickEl.setPointerCapture(e.pointerId); } catch {}
+    updateTouchStick(e.clientX, e.clientY);
+  });
+  _dmTouchStickEl.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== dmTouchStickPointerId) return;
+    e.stopPropagation();
+    updateTouchStick(e.clientX, e.clientY);
+  });
+  const endTouchStick = (e) => {
+    if (e.pointerId !== dmTouchStickPointerId) return;
+    dmTouchStickPointerId = null;
+    dmPlayerTouchMoveF = 0;
+    dmPlayerTouchMoveR = 0;
+    if (_dmTouchKnobEl) _dmTouchKnobEl.style.transform = 'translate(-50%, -50%)';
+  };
+  _dmTouchStickEl.addEventListener('pointerup', endTouchStick);
+  _dmTouchStickEl.addEventListener('pointercancel', endTouchStick);
+}
+
+const _touchFireBtn = document.getElementById('btn-touch-fire');
+if (_touchFireBtn) {
+  _touchFireBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    audio.unlock();
+    if (!isDeathmatchPlayerActive()) return;
+    dmProgrammaticInputOverride = false;
+    dmPlayerTouchFire = true;
+    setDeathmatchPlayerInput(activeDeathmatch, { firePressed: true });
+  });
+  const endTouchFire = () => { dmPlayerTouchFire = false; };
+  _touchFireBtn.addEventListener('pointerup', endTouchFire);
+  _touchFireBtn.addEventListener('pointercancel', endTouchFire);
+  _touchFireBtn.addEventListener('pointerleave', endTouchFire);
+}
+document.getElementById('btn-touch-grapple')?.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  if (!isDeathmatchPlayerActive()) return;
+  dmProgrammaticInputOverride = false;
+  setDeathmatchPlayerInput(activeDeathmatch, { grapplePressed: true });
+});
+document.getElementById('btn-touch-jump')?.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  if (!isDeathmatchPlayerActive()) return;
+  dmProgrammaticInputOverride = false;
+  setDeathmatchPlayerInput(activeDeathmatch, { jump: true });
+});
+document.getElementById('btn-touch-interact')?.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  if (!isDeathmatchPlayerActive()) return;
+  dmProgrammaticInputOverride = false;
+  setDeathmatchPlayerInput(activeDeathmatch, { interactPressed: true });
+});
+
 function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = false) {
+  if (isDeathmatchPlayerActive()) return;
   if (tool === 'orbit') return;
   if (tool === 'tornado') {
     const hitPt = raycastTornadoPoint(clientX, clientY);
@@ -4261,8 +4883,42 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
   }
 }
 
+renderer.domElement.addEventListener('contextmenu', (e) => {
+  if (isDeathmatchPlayerActive()) {
+    e.preventDefault();
+  }
+});
+
 renderer.domElement.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  if (isDeathmatchPlayerActive()) {
+    dmProgrammaticInputOverride = false;
+    controls.enabled = false;
+    if (e.pointerType === 'touch') {
+      dmTouchLookPointerId = e.pointerId;
+      dmTouchLookLastX = e.clientX;
+      dmTouchLookLastY = e.clientY;
+      try { renderer.domElement.setPointerCapture(e.pointerId); } catch {}
+      return;
+    }
+    if (document.pointerLockElement !== renderer.domElement && renderer.domElement.requestPointerLock) {
+      try {
+        const res = renderer.domElement.requestPointerLock();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {}
+    }
+    dmMouseDragLook = true;
+    dmMouseDragLastX = e.clientX;
+    dmMouseDragLastY = e.clientY;
+    if (e.button === 0) {
+      dmPlayerMouseFire = true;
+      setDeathmatchPlayerInput(activeDeathmatch, { firePressed: true });
+    } else if (e.button === 2) {
+      dmPlayerMouseGrapple = true;
+      setDeathmatchPlayerInput(activeDeathmatch, { grapplePressed: true });
+    }
+    return;
+  }
   activePointers.add(e.pointerId);
   lastPointerClientX = e.clientX;
   lastPointerClientY = e.clientY;
@@ -4285,9 +4941,40 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 renderer.domElement.addEventListener('pointermove', (e) => {
   lastPointerClientX = e.clientX;
   lastPointerClientY = e.clientY;
+  if (isDeathmatchPlayerActive()) {
+    if (e.pointerType === 'touch' && e.pointerId === dmTouchLookPointerId) {
+      dmProgrammaticInputOverride = false;
+      const dx = e.clientX - dmTouchLookLastX;
+      const dy = e.clientY - dmTouchLookLastY;
+      dmTouchLookLastX = e.clientX;
+      dmTouchLookLastY = e.clientY;
+      dmPlayerYaw -= dx * 0.0055;
+      while (dmPlayerYaw > Math.PI) dmPlayerYaw -= Math.PI * 2;
+      while (dmPlayerYaw < -Math.PI) dmPlayerYaw += Math.PI * 2;
+      dmPlayerPitch = Math.max(-0.45, Math.min(0.52, dmPlayerPitch - dy * 0.0042));
+      return;
+    }
+    if (dmMouseDragLook && document.pointerLockElement !== renderer.domElement) {
+      dmProgrammaticInputOverride = false;
+      const dx = e.clientX - dmMouseDragLastX;
+      const dy = e.clientY - dmMouseDragLastY;
+      dmMouseDragLastX = e.clientX;
+      dmMouseDragLastY = e.clientY;
+      dmPlayerYaw -= dx * 0.0038;
+      while (dmPlayerYaw > Math.PI) dmPlayerYaw -= Math.PI * 2;
+      while (dmPlayerYaw < -Math.PI) dmPlayerYaw += Math.PI * 2;
+      dmPlayerPitch = Math.max(-0.45, Math.min(0.52, dmPlayerPitch - dy * 0.0030));
+    }
+  }
 });
 
 const clearPointer = (e) => {
+  if (e.pointerId === dmTouchLookPointerId) {
+    dmTouchLookPointerId = null;
+  }
+  if (e.button === 0) dmPlayerMouseFire = false;
+  if (e.button === 2) dmPlayerMouseGrapple = false;
+  dmMouseDragLook = false;
   activePointers.delete(e.pointerId);
   try { renderer.domElement.releasePointerCapture(e.pointerId); } catch {}
   if (activePointers.size === 0) {
@@ -4298,12 +4985,13 @@ const clearPointer = (e) => {
       draggedTornado.targetZ = null;
       draggedTornado = null;
     }
-    controls.enabled = (tool === 'orbit');
+    controls.enabled = !isDeathmatchPlayerActive() && (tool === 'orbit');
   }
 };
 renderer.domElement.addEventListener('pointerup', clearPointer);
 renderer.domElement.addEventListener('pointercancel', clearPointer);
 window.addEventListener('blur', () => {
+  resetDeathmatchPlayerInputDevices();
   activePointers.clear();
   isPointerDown = false;
   hoseHoldTime = 0;
@@ -4312,7 +5000,7 @@ window.addEventListener('blur', () => {
     draggedTornado.targetZ = null;
     draggedTornado = null;
   }
-  controls.enabled = (tool === 'orbit');
+  controls.enabled = !isDeathmatchPlayerActive() && (tool === 'orbit');
 });
 
 // Smooth, Continuous 3-Phase Thermal De-Morphing in object-floor space
@@ -7405,7 +8093,9 @@ function animate() {
   const elapsed = clock.elapsedTime;
   stepSimulation(dt, elapsed);
   cinematicPass.uniforms.uTime.value = elapsed;
-  controls.update();
+  if (!isDeathmatchPlayerActive()) {
+    controls.update();
+  }
 
   if (cameraShake > 0.005) {
     // Smooth multi-frequency harmonic seismic/blast camera shake + subtle roll
@@ -7444,6 +8134,7 @@ window.__firesim = {
         active: activeDeathmatch.active,
         matchNumber: activeDeathmatch.matchNumber,
         killLimit: activeDeathmatch.killLimit,
+        playerFighterId: activeDeathmatch.playerFighterId,
         kills: [...activeDeathmatch.kills],
         totalKills: activeDeathmatch.totalKills,
         elapsed: Number(activeDeathmatch.elapsed.toFixed(2)),
@@ -7478,6 +8169,7 @@ window.__firesim = {
         fighters: activeDeathmatch.fighters.map((f) => ({
           id: f.id,
           name: f.name,
+          isPlayer: Boolean(f.isPlayer),
           hp: Number(f.hp.toFixed(1)),
           kills: f.kills,
           deaths: f.deaths,
@@ -7765,11 +8457,31 @@ window.__firesim = {
     setDeathmatchFollowCam(enabled);
     return dmFollowCam;
   },
+  joinDeathmatch(fighterId = 0) {
+    const f = joinDeathmatchPlayer(fighterId);
+    composer.render();
+    return f ? { id: f.id, name: f.name, isPlayer: f.isPlayer, hp: f.hp } : null;
+  },
+  leaveDeathmatch() {
+    const ok = leaveDeathmatchPlayerMode();
+    composer.render();
+    return ok;
+  },
+  setDeathmatchPlayerInput(patch = {}) {
+    if (!activeDeathmatch) return null;
+    dmProgrammaticInputOverride = true;
+    const inp = setDeathmatchPlayerInput(activeDeathmatch, patch);
+    if (Number.isFinite(patch.yaw)) dmPlayerYaw = patch.yaw;
+    if (Number.isFinite(patch.pitch)) dmPlayerPitch = patch.pitch;
+    return inp ? { ...inp } : null;
+  },
   step(dt = 0.016, steps = 1) {
     for (let i = 0; i < steps; i++) {
       stepSimulation(dt, simTime + dt);
     }
-    controls.update();
+    if (!isDeathmatchPlayerActive()) {
+      controls.update();
+    }
     composer.render();
     return this.getMetrics();
   },

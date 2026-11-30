@@ -197,6 +197,21 @@
       background: #4f46e5;
       border-color: #818cf8;
     }
+    .dm-controls button.dm-join {
+      background: linear-gradient(180deg, #059669 0%, #047857 100%);
+      border-color: #34d399;
+      color: #fff;
+      font-weight: 800;
+      box-shadow: 0 0 12px rgba(52, 211, 153, 0.35);
+    }
+    .dm-controls button.dm-join:hover {
+      filter: brightness(1.12);
+    }
+    .dm-controls button.dm-join.active {
+      background: linear-gradient(180deg, #d97706 0%, #b45309 100%);
+      border-color: #fbbf24;
+      box-shadow: 0 0 12px rgba(251, 191, 36, 0.4);
+    }
     .dm-controls button.drop-flamer { background: #7c2d12; border-color: #fb923c; }
     .dm-controls button.drop-rpg { background: #7f1d1d; border-color: #f87171; }
     .dm-controls button.drop-watergun { background: #075985; border-color: #38bdf8; }
@@ -218,7 +233,38 @@
       flex-direction: column;
       gap: 4px;
       min-width: 0;
-      transition: border-color 0.2s, box-shadow 0.2s, opacity 0.2s;
+      cursor: pointer;
+      transition: border-color 0.2s, box-shadow 0.2s, opacity 0.2s, transform 0.1s, background 0.15s;
+    }
+    .dm-card:hover {
+      background: rgba(30, 41, 59, 0.85);
+      border-color: rgba(52, 211, 153, 0.65);
+    }
+    .dm-card:active {
+      transform: scale(0.98);
+    }
+    .dm-card.player {
+      background: rgba(6, 78, 59, 0.42);
+      border-color: #facc15;
+      box-shadow: 0 0 16px rgba(250, 204, 21, 0.35), inset 0 0 0 1px rgba(250, 204, 21, 0.35);
+    }
+    .dm-role-pill {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      vertical-align: middle;
+      background: rgba(52, 211, 153, 0.18);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.4);
+    }
+    .dm-card.player .dm-role-pill {
+      background: #facc15;
+      color: #0f172a;
+      border-color: #fef08a;
     }
     .dm-card.leader {
       border-color: rgba(250, 204, 21, 0.7);
@@ -297,6 +343,294 @@
       overflow: hidden;
       text-overflow: ellipsis;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+
+    /* Player Combat Overlay (active when joined as a Deathmatch fighter) */
+    #dm-player-hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+      z-index: 13;
+    }
+    #dm-player-hud.visible {
+      display: block;
+    }
+    #dm-crosshair {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 28px;
+      height: 28px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      transition: transform 0.08s ease-out;
+    }
+    #dm-crosshair::before,
+    #dm-crosshair::after {
+      content: '';
+      position: absolute;
+      background: rgba(248, 250, 252, 0.92);
+      box-shadow: 0 0 4px rgba(0, 0, 0, 0.85);
+      border-radius: 1px;
+    }
+    #dm-crosshair::before {
+      left: 50%;
+      top: 2px;
+      bottom: 2px;
+      width: 2px;
+      transform: translateX(-50%);
+      mask: linear-gradient(to bottom, #000 0 34%, transparent 34% 66%, #000 66% 100%);
+      -webkit-mask: linear-gradient(to bottom, #000 0 34%, transparent 34% 66%, #000 66% 100%);
+    }
+    #dm-crosshair::after {
+      top: 50%;
+      left: 2px;
+      right: 2px;
+      height: 2px;
+      transform: translateY(-50%);
+      mask: linear-gradient(to right, #000 0 34%, transparent 34% 66%, #000 66% 100%);
+      -webkit-mask: linear-gradient(to right, #000 0 34%, transparent 34% 66%, #000 66% 100%);
+    }
+    #dm-crosshair .xhair-dot {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #facc15;
+      box-shadow: 0 0 5px rgba(0, 0, 0, 0.9);
+      transform: translate(-50%, -50%);
+    }
+    #dm-crosshair.locked-target::before,
+    #dm-crosshair.locked-target::after {
+      background: #f87171;
+      box-shadow: 0 0 6px rgba(239, 68, 68, 0.85);
+    }
+    #dm-crosshair.locked-target .xhair-dot {
+      background: #ef4444;
+    }
+    #dm-crosshair.hit-flash {
+      transform: translate(-50%, -50%) scale(1.38);
+    }
+    #dm-target-label {
+      position: fixed;
+      top: calc(50% + 22px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+      opacity: 0;
+      transition: opacity 0.1s ease;
+    }
+    #dm-target-label.visible { opacity: 1; }
+    #dm-player-status {
+      position: fixed;
+      top: 38%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(127, 29, 29, 0.9);
+      border: 1px solid #f87171;
+      color: #fff;
+      border-radius: 12px;
+      padding: 10px 20px;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+      display: none;
+    }
+    #dm-player-status.visible { display: block; }
+    #dm-interact-prompt {
+      position: fixed;
+      bottom: max(104px, calc(env(safe-area-inset-bottom) + 98px));
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(6, 78, 59, 0.92);
+      border: 1px solid #34d399;
+      color: #ecfdf5;
+      border-radius: 999px;
+      padding: 5px 14px;
+      font-size: 12px;
+      font-weight: 800;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      display: none;
+    }
+    #dm-interact-prompt.visible { display: block; }
+    #dm-player-bar {
+      position: fixed;
+      bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(680px, calc(100vw - 24px));
+      background: rgba(10, 15, 28, 0.9);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      border-radius: 14px;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      pointer-events: auto;
+    }
+    .dm-pbar-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .dm-pbar-id {
+      font-size: 12px;
+      font-weight: 800;
+      color: #facc15;
+      white-space: nowrap;
+    }
+    .dm-pbar-bars {
+      flex: 1 1 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 130px;
+    }
+    .dm-pbar-track {
+      height: 8px;
+      background: rgba(15, 23, 42, 0.95);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+    }
+    .dm-pbar-track.stamina {
+      height: 5px;
+    }
+    .dm-pbar-fill-hp {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #dc2626 0%, #f59e0b 45%, #22c55e 100%);
+      transition: width 0.1s ease-out;
+    }
+    .dm-pbar-fill-stam {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #0284c7 0%, #38bdf8 100%);
+      transition: width 0.08s ease-out;
+    }
+    .dm-pbar-stat {
+      font-size: 12px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dm-pbar-weapon {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-weight: 800;
+      color: #f8fafc;
+      white-space: nowrap;
+    }
+    .dm-pbar-hints {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 10px;
+      color: #94a3b8;
+      flex-wrap: wrap;
+    }
+    .dm-pbar-hints strong { color: #e2e8f0; }
+    #dm-lock-hint {
+      color: #fbbf24;
+      font-weight: 700;
+    }
+
+    /* Mobile / Touch Controls when Playing Deathmatch */
+    #dm-touch-controls {
+      display: none;
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 14;
+    }
+    #dm-touch-stick {
+      position: fixed;
+      left: max(18px, env(safe-area-inset-left));
+      bottom: max(84px, calc(env(safe-area-inset-bottom) + 78px));
+      width: 108px;
+      height: 108px;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.55);
+      border: 2px solid rgba(148, 163, 184, 0.4);
+      pointer-events: auto;
+      touch-action: none;
+    }
+    #dm-touch-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(250, 204, 21, 0.85);
+      border: 2px solid #fef08a;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .dm-touch-actions {
+      position: fixed;
+      right: max(14px, env(safe-area-inset-right));
+      bottom: max(84px, calc(env(safe-area-inset-bottom) + 78px));
+      display: grid;
+      grid-template-columns: repeat(2, 58px);
+      gap: 8px;
+      pointer-events: auto;
+    }
+    .dm-touch-actions button {
+      width: 58px;
+      height: 54px;
+      border-radius: 14px;
+      font-size: 11px;
+      padding: 4px;
+      flex-direction: column;
+      gap: 2px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1.5px solid rgba(148, 163, 184, 0.45);
+      touch-action: none;
+    }
+    .dm-touch-actions button.touch-fire {
+      background: rgba(220, 38, 38, 0.88);
+      border-color: #f87171;
+    }
+    .dm-touch-actions button.touch-grapple {
+      background: rgba(217, 119, 6, 0.86);
+      border-color: #fbbf24;
+    }
+    @media (pointer: coarse), (max-width: 640px) {
+      #dm-player-hud.visible #dm-touch-controls {
+        display: block;
+      }
+      .dm-pbar-hints {
+        display: none;
+      }
+      body.dm-playing .hud-bottom {
+        display: none;
+      }
+      #dm-player-bar {
+        bottom: max(8px, env(safe-area-inset-bottom));
+        padding: 6px 10px;
+      }
     }
 
     #stats {
@@ -599,6 +933,7 @@
       <div class="dm-topbar">
         <span class="dm-objective" id="dm-objective">☠️ DEATHMATCH · FIRST TO 30 KILLS</span>
         <div class="dm-controls">
+          <button id="btn-dm-join" class="dm-join" title="Join Deathmatch and replace a fighter (or click any fighter card below)">🎮 Join Match</button>
           <button id="btn-dm-follow" class="follow active" title="Auto-follow the Deathmatch fighters with camera">🎥</button>
           <button id="btn-dm-drop-flamer" class="drop-flamer" title="Drop a Flamethrower on the ground">🔥</button>
           <button id="btn-dm-drop-rpg" class="drop-rpg" title="Drop an RPG on the ground">🚀</button>
@@ -611,9 +946,9 @@
         </div>
       </div>
       <div class="dm-fighters">
-        <div class="dm-card" id="dm-card-0">
+        <div class="dm-card" id="dm-card-0" data-fighter-id="0" role="button" tabindex="0" title="Click to join Deathmatch and replace VANGUARD">
           <div class="dm-card-head">
-            <span class="dm-name f0" id="dm-f0-name">VANGUARD</span>
+            <span class="dm-name f0"><span id="dm-f0-name">VANGUARD</span><span class="dm-role-pill" id="dm-f0-role">PLAY</span></span>
             <span class="dm-kills" id="dm-f0-kills">0/30</span>
           </div>
           <div class="hp-track"><div class="hp-fill f0" id="dm-f0-hp"></div></div>
@@ -622,9 +957,9 @@
             <span id="dm-f0-hp-text">100 HP</span>
           </div>
         </div>
-        <div class="dm-card" id="dm-card-1">
+        <div class="dm-card" id="dm-card-1" data-fighter-id="1" role="button" tabindex="0" title="Click to join Deathmatch and replace APEX">
           <div class="dm-card-head">
-            <span class="dm-name f1" id="dm-f1-name">APEX</span>
+            <span class="dm-name f1"><span id="dm-f1-name">APEX</span><span class="dm-role-pill" id="dm-f1-role">PLAY</span></span>
             <span class="dm-kills" id="dm-f1-kills">0/30</span>
           </div>
           <div class="hp-track"><div class="hp-fill f1" id="dm-f1-hp"></div></div>
@@ -633,9 +968,9 @@
             <span id="dm-f1-hp-text">100 HP</span>
           </div>
         </div>
-        <div class="dm-card" id="dm-card-2">
+        <div class="dm-card" id="dm-card-2" data-fighter-id="2" role="button" tabindex="0" title="Click to join Deathmatch and replace VIPER">
           <div class="dm-card-head">
-            <span class="dm-name f2" id="dm-f2-name">VIPER</span>
+            <span class="dm-name f2"><span id="dm-f2-name">VIPER</span><span class="dm-role-pill" id="dm-f2-role">PLAY</span></span>
             <span class="dm-kills" id="dm-f2-kills">0/30</span>
           </div>
           <div class="hp-track"><div class="hp-fill f2" id="dm-f2-hp"></div></div>
@@ -644,9 +979,9 @@
             <span id="dm-f2-hp-text">100 HP</span>
           </div>
         </div>
-        <div class="dm-card" id="dm-card-3">
+        <div class="dm-card" id="dm-card-3" data-fighter-id="3" role="button" tabindex="0" title="Click to join Deathmatch and replace NOVA">
           <div class="dm-card-head">
-            <span class="dm-name f3" id="dm-f3-name">NOVA</span>
+            <span class="dm-name f3"><span id="dm-f3-name">NOVA</span><span class="dm-role-pill" id="dm-f3-role">PLAY</span></span>
             <span class="dm-kills" id="dm-f3-kills">0/30</span>
           </div>
           <div class="hp-track"><div class="hp-fill f3" id="dm-f3-hp"></div></div>
@@ -657,7 +992,39 @@
         </div>
       </div>
     </div>
-    <div class="dm-ticker" id="dm-ticker">☠️ DEATHMATCH — First to 30 kills! Grab ground weapons &amp; dominate the neighborhood!</div>
+    <div class="dm-ticker" id="dm-ticker">☠️ DEATHMATCH — First to 30 kills! Click Join Match or any fighter card to jump in!</div>
+  </div>
+
+  <div id="dm-player-hud" aria-label="Player Combat HUD">
+    <div id="dm-crosshair"><span class="xhair-dot"></span></div>
+    <div id="dm-target-label"></div>
+    <div id="dm-player-status"></div>
+    <div id="dm-interact-prompt"></div>
+    <div id="dm-player-bar">
+      <div class="dm-pbar-main">
+        <span class="dm-pbar-id" id="dm-pbar-id">🎮 YOU · VANGUARD</span>
+        <div class="dm-pbar-bars">
+          <div class="dm-pbar-track"><div class="dm-pbar-fill-hp" id="dm-pbar-hp"></div></div>
+          <div class="dm-pbar-track stamina"><div class="dm-pbar-fill-stam" id="dm-pbar-stam"></div></div>
+        </div>
+        <span class="dm-pbar-stat" id="dm-pbar-hp-text">100 HP</span>
+        <span class="dm-pbar-weapon" id="dm-pbar-weapon">🥊 FISTS</span>
+        <span class="dm-pbar-stat" id="dm-pbar-kd">0 K / 0 D</span>
+      </div>
+      <div class="dm-pbar-hints">
+        <span><strong>WASD</strong> Move · <strong>Mouse</strong> Aim · <strong>LMB / F</strong> Fire/Punch · <strong>RMB / G</strong> Grapple/Ram · <strong>Space</strong> Jump · <strong>C</strong> Crouch · <strong>E</strong> Grab/Swap · <strong>Q</strong> Drop</span>
+        <span id="dm-lock-hint">Click arena to lock mouse · ESC unlock</span>
+      </div>
+    </div>
+    <div id="dm-touch-controls">
+      <div id="dm-touch-stick"><div id="dm-touch-knob"></div></div>
+      <div class="dm-touch-actions">
+        <button id="btn-touch-fire" class="touch-fire" type="button"><span>🔥</span><span>Attack</span></button>
+        <button id="btn-touch-grapple" class="touch-grapple" type="button"><span>🤼</span><span>Ram</span></button>
+        <button id="btn-touch-jump" type="button"><span>⬆️</span><span>Jump</span></button>
+        <button id="btn-touch-interact" type="button"><span>✋</span><span>Grab</span></button>
+      </div>
+    </div>
   </div>
 
   <div id="disaster-hint" role="status" aria-live="polite"></div>

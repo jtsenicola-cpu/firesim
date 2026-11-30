@@ -71,6 +71,11 @@ import {
   createDeathmatchState,
   spawnDeathmatchWeapon,
   spawnDeathmatchFire,
+  joinDeathmatchAsFighter,
+  leaveDeathmatchPlayer,
+  setDeathmatchPlayerInput,
+  getPlayerFighter,
+  findNearbyPlayerInteractable,
   evaluateEnvironmentalThrowTarget,
   chooseBestThrowableProp,
   chooseBestGroundWeapon,
@@ -2778,6 +2783,234 @@ test('Deathmatch weapons and fighter slams destroy Filipino town cover and dynam
   }
   assert.equal(cartSlamEv, true, 'High-speed fighter slam into street cart should emit town_damage');
   assert.equal(cart.destroyed, true, 'High-speed fighter slam should shatter the street-food pushcart');
+});
+
+test('Deathmatch allows joining the match to replace any fighter, switching fighters, leaving, and persisting across rematch', () => {
+  const dm = createDeathmatchState({ anchorX: 16.0, anchorZ: 10.0, fighterCount: 4, weapons: [], fireHazards: false });
+  assert.equal(dm.playerFighterId, null, 'Deathmatch should start in spectator mode with no player fighter');
+  assert.equal(getPlayerFighter(dm), null);
+
+  // Join and replace fighter 1 (Apex)
+  const apex = joinDeathmatchAsFighter(dm, 1);
+  assert.ok(apex && apex.id === 1, 'joinDeathmatchAsFighter(dm, 1) should take over fighter 1');
+  assert.equal(dm.playerFighterId, 1);
+  assert.equal(apex.isPlayer, true);
+  assert.equal(getPlayerFighter(dm), apex);
+  assert.equal(dm.fighters.filter((f) => f.isPlayer).length, 1, 'Exactly one fighter should be player-controlled');
+
+  // Switch to fighter 3 (Nova) — Apex must cleanly return to AI
+  const nova = joinDeathmatchAsFighter(dm, 3);
+  assert.equal(dm.playerFighterId, 3);
+  assert.equal(nova.isPlayer, true);
+  assert.equal(apex.isPlayer, false, 'Previous fighter must be handed back to AI when switching');
+  assert.equal(dm.fighters.filter((f) => f.isPlayer).length, 1);
+
+  // Rematch preserves player fighter slot by default
+  const dm2 = restartDeathmatch(dm);
+  assert.equal(dm2.playerFighterId, 3, 'restartDeathmatch should preserve player control slot by default');
+  assert.equal(dm2.fighters[3].isPlayer, true);
+  assert.equal(dm2.fighters.filter((f) => f.isPlayer).length, 1);
+
+  // Leaving returns control to AI
+  const left = leaveDeathmatchPlayer(dm2);
+  assert.equal(left, true);
+  assert.equal(dm2.playerFighterId, null);
+  assert.equal(dm2.fighters[3].isPlayer, false);
+  assert.equal(getPlayerFighter(dm2), null);
+
+  // Verify HUD markup includes Join Match button, clickable fighter cards, crosshair & touch controls
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(html.includes('id="btn-dm-join"'), 'Deathmatch HUD must include Join Match button');
+  assert.ok(html.includes('data-fighter-id="0"') && html.includes('data-fighter-id="3"'), 'Fighter cards must expose data-fighter-id for direct replacement');
+  assert.ok(html.includes('id="dm-player-hud"') && html.includes('id="dm-crosshair"') && html.includes('id="dm-player-bar"'), 'Player combat HUD, crosshair, and vitals bar must exist');
+  assert.ok(html.includes('id="dm-touch-controls"') && html.includes('id="dm-touch-stick"'), 'Mobile touch controls must exist for player combat');
+});
+
+test('Joined Deathmatch player can move, jump, crouch, pick up weapons, shoot, punch, and grapple-throw AI opponents', () => {
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    obstacles: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  // 1. Locomotion, Jump, Crouch, and AI non-interference
+  const dm = createDeathmatchState({ anchorX: 16.0, anchorZ: 10.0, separation: 24.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const player = joinDeathmatchAsFighter(dm, 0);
+  const startX = player.x;
+  const startZ = player.z;
+
+  // Move forward along +Z (yaw = 0)
+  setDeathmatchPlayerInput(dm, { yaw: 0, moveForward: 1, moveRight: 0, sprint: true });
+  for (let i = 0; i < 20; i++) stepDeathmatch(dm, 0.03, flatEnv);
+  assert.ok(player.z > startZ + 3.0, `Player moving forward (yaw=0) should advance +Z (${startZ.toFixed(2)} -> ${player.z.toFixed(2)})`);
+  assert.ok(Math.abs(player.x - startX) < 0.35, 'Moving straight forward should not drift laterally');
+
+  // Strafe right (screen-right at yaw=0 is -X)
+  const beforeStrafeX = player.x;
+  setDeathmatchPlayerInput(dm, { yaw: 0, moveForward: 0, moveRight: 1, sprint: false });
+  for (let i = 0; i < 15; i++) stepDeathmatch(dm, 0.03, flatEnv);
+  assert.ok(player.x < beforeStrafeX - 1.5, `Strafing right at yaw=0 should move along -X (${beforeStrafeX.toFixed(2)} -> ${player.x.toFixed(2)})`);
+
+  // Jump rises smoothly and lands cleanly without knockdown
+  setDeathmatchPlayerInput(dm, { moveForward: 0, moveRight: 0, jump: true });
+  stepDeathmatch(dm, 0.03, flatEnv);
+  assert.ok(player.y > -0.10 && player.vy > 4.0, 'Jump should launch player upward');
+  assert.notEqual(player.state, 'airborne', 'Normal player jump must not trigger ragdoll airborne knockdown');
+  for (let i = 0; i < 40; i++) stepDeathmatch(dm, 0.03, flatEnv);
+  assert.equal(player.grounded, true, 'Player should land cleanly after jump');
+  assert.notEqual(player.state, 'knockdown', 'Landing from a normal jump must not cause knockdown');
+
+  // Crouch lowers profile
+  setDeathmatchPlayerInput(dm, { crouch: true });
+  stepDeathmatch(dm, 0.03, flatEnv);
+  assert.equal(player.crouching, true, 'Holding crouch while grounded should crouch player');
+  setDeathmatchPlayerInput(dm, { crouch: false });
+
+  // 2. Auto-pickup weapon, shoot AI fighter, deal damage & score kill!
+  const shootDm = createDeathmatchState({ anchorX: 16.0, anchorZ: 10.0, separation: 8.0, fighterCount: 2, weapons: [], fireHazards: false });
+  const p0 = joinDeathmatchAsFighter(shootDm, 0);
+  const ai1 = shootDm.fighters[1];
+  const rifle = spawnDeathmatchWeapon(shootDm, WEAPON_TYPES.ASSAULT_RIFLE, p0.x + 0.4, p0.y, p0.z);
+  const interactable = findNearbyPlayerInteractable(shootDm, p0, flatEnv);
+  assert.ok(interactable && interactable.kind === 'weapon' && interactable.weapon.id === rifle.id, 'Interactable finder should detect nearby ground weapon');
+
+  stepDeathmatch(shootDm, 0.03, flatEnv);
+  assert.equal(p0.weapon?.id, rifle.id, 'Unarmed player should auto-pickup ground weapon within reach');
+
+  // Aim straight at AI opponent and fire until eliminated
+  let sawShot = false;
+  let sawKill = false;
+  for (let i = 0; i < 90; i++) {
+    const aimYaw = Math.atan2(ai1.x - p0.x, ai1.z - p0.z);
+    setDeathmatchPlayerInput(shootDm, {
+      yaw: aimYaw,
+      pitch: 0,
+      moveForward: 0,
+      moveRight: 0,
+      fire: true,
+      aimX: ai1.x,
+      aimY: ai1.y + 0.96,
+      aimZ: ai1.z
+    });
+    const evs = stepDeathmatch(shootDm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'weapon_shot' && e.fighterId === p0.id && e.hitFighter)) sawShot = true;
+    if (evs.some((e) => e.type === 'kill' && e.killerId === p0.id && e.victimId === ai1.id)) {
+      sawKill = true;
+      break;
+    }
+  }
+  assert.equal(sawShot, true, 'Player shooting Assault Rifle at AI opponent should land hitscan hits');
+  assert.equal(sawKill, true, 'Player shooting AI opponent should eliminate them and score a kill');
+  assert.ok(p0.kills >= 1, `Player kill count should increment, got ${p0.kills}`);
+
+  // Drop weapon with [Q] and swap with [E]
+  const rpg = spawnDeathmatchWeapon(shootDm, WEAPON_TYPES.RPG, p0.x + 0.8, p0.y, p0.z);
+  setDeathmatchPlayerInput(shootDm, { fire: false, interactPressed: true });
+  stepDeathmatch(shootDm, 0.03, flatEnv);
+  assert.equal(p0.weapon?.id, rpg.id, 'Pressing [E] near a ground weapon should swap to it');
+  setDeathmatchPlayerInput(shootDm, { dropWeapon: true });
+  stepDeathmatch(shootDm, 0.03, flatEnv);
+  assert.equal(p0.weapon, null, 'Pressing [Q] should drop the player held weapon');
+
+  // 3. Unarmed Fists melee combat + Grapple & Throw
+  const brawlDm = createDeathmatchState({ anchorX: 16.0, anchorZ: 10.0, separation: 1.4, fighterCount: 2, weapons: [], fireHazards: false });
+  const bPlayer = joinDeathmatchAsFighter(brawlDm, 0);
+  const bAi = brawlDm.fighters[1];
+  bAi.throwCooldown = 10.0;
+  bAi.strikeCooldown = 10.0;
+
+  let landedPunch = false;
+  for (let i = 0; i < 20; i++) {
+    const aimYaw = Math.atan2(bAi.x - bPlayer.x, bAi.z - bPlayer.z);
+    setDeathmatchPlayerInput(brawlDm, { yaw: aimYaw, firePressed: i === 0, fire: true });
+    const evs = stepDeathmatch(brawlDm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'strike_hit' && e.attackerId === bPlayer.id && e.weaponType === 'fists')) {
+      landedPunch = true;
+      break;
+    }
+  }
+  assert.equal(landedPunch, true, 'Unarmed player should land Fists combo punches against nearby AI fighter');
+  assert.ok(bAi.hp < 100, 'Player fist strike must reduce AI fighter HP');
+
+  // Close in and grapple-throw the AI fighter!
+  bPlayer.x = bAi.x - 1.2;
+  bPlayer.z = bAi.z;
+  bPlayer.state = 'approach';
+  bPlayer.throwCooldown = 0;
+  bPlayer.actionCooldown = 0;
+  bAi.state = 'approach';
+  let sawGrapple = false;
+  let sawThrow = false;
+  for (let i = 0; i < 30; i++) {
+    const aimYaw = Math.atan2(bAi.x - bPlayer.x, bAi.z - bPlayer.z);
+    setDeathmatchPlayerInput(brawlDm, { yaw: aimYaw, fire: false, grapplePressed: i === 0 });
+    const evs = stepDeathmatch(brawlDm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'grapple_start' && e.attackerId === bPlayer.id)) sawGrapple = true;
+    if (evs.some((e) => e.type === 'throw_launch' && e.attackerId === bPlayer.id && e.targetId === bAi.id)) {
+      sawThrow = true;
+      break;
+    }
+  }
+  assert.equal(sawGrapple, true, 'Player should be able to grapple a nearby AI fighter');
+  assert.equal(sawThrow, true, 'Player should hurl the grappled AI fighter across the arena');
+  assert.ok(bPlayer.throwsLanded >= 1);
+
+  // 4. Player stream weapon (Flamethrower), explosive projectile (RPG), and prop hurling
+  const specDm = createDeathmatchState({ anchorX: 16.0, anchorZ: 10.0, separation: 5.5, fighterCount: 2, weapons: [], fireHazards: false });
+  const sp = joinDeathmatchAsFighter(specDm, 0);
+  const sAi = specDm.fighters[1];
+  sAi.throwCooldown = 10.0;
+
+  // Flamethrower stream ignites & damages AI opponent
+  const flamer = spawnDeathmatchWeapon(specDm, WEAPON_TYPES.FLAMETHROWER, sp.x, sp.y, sp.z);
+  stepDeathmatch(specDm, 0.03, flatEnv);
+  assert.equal(sp.weapon?.id, flamer.id);
+  let sawStream = false;
+  for (let i = 0; i < 18; i++) {
+    const yaw = Math.atan2(sAi.x - sp.x, sAi.z - sp.z);
+    setDeathmatchPlayerInput(specDm, { yaw, pitch: 0, fire: true, aimX: sAi.x, aimY: sAi.y + 0.95, aimZ: sAi.z });
+    const evs = stepDeathmatch(specDm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'weapon_stream' && e.fighterId === sp.id && e.hitFighter)) sawStream = true;
+  }
+  assert.equal(sawStream, true, 'Player Flamethrower stream should hit AI opponent');
+  assert.ok(sAi.burnTimer > 0 && sAi.hp < 100, 'Player Flamethrower should ignite and damage AI opponent');
+
+  // Swap to RPG & launch rocket toward AI
+  const rpg2 = spawnDeathmatchWeapon(specDm, WEAPON_TYPES.RPG, sp.x + 0.3, sp.y, sp.z);
+  setDeathmatchPlayerInput(specDm, { fire: false, interactPressed: true });
+  stepDeathmatch(specDm, 0.03, flatEnv);
+  assert.equal(sp.weapon?.id, rpg2.id);
+  let sawRpgLaunch = false;
+  for (let i = 0; i < 6; i++) {
+    const yawRpg = Math.atan2(sAi.x - sp.x, sAi.z - sp.z);
+    setDeathmatchPlayerInput(specDm, { yaw: yawRpg, pitch: 0, fire: true, aimX: sAi.x, aimY: sAi.y + 0.95, aimZ: sAi.z });
+    const rpgEvs = stepDeathmatch(specDm, 0.03, flatEnv);
+    if (rpgEvs.some((e) => e.type === 'weapon_projectile_launch' && e.fighterId === sp.id && e.weaponType === WEAPON_TYPES.RPG)) {
+      sawRpgLaunch = true;
+      break;
+    }
+  }
+  assert.equal(sawRpgLaunch, true, 'Player RPG should launch a rocket projectile');
+
+  // Drop weapon, step away from dropped weapons, grab an explosive prop with [E], and hurl it with Fire!
+  setDeathmatchPlayerInput(specDm, { dropWeapon: true, fire: false });
+  stepDeathmatch(specDm, 0.03, flatEnv);
+  specDm.weapons = [];
+  const propEnv = {
+    ...flatEnv,
+    props: [{ id: 'can_1', kind: 'explosive', name: 'Solvent Cans', x: sp.x + 0.6, y: sp.y, z: sp.z, radius: 0.4, explosive: true, burning: false, intact: true }]
+  };
+  setDeathmatchPlayerInput(specDm, { interactPressed: true, fire: false });
+  stepDeathmatch(specDm, 0.03, propEnv);
+  assert.ok(sp.heldProp && sp.heldProp.propId === 'can_1', 'Player pressing [E] near a prop should pick it up');
+  setDeathmatchPlayerInput(specDm, { firePressed: true });
+  const hurlEvs = stepDeathmatch(specDm, 0.03, propEnv);
+  assert.ok(hurlEvs.some((e) => e.type === 'prop_throw' && e.fighterId === sp.id && e.propId === 'can_1'), 'Player pressing Fire while carrying a prop should hurl it');
 });
 
 
