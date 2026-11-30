@@ -59,8 +59,9 @@ export class PhysicsWorld {
     }
     const centerX = (minX + maxX) * 0.5;
     const centerZ = (minZ + maxZ) * 0.5;
-    const halfX = Math.max(30, (maxX - minX) * 0.5 + 30);
-    const halfZ = Math.max(30, (maxZ - minZ) * 0.5 + 30);
+    // Generous ground plane covering the entire 4x Barangay San Isidro arena (x: -45..+80, z: -45..+45)
+    const halfX = Math.max(78, (maxX - minX) * 0.5 + 62);
+    const halfZ = Math.max(54, (maxZ - minZ) * 0.5 + 54);
 
     // Stage ground top surface sits at y = -0.18
     const groundBody = this.world.createRigidBody(
@@ -171,6 +172,24 @@ export class PhysicsWorld {
     if (angVel) {
       body.setAngvel({ x: angVel.x, y: angVel.y, z: angVel.z }, true);
     }
+  }
+
+  applyBodyImpulse(id, impulse, torqueImpulse = null) {
+    if (!this.ready || !this.world || id == null) return;
+    const body = this.dynamicBodies.get(id);
+    if (!body) return;
+    body.wakeUp();
+    if (impulse) {
+      body.applyImpulse({ x: impulse.x, y: impulse.y, z: impulse.z }, true);
+    }
+    if (torqueImpulse && typeof body.applyTorqueImpulse === 'function') {
+      body.applyTorqueImpulse({ x: torqueImpulse.x, y: torqueImpulse.y, z: torqueImpulse.z }, true);
+    }
+  }
+
+  getBodyMass(id) {
+    const body = this.dynamicBodies.get(id);
+    return body ? body.mass() : 1.0;
   }
 
   setBodyWetness(id, wetness) {

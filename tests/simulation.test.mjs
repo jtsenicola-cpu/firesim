@@ -97,9 +97,12 @@ import {
   getActiveTownObstacles,
   createFilipinoTownState,
   damageTownObject,
+  damageTownPart,
   igniteTownObject,
   extinguishTownObject,
   stepTownObjects,
+  stepTownStructuralIntegrity,
+  syncDynamicTownObjectTransform,
   applyExplosionToTown,
   applyTornadoToTown,
   applyFloodToTown,
@@ -3017,6 +3020,128 @@ test('Joined Deathmatch player can move, jump, crouch, pick up weapons, shoot, p
   setDeathmatchPlayerInput(specDm, { firePressed: true });
   const hurlEvs = stepDeathmatch(specDm, 0.03, propEnv);
   assert.ok(hurlEvs.some((e) => e.type === 'prop_throw' && e.fighterId === sp.id && e.propId === 'can_1'), 'Player pressing Fire while carrying a prop should hurl it');
+});
+
+test('Filipino town buildings have modular structural parts, support-path staged collapse, and segmented barrier bays', () => {
+  const town = createFilipinoTownState();
+  assert.ok(town.allParts.length >= 80, `Expected modular parts across all Filipino buildings & barriers, got ${town.allParts.length}`);
+
+  // 1. Every destructible Filipino town building has load-bearing supports and roof/upper parts
+  const buildings = town.objects.filter((o) => o.category === 'building');
+  assert.ok(buildings.length >= 10);
+  for (const b of buildings) {
+    assert.equal(b.physicsMode, 'building', `${b.id} should use building physicsMode`);
+    assert.ok(b.parts.length >= 3, `${b.id} should have >= 3 modular structural parts`);
+    assert.ok(b.parts.some((p) => p.isLoadBearing), `${b.id} must have load-bearing structural parts`);
+    assert.ok(b.parts.some((p) => p.isRoof && p.detachAsDynamic), `${b.id} must have detachable dynamic roof part`);
+  }
+
+  // 2. Pinpoint support-key dependency on Simbahan: breaching tower_base collapses upper_belfry & roof_dome while nave stays standing!
+  const simbahan = town.byId.get('town_simbahan');
+  const towerHit = damageTownPart(town, simbahan, 'tower_base', 5.0, { reason: 'breach', stagedCollapse: false });
+  assert.equal(towerHit.hit, true);
+  assert.equal(simbahan.partsByKey.get('tower_base').destroyed, true);
+  assert.equal(simbahan.partsByKey.get('upper_belfry').destroyed, true, 'Breaking bell tower base must collapse belfry');
+  assert.equal(simbahan.partsByKey.get('roof_dome').destroyed, true, 'Breaking bell tower base must detach dome');
+  assert.equal(simbahan.partsByKey.get('wall_back').destroyed, false, 'Nave back wall must remain standing after bell tower breach');
+  assert.equal(simbahan.destroyed, false, 'Simbahan nave should remain standing while >42% load-bearing supports remain');
+
+  // 3. Red Faction staged load-bearing collapse on Barangay Hall when load-bearing walls drop below 42% support ratio
+  const brgy = town.byId.get('town_barangay_hall');
+  // 5 load-bearing parts: wall_front, wall_back, wall_left, wall_right, portico_cols -> break 3 -> 2/5 = 0.40 < 0.42!
+  damageTownPart(town, brgy, 'wall_front', 5.0, { reason: 'breach', stagedCollapse: true });
+  damageTownPart(town, brgy, 'wall_left', 5.0, { reason: 'breach', stagedCollapse: true });
+  assert.equal(brgy.destroyed, false, 'Barangay Hall should remain standing with 3/5 supports intact');
+  damageTownPart(town, brgy, 'portico_cols', 5.0, { reason: 'breach', stagedCollapse: true });
+  assert.ok(brgy.parts.some((p) => p.collapsing), 'Remaining Barangay Hall parts should enter staged collapse below 42% support');
+  assert.ok(brgy.parts.some((p) => p.sagAmount > 0.5), 'Overloaded Barangay Hall parts should exhibit progressive sag');
+
+  let sawStagedDetachment = false;
+  for (let i = 0; i < 40; i++) {
+    const colRes = stepTownStructuralIntegrity(town, 0.04, { stagedCollapse: true });
+    if (colRes.some((r) => r.obj.id === brgy.id && r.detachedParts.length > 0)) {
+      sawStagedDetachment = true;
+    }
+    if (brgy.destroyed) break;
+  }
+  assert.equal(sawStagedDetachment, true, 'Staged collapse must detach Barangay Hall roof & remaining walls progressively');
+  assert.equal(brgy.destroyed, true, 'Barangay Hall must complete collapse once staged delays elapse');
+
+  // 4. Segmented CHB barrier allows breaching middle bay while outer bays remain intact
+  const chb = town.byId.get('prop_chb_church_front');
+  assert.equal(chb.parts.length, 3, 'CHB wall should have 3 modular bays');
+  const bayRes = damageTownPart(town, chb, 'bay_1', 2.0, { reason: 'breach', stagedCollapse: true });
+  assert.equal(bayRes.hit, true);
+  assert.equal(chb.partsByKey.get('bay_1').destroyed, true);
+  assert.equal(chb.partsByKey.get('bay_0').destroyed, false, 'Adjacent CHB bay_0 should stay standing');
+  assert.equal(chb.partsByKey.get('bay_2').destroyed, false, 'Adjacent CHB bay_2 should stay standing');
+  assert.equal(chb.destroyed, false);
+});
+
+test('Filipino street props have realistic rigid-body physics profiles, dynamic uprooting, buoyancy, and topple modes', () => {
+  assert.ok(MATERIAL_PHYSICS.plastic, 'MATERIAL_PHYSICS should define plastic preset for monoblocks & crates');
+
+  const town = createFilipinoTownState();
+  const mono = town.byId.get('prop_monoblock_sari');
+  const crates = town.byId.get('prop_crates_sari');
+  const cart = town.byId.get('prop_cart_1');
+  const trike = town.byId.get('prop_trike_1');
+  const jeep = town.byId.get('prop_jeep_1');
+  const palm = town.byId.get('palm_palm_0');
+  const pole = town.byId.get('pole_utility_pole_0');
+  const hoop = town.byId.get('hoop_hoop_west');
+  const arch = town.byId.get('arch_welcome_arch_west');
+
+  // Movable dynamic props & density hierarchy (light props buoyant < 1.0, heavy vehicles > 1.0)
+  for (const p of [mono, crates, cart, trike, jeep]) {
+    assert.equal(p.physicsMode, 'dynamic_prop', `${p.id} should be a dynamic_prop`);
+  }
+  assert.ok(mono.density < 1.0 && crates.density < 1.0 && cart.density < 1.0, 'Monoblocks, crates, and wooden pushcarts should be buoyant (< 1.0)');
+  assert.ok(trike.density > 1.0 && jeep.density > trike.density, 'Tricycle & Jeepney should be heavier than water with Jeepney heaviest');
+
+  // Topple props (palms, utility poles, hoops, overhead arches)
+  for (const tp of [palm, pole, hoop, arch]) {
+    assert.equal(tp.physicsMode, 'topple_prop', `${tp.id} should use topple_prop physicsMode`);
+  }
+
+  // Light buoyant street props release via shouldFloatRelease when outdoor water rises
+  assert.equal(
+    shouldFloatRelease({
+      density: mono.density,
+      wetness: 0,
+      absorbency: mono.absorbency,
+      bottomY: mono.minY,
+      height: mono.h,
+      surfaceY: mono.minY + mono.h * 0.85,
+      waterDepth: mono.h * 0.85
+    }),
+    true,
+    'Monoblock set should float-release in deep water'
+  );
+  assert.equal(
+    shouldFloatRelease({
+      density: jeep.density,
+      wetness: 0,
+      absorbency: jeep.absorbency,
+      bottomY: jeep.minY,
+      height: jeep.h,
+      surfaceY: jeep.minY + jeep.h * 0.9,
+      waterDepth: jeep.h * 0.9
+    }),
+    false,
+    'Heavy steel Jeepney should NOT float-release in still water'
+  );
+
+  // Blast or breach on Jeepney sets shouldUproot so Rapier launches it as a dynamic rigid body
+  const jeepBlast = damageTownObject(town, jeep, 0.35, { reason: 'blast' });
+  assert.equal(jeepBlast.shouldUproot, true, 'Blast hitting Jeepney should uproot it into dynamic rigid-body physics');
+  assert.equal(jeepBlast.destroyed, false);
+
+  // Live transform sync updates AABB bounds accurately as dynamic prop moves
+  syncDynamicTownObjectTransform(jeep, { x: jeep.x + 4.5, y: 1.2, z: jeep.z - 2.0 });
+  assert.ok(Math.abs(jeep.x - (-16.5 + 4.5)) < 1e-4);
+  assert.ok(jeep.minX < jeep.x && jeep.maxX > jeep.x);
+  assert.ok(jeep.minZ < jeep.z && jeep.maxZ > jeep.z);
 });
 
 

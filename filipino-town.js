@@ -833,14 +833,21 @@ export const UTILITY_POLES = Object.freeze([
 
 const GROUND_BASE_Y = -0.18;
 
+export const TOWN_SUPPORT_RATIO_THRESHOLD = 0.42;
+
 /**
- * Per-kind destruction profiles governing HP, material debris, progressive tier detachment,
- * flammability, fuel-tank blasts, water drum ruptures, and electrical arcs.
+ * Per-kind destruction & rigid-body physics profiles governing HP, density, absorbency,
+ * physics mode ('building' | 'dynamic_prop' | 'topple_prop' | 'masonry_barrier'),
+ * material debris, progressive tier detachment, flammability, fuel-tank blasts,
+ * water drum ruptures, and electrical arcs.
  */
 export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   simbahan: Object.freeze({
     maxHp: 3.6,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 2.15,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -855,6 +862,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   barangay_hall: Object.freeze({
     maxHp: 3.0,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 2.05,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -869,6 +879,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   bahay_na_bato: Object.freeze({
     maxHp: 2.8,
     materialType: 'mixed',
+    physicsMode: 'building',
+    density: 1.75,
+    absorbency: 0.08,
     flammable: true,
     fireDestroyable: true,
     hasRoofTier: true,
@@ -883,6 +896,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   palengke: Object.freeze({
     maxHp: 2.2,
     materialType: 'metal',
+    physicsMode: 'building',
+    density: 1.8,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -897,6 +913,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   sari_sari: Object.freeze({
     maxHp: 2.0,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 1.95,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -911,6 +930,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   karinderya: Object.freeze({
     maxHp: 2.1,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 1.95,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -925,6 +947,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   panaderia: Object.freeze({
     maxHp: 2.1,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 1.95,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -939,6 +964,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   bahay_kubo: Object.freeze({
     maxHp: 1.35,
     materialType: 'wood',
+    physicsMode: 'building',
+    density: 0.58,
+    absorbency: 0.18,
     flammable: true,
     fireDestroyable: true,
     hasRoofTier: true,
@@ -953,6 +981,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   kiosko: Object.freeze({
     maxHp: 1.85,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 2.0,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -967,6 +998,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   waiting_shed: Object.freeze({
     maxHp: 1.65,
     materialType: 'masonry',
+    physicsMode: 'building',
+    density: 1.95,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     hasRoofTier: true,
@@ -981,6 +1015,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   jeepney: Object.freeze({
     maxHp: 1.85,
     materialType: 'metal',
+    physicsMode: 'dynamic_prop',
+    density: 1.65,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: true,
     explosive: true,
@@ -996,6 +1033,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   tricycle: Object.freeze({
     maxHp: 1.15,
     materialType: 'metal',
+    physicsMode: 'dynamic_prop',
+    density: 1.18,
+    absorbency: 0.0,
     flammable: true,
     fireDestroyable: true,
     explosive: true,
@@ -1011,6 +1051,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   street_cart: Object.freeze({
     maxHp: 0.72,
     materialType: 'wood',
+    physicsMode: 'dynamic_prop',
+    density: 0.74,
+    absorbency: 0.14,
     flammable: true,
     fireDestroyable: true,
     glassCount: 5,
@@ -1023,6 +1066,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   chb_wall: Object.freeze({
     maxHp: 1.1,
     materialType: 'masonry',
+    physicsMode: 'masonry_barrier',
+    density: 2.1,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     glassCount: 0,
@@ -1035,6 +1081,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   bleachers: Object.freeze({
     maxHp: 1.6,
     materialType: 'masonry',
+    physicsMode: 'masonry_barrier',
+    density: 2.1,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     glassCount: 0,
@@ -1047,6 +1096,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   crate_cluster: Object.freeze({
     maxHp: 0.68,
     materialType: 'plastic',
+    physicsMode: 'dynamic_prop',
+    density: 0.72,
+    absorbency: 0.04,
     flammable: true,
     fireDestroyable: true,
     waterDrum: true,
@@ -1061,6 +1113,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   monoblock_set: Object.freeze({
     maxHp: 0.35,
     materialType: 'plastic',
+    physicsMode: 'dynamic_prop',
+    density: 0.48,
+    absorbency: 0.02,
     flammable: true,
     fireDestroyable: true,
     glassCount: 0,
@@ -1073,6 +1128,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   arch_pillar: Object.freeze({
     maxHp: 1.6,
     materialType: 'masonry',
+    physicsMode: 'masonry_barrier',
+    density: 2.15,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     glassCount: 0,
@@ -1085,6 +1143,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   welcome_arch: Object.freeze({
     maxHp: 1.3,
     materialType: 'metal',
+    physicsMode: 'topple_prop',
+    density: 1.75,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     glassCount: 0,
@@ -1097,6 +1158,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   basketball_hoop: Object.freeze({
     maxHp: 0.85,
     materialType: 'metal',
+    physicsMode: 'topple_prop',
+    density: 1.65,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     glassCount: 6,
@@ -1109,6 +1173,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   coconut_palm: Object.freeze({
     maxHp: 0.9,
     materialType: 'wood',
+    physicsMode: 'topple_prop',
+    density: 0.62,
+    absorbency: 0.16,
     flammable: true,
     fireDestroyable: true,
     glassCount: 0,
@@ -1121,6 +1188,9 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
   utility_pole: Object.freeze({
     maxHp: 1.15,
     materialType: 'masonry',
+    physicsMode: 'topple_prop',
+    density: 2.05,
+    absorbency: 0.0,
     flammable: false,
     fireDestroyable: false,
     electrical: true,
@@ -1199,6 +1269,7 @@ export const FILIPINO_TOWN_OBSTACLES = Object.freeze([
       minZ: p.z - p.d * 0.5,
       maxZ: p.z + p.d * 0.5,
       coverType: p.coverType || 'low',
+      yaw: p.yaw || 0,
       solid: true,
       destructible: true,
       maxHp: spec.maxHp,
@@ -1221,14 +1292,214 @@ export function getTownCoverObstacles(townState = null) {
 }
 
 /**
- * Creates mutable runtime destruction state for ALL Filipino town buildings, solid cover props,
- * light street furniture (monoblocks), basketball hoops, overhead welcome arches, coconut palms,
- * and concrete utility poles.
+ * Builds modular structural sub-blocks (walls, columns, stilts, upper stories, roofs,
+ * segmented masonry bays) for Filipino town buildings and barriers so they have
+ * localized breach physics, per-part Rapier colliders, load-redistribution stress,
+ * and staged collapse identical in spirit to the 4 core destructible houses.
+ */
+function buildTownObjectParts(obj) {
+  const parts = [];
+  const gy = GROUND_BASE_Y;
+  const x = obj.x;
+  const z = obj.z;
+  const w = obj.w;
+  const d = obj.d;
+  const h = obj.fullH ?? obj.h;
+  const wallCol = obj.debrisColor ?? 0x94a3b8;
+  const roofCol = obj.roofColor ?? 0x64748b;
+
+  const add = ({
+    partKey,
+    tier = 'core',
+    isLoadBearing = tier === 'core',
+    isRoof = tier === 'roof',
+    isUpper = tier === 'upper',
+    detachAsDynamic = tier !== 'core',
+    px,
+    py,
+    pz,
+    pw,
+    ph,
+    pd,
+    maxHp = 0.72,
+    materialType = obj.materialType || 'masonry',
+    density = null,
+    colorHex = null,
+    supportKeys = null
+  }) => {
+    const mat = materialType === 'mixed' ? (tier === 'upper' ? 'wood' : 'masonry') : materialType;
+    const dens = density ?? (mat === 'wood' ? 0.62 : (mat === 'metal' ? 1.85 : (mat === 'plastic' ? 0.68 : 2.05)));
+    parts.push({
+      id: `${obj.id}__${partKey}`,
+      parentId: obj.id,
+      partKey,
+      tier,
+      isLoadBearing: Boolean(isLoadBearing),
+      isRoof: Boolean(isRoof),
+      isUpper: Boolean(isUpper),
+      detachAsDynamic: Boolean(detachAsDynamic),
+      x: px,
+      y: py,
+      z: pz,
+      w: Math.max(0.22, pw),
+      h: Math.max(0.14, ph),
+      d: Math.max(0.22, pd),
+      maxHp,
+      hp: maxHp,
+      integrity: 1.0,
+      stress: 0,
+      sagAmount: 0,
+      collapsing: false,
+      collapseDelay: 0,
+      destroyed: false,
+      materialType: mat,
+      density: dens,
+      absorbency: mat === 'wood' ? 0.16 : 0,
+      colorHex: colorHex ?? (isRoof ? roofCol : wallCol),
+      supportKeys: supportKeys ? [...supportKeys] : null,
+      fixedBodyId: null
+    });
+  };
+
+  if (obj.kind === 'simbahan') {
+    const naveW = w - 1.6;
+    const naveH = 4.6;
+    const naveD = d - 0.3;
+    const cx = x + 0.6;
+    const th = 0.38;
+    const towerX = x - w * 0.5 + 1.15;
+    const towerZ = z + d * 0.5 - 1.2;
+    add({ partKey: 'wall_front', px: cx, py: gy + 0.14 + naveH * 0.5, pz: z + naveD * 0.5 - th * 0.5, pw: naveW, ph: naveH, pd: th, maxHp: 0.95 });
+    add({ partKey: 'wall_back', px: cx, py: gy + 0.14 + naveH * 0.5, pz: z - naveD * 0.5 + th * 0.5, pw: naveW, ph: naveH, pd: th, maxHp: 0.95 });
+    add({ partKey: 'wall_left', px: cx - naveW * 0.5 + th * 0.5, py: gy + 0.14 + naveH * 0.5, pz: z, pw: th, ph: naveH, pd: naveD - th * 2, maxHp: 0.92 });
+    add({ partKey: 'wall_right', px: cx + naveW * 0.5 - th * 0.5, py: gy + 0.14 + naveH * 0.5, pz: z, pw: th, ph: naveH, pd: naveD - th * 2, maxHp: 0.92 });
+    add({ partKey: 'tower_base', px: towerX, py: gy + 0.14 + 2.7, pz: towerZ, pw: 2.15, ph: 5.4, pd: 2.15, maxHp: 1.15 });
+    add({ partKey: 'upper_pediment', tier: 'upper', px: cx, py: gy + 0.14 + naveH + 1.0, pz: z + d * 0.5 - 0.15, pw: w - 2.2, ph: 2.0, pd: 0.55, maxHp: 0.72, supportKeys: ['wall_front'] });
+    add({ partKey: 'upper_belfry', tier: 'upper', px: towerX, py: gy + 0.14 + 5.4 + 0.92, pz: towerZ, pw: 2.0, ph: 1.85, pd: 2.0, maxHp: 0.78, supportKeys: ['tower_base'] });
+    add({ partKey: 'roof_nave', tier: 'roof', px: cx, py: gy + 0.14 + naveH + 1.05, pz: z - 0.1, pw: w - 1.0, ph: 2.1, pd: d + 0.3, maxHp: 0.82 });
+    add({ partKey: 'roof_dome', tier: 'roof', px: towerX, py: gy + 0.14 + 5.4 + 2.6, pz: towerZ, pw: 2.3, ph: 2.2, pd: 2.3, maxHp: 0.65, supportKeys: ['upper_belfry', 'tower_base'] });
+  } else if (obj.kind === 'sari_sari') {
+    const lowH = 1.35;
+    const upH = obj.h - lowH;
+    const th = 0.28;
+    add({ partKey: 'wall_front', px: x, py: gy + 0.1 + lowH * 0.5, pz: z + d * 0.5 - th * 0.5, pw: w, ph: lowH, pd: th, maxHp: 0.68 });
+    add({ partKey: 'wall_back', px: x, py: gy + 0.1 + lowH * 0.5, pz: z - d * 0.5 + th * 0.5, pw: w, ph: lowH, pd: th, maxHp: 0.68 });
+    add({ partKey: 'wall_left', px: x - w * 0.5 + th * 0.5, py: gy + 0.1 + lowH * 0.5, pz: z, pw: th, ph: lowH, pd: d - th * 2, maxHp: 0.64 });
+    add({ partKey: 'wall_right', px: x + w * 0.5 - th * 0.5, py: gy + 0.1 + lowH * 0.5, pz: z, pw: th, ph: lowH, pd: d - th * 2, maxHp: 0.64 });
+    add({ partKey: 'upper_band', tier: 'upper', px: x, py: gy + 0.1 + lowH + upH * 0.5, pz: z, pw: w, ph: upH, pd: d, maxHp: 0.65, colorHex: 0xfef9c3 });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + 0.1 + obj.h + 0.12, pz: z + 0.05, pw: w + 0.55, ph: 0.2, pd: d + 0.65, maxHp: 0.52, materialType: 'metal' });
+    add({ partKey: 'roof_awning', tier: 'roof', px: x, py: gy + 2.55, pz: z + d * 0.5 + 0.5, pw: w + 0.2, ph: 0.35, pd: 1.35, maxHp: 0.42, materialType: 'metal', supportKeys: ['wall_front'] });
+  } else if (obj.kind === 'barangay_hall') {
+    const bodyD = d - 1.1;
+    const bodyZ = z - 0.55;
+    const th = 0.34;
+    add({ partKey: 'wall_front', px: x, py: gy + 0.14 + obj.h * 0.5, pz: bodyZ + bodyD * 0.5 - th * 0.5, pw: w, ph: obj.h, pd: th, maxHp: 0.9 });
+    add({ partKey: 'wall_back', px: x, py: gy + 0.14 + obj.h * 0.5, pz: bodyZ - bodyD * 0.5 + th * 0.5, pw: w, ph: obj.h, pd: th, maxHp: 0.9 });
+    add({ partKey: 'wall_left', px: x - w * 0.5 + th * 0.5, py: gy + 0.14 + obj.h * 0.5, pz: bodyZ, pw: th, ph: obj.h, pd: bodyD - th * 2, maxHp: 0.85 });
+    add({ partKey: 'wall_right', px: x + w * 0.5 - th * 0.5, py: gy + 0.14 + obj.h * 0.5, pz: bodyZ, pw: th, ph: obj.h, pd: bodyD - th * 2, maxHp: 0.85 });
+    add({ partKey: 'portico_cols', px: x, py: gy + 0.14 + (obj.h - 0.35) * 0.5, pz: z + d * 0.5 - 0.12, pw: w * 0.92, ph: obj.h - 0.35, pd: 0.48, maxHp: 0.72, colorHex: 0xf8fafc });
+    add({ partKey: 'upper_portico', tier: 'upper', px: x, py: gy + 0.14 + obj.h - 0.25, pz: z + d * 0.5 - 0.55, pw: w + 0.4, ph: 0.55, pd: 1.45, maxHp: 0.65, supportKeys: ['portico_cols', 'wall_front'] });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + 0.14 + obj.h + 0.85, pz: z, pw: w + 0.6, ph: 1.75, pd: d + 0.6, maxHp: 0.75, materialType: 'metal' });
+  } else if (obj.kind === 'palengke') {
+    add({ partKey: 'wall_back', px: x, py: gy + 0.12 + (obj.h - 0.2) * 0.5, pz: z - d * 0.5 + 0.2, pw: w - 0.3, ph: obj.h - 0.2, pd: 0.34, maxHp: 0.78, materialType: 'masonry', colorHex: 0xf8fafc });
+    add({ partKey: 'stall_left', px: x - w * 0.24, py: gy + 0.12 + obj.h * 0.48, pz: z, pw: w * 0.46, ph: obj.h * 0.95, pd: d - 0.5, maxHp: 0.7, materialType: 'metal' });
+    add({ partKey: 'stall_right', px: x + w * 0.24, py: gy + 0.12 + obj.h * 0.48, pz: z, pw: w * 0.46, ph: obj.h * 0.95, pd: d - 0.5, maxHp: 0.7, materialType: 'metal' });
+    add({ partKey: 'upper_produce', tier: 'upper', px: x, py: gy + 1.75, pz: z + d * 0.28, pw: w * 0.78, ph: 0.45, pd: 0.7, maxHp: 0.42, materialType: 'wood', colorHex: 0x92400e });
+    add({ partKey: 'roof_north', tier: 'roof', px: x, py: gy + obj.h + 0.28, pz: z - d * 0.26, pw: w + 0.6, ph: 0.24, pd: d * 0.65, maxHp: 0.52, materialType: 'metal' });
+    add({ partKey: 'roof_south', tier: 'roof', px: x, py: gy + obj.h + 0.28, pz: z + d * 0.26, pw: w + 0.6, ph: 0.24, pd: d * 0.78, maxHp: 0.52, materialType: 'metal' });
+  } else if (obj.kind === 'bahay_kubo') {
+    const stiltH = 1.05;
+    const cabinH = 1.65;
+    add({ partKey: 'stilts_west', px: x - w * 0.22, py: gy + stiltH * 0.5, pz: z, pw: w * 0.44, ph: stiltH, pd: d * 0.85, maxHp: 0.52, materialType: 'wood' });
+    add({ partKey: 'stilts_east', px: x + w * 0.22, py: gy + stiltH * 0.5, pz: z, pw: w * 0.44, ph: stiltH, pd: d * 0.85, maxHp: 0.52, materialType: 'wood' });
+    add({ partKey: 'deck', px: x, py: gy + stiltH + 0.08, pz: z, pw: w + 0.2, ph: 0.2, pd: d + 0.2, maxHp: 0.48, materialType: 'wood', detachAsDynamic: true });
+    add({ partKey: 'upper_cabin', tier: 'upper', px: x, py: gy + stiltH + 0.16 + cabinH * 0.5, pz: z, pw: w - 0.35, ph: cabinH, pd: d - 0.35, maxHp: 0.52, materialType: 'wood' });
+    add({ partKey: 'roof_nipa', tier: 'roof', px: x, py: gy + stiltH + 0.16 + cabinH + 0.88, pz: z, pw: w + 0.6, ph: 1.9, pd: d + 0.6, maxHp: 0.44, materialType: 'wood' });
+  } else if (obj.kind === 'bahay_na_bato') {
+    const lowH = 2.45;
+    const upH = 2.35;
+    const lw = w - 0.35;
+    const ld = d - 0.35;
+    const th = 0.34;
+    add({ partKey: 'wall_front', px: x, py: gy + lowH * 0.5, pz: z + ld * 0.5 - th * 0.5, pw: lw, ph: lowH, pd: th, maxHp: 0.9, materialType: 'masonry' });
+    add({ partKey: 'wall_back', px: x, py: gy + lowH * 0.5, pz: z - ld * 0.5 + th * 0.5, pw: lw, ph: lowH, pd: th, maxHp: 0.9, materialType: 'masonry' });
+    add({ partKey: 'wall_left', px: x - lw * 0.5 + th * 0.5, py: gy + lowH * 0.5, pz: z, pw: th, ph: lowH, pd: ld - th * 2, maxHp: 0.85, materialType: 'masonry' });
+    add({ partKey: 'wall_right', px: x + lw * 0.5 - th * 0.5, py: gy + lowH * 0.5, pz: z, pw: th, ph: lowH, pd: ld - th * 2, maxHp: 0.85, materialType: 'masonry' });
+    add({ partKey: 'upper_front', tier: 'upper', px: x, py: gy + lowH + upH * 0.5, pz: z + (d + 0.25) * 0.5 - 0.22, pw: w + 0.25, ph: upH, pd: 0.35, maxHp: 0.62, materialType: 'wood', colorHex: 0x5c3a21 });
+    add({ partKey: 'upper_back', tier: 'upper', px: x, py: gy + lowH + upH * 0.5, pz: z - (d + 0.25) * 0.5 + 0.22, pw: w + 0.25, ph: upH, pd: 0.35, maxHp: 0.62, materialType: 'wood', colorHex: 0x5c3a21 });
+    add({ partKey: 'upper_sides', tier: 'upper', px: x, py: gy + lowH + upH * 0.5, pz: z, pw: w + 0.2, ph: upH, pd: d - 0.5, maxHp: 0.68, materialType: 'wood', colorHex: 0x5c3a21 });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + lowH + upH + 0.92, pz: z, pw: w + 0.6, ph: 1.85, pd: d + 0.6, maxHp: 0.68, materialType: 'masonry' });
+  } else if (obj.kind === 'karinderya' || obj.kind === 'panaderia') {
+    const th = 0.28;
+    add({ partKey: 'wall_front', px: x, py: gy + 0.1 + obj.h * 0.5, pz: z - d * 0.5 + th * 0.5, pw: w, ph: obj.h, pd: th, maxHp: 0.7 });
+    add({ partKey: 'wall_back', px: x, py: gy + 0.1 + obj.h * 0.5, pz: z + d * 0.5 - th * 0.5, pw: w, ph: obj.h, pd: th, maxHp: 0.7 });
+    add({ partKey: 'wall_left', px: x - w * 0.5 + th * 0.5, py: gy + 0.1 + obj.h * 0.5, pz: z, pw: th, ph: obj.h, pd: d - th * 2, maxHp: 0.66 });
+    add({ partKey: 'wall_right', px: x + w * 0.5 - th * 0.5, py: gy + 0.1 + obj.h * 0.5, pz: z, pw: th, ph: obj.h, pd: d - th * 2, maxHp: 0.66 });
+    add({ partKey: 'upper_display', tier: 'upper', px: x, py: gy + 1.44, pz: z - d * 0.5 - 0.16, pw: 2.6, ph: 0.62, pd: 0.38, maxHp: 0.4, materialType: 'glass', colorHex: 0xbae6fd, supportKeys: ['wall_front'] });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + 0.1 + obj.h + 0.18, pz: z, pw: w + 0.55, ph: 0.24, pd: d + 0.55, maxHp: 0.54, materialType: 'metal' });
+    add({ partKey: 'roof_awning', tier: 'roof', px: x, py: gy + 2.5, pz: z - d * 0.5 - 0.55, pw: w + 0.15, ph: 0.35, pd: 1.35, maxHp: 0.42, materialType: 'metal', supportKeys: ['wall_front'] });
+  } else if (obj.kind === 'kiosko') {
+    add({ partKey: 'wall_west', px: x - w * 0.22, py: gy + 0.55 + 0.425, pz: z, pw: w * 0.45, ph: 0.85, pd: d * 0.86, maxHp: 0.68 });
+    add({ partKey: 'wall_east', px: x + w * 0.22, py: gy + 0.55 + 0.425, pz: z, pw: w * 0.45, ph: 0.85, pd: d * 0.86, maxHp: 0.68 });
+    add({ partKey: 'upper_pillars', tier: 'upper', isLoadBearing: false, px: x, py: gy + 0.55 + 1.1, pz: z, pw: w * 0.78, ph: 2.2, pd: d * 0.78, maxHp: 0.62 });
+    add({ partKey: 'roof_gazebo', tier: 'roof', px: x, py: gy + 0.55 + 2.2 + 0.78, pz: z, pw: w * 1.15, ph: 1.65, pd: d * 1.15, maxHp: 0.56, supportKeys: ['upper_pillars'] });
+  } else if (obj.kind === 'waiting_shed') {
+    add({ partKey: 'wall_back', px: x, py: gy + 1.15, pz: z + d * 0.5 - 0.18, pw: w, ph: 2.1, pd: 0.42, maxHp: 0.8 });
+    add({ partKey: 'front_posts', px: x, py: gy + 1.25, pz: z - d * 0.42, pw: w * 0.9, ph: 2.35, pd: 0.24, maxHp: 0.62, materialType: 'metal' });
+    add({ partKey: 'roof_canopy', tier: 'roof', px: x, py: gy + 2.48, pz: z - 0.05, pw: w + 0.45, ph: 0.2, pd: d + 0.55, maxHp: 0.52, materialType: 'metal' });
+  } else if (obj.kind === 'chb_wall' || obj.kind === 'bleachers') {
+    const bays = 3;
+    const alongX = w >= d;
+    const span = alongX ? w : d;
+    const bayLen = span / bays;
+    for (let i = 0; i < bays; i++) {
+      const off = ((i + 0.5) / bays - 0.5) * span;
+      add({
+        partKey: `bay_${i}`,
+        tier: 'core',
+        isLoadBearing: true,
+        detachAsDynamic: false,
+        px: x + (alongX ? off : 0),
+        py: gy + obj.h * 0.5,
+        pz: z + (alongX ? 0 : off),
+        pw: alongX ? bayLen : w,
+        ph: obj.h,
+        pd: alongX ? d : bayLen,
+        maxHp: (obj.maxHp / bays) * 1.15,
+        materialType: 'masonry'
+      });
+    }
+  } else if (obj.kind === 'arch_pillar') {
+    add({
+      partKey: 'pillar_shaft',
+      tier: 'core',
+      isLoadBearing: true,
+      detachAsDynamic: false,
+      px: x,
+      py: gy + h * 0.5,
+      pz: z,
+      pw: w,
+      ph: h,
+      pd: d,
+      maxHp: obj.maxHp,
+      materialType: 'masonry'
+    });
+  }
+
+  return parts;
+}
+
+/**
+ * Creates mutable runtime destruction & physics state for ALL Filipino town buildings,
+ * solid cover props, light street furniture (monoblocks), basketball hoops, overhead
+ * welcome arches, coconut palms, and concrete utility poles.
  */
 export function createFilipinoTownState() {
   const objects = [];
   const solidObstacles = [];
+  const allParts = [];
   const byId = new Map();
+  const partsById = new Map();
 
   const register = (entry) => {
     const spec = getSpecForKind(entry.kind);
@@ -1249,6 +1520,16 @@ export function createFilipinoTownState() {
       hitFlash: 0,
       collapseReason: null,
       materialType: entry.materialType ?? spec.materialType ?? 'masonry',
+      physicsMode: entry.physicsMode ?? spec.physicsMode ?? 'masonry_barrier',
+      density: entry.density ?? spec.density ?? 1.8,
+      absorbency: entry.absorbency ?? spec.absorbency ?? 0,
+      yaw: entry.yaw ?? 0,
+      uprooted: false,
+      floating: false,
+      fixedBodyId: null,
+      bodyId: null,
+      bodyOffset: null,
+      _wasInWater: false,
       flammable: entry.flammable ?? Boolean(spec.flammable),
       fireDestroyable: entry.fireDestroyable ?? Boolean(spec.fireDestroyable),
       explosive: entry.explosive ?? Boolean(spec.explosive),
@@ -1264,8 +1545,20 @@ export function createFilipinoTownState() {
       timberCount: spec.timberCount ?? 0,
       windVulnerability: spec.windVulnerability ?? 1.0,
       floodVulnerability: spec.floodVulnerability ?? 1.0,
-      quakeVulnerability: spec.quakeVulnerability ?? 1.0
+      quakeVulnerability: spec.quakeVulnerability ?? 1.0,
+      parts: [],
+      partsByKey: new Map()
     };
+
+    const parts = buildTownObjectParts(obj);
+    obj.parts = parts;
+    for (let i = 0; i < parts.length; i++) {
+      const pt = parts[i];
+      obj.partsByKey.set(pt.partKey, pt);
+      allParts.push(pt);
+      partsById.set(pt.id, pt);
+    }
+
     objects.push(obj);
     byId.set(obj.id, obj);
     if (obj.solid) {
@@ -1434,8 +1727,424 @@ export function createFilipinoTownState() {
   return {
     objects,
     solidObstacles,
-    byId
+    allParts,
+    byId,
+    partsById
   };
+}
+
+/**
+ * Updates a dynamic street object's live world position & AABB bounds as it tumbles,
+ * slides, launches, or floats under Rapier3D rigid-body physics.
+ */
+export function syncDynamicTownObjectTransform(obj, pos, halfExtents = null) {
+  if (!obj || !pos) return;
+  const hw = halfExtents ? halfExtents.x : obj.w * 0.5;
+  const hh = halfExtents ? halfExtents.y : obj.h * 0.5;
+  const hd = halfExtents ? halfExtents.z : obj.d * 0.5;
+  obj.x = pos.x;
+  obj.y = pos.y;
+  obj.z = pos.z;
+  obj.minX = pos.x - hw;
+  obj.maxX = pos.x + hw;
+  obj.minY = pos.y - hh;
+  obj.maxY = pos.y + hh;
+  obj.minZ = pos.z - hd;
+  obj.maxZ = pos.z + hd;
+}
+
+/**
+ * Computes closest-point 3D distance from a point (px, py, pz) to a town part's AABB.
+ */
+export function distanceToTownPartAABB(part, px, py, pz) {
+  const hw = part.w * 0.5;
+  const hh = part.h * 0.5;
+  const hd = part.d * 0.5;
+  const cx = Math.max(part.x - hw, Math.min(part.x + hw, px));
+  const cy = Math.max(part.y - hh, Math.min(part.y + hh, py));
+  const cz = Math.max(part.z - hd, Math.min(part.z + hd, pz));
+  return Math.hypot(px - cx, py - cy, pz - cz);
+}
+
+/**
+ * Internal helper: collapses any object and cascades dependent structures (e.g. Welcome Arch).
+ */
+function finalizeTownObjectCollapse(townState, obj, reason, detachedParts, cascaded) {
+  obj.hp = 0;
+  obj.integrity = 0;
+  obj.destroyed = true;
+  obj.roofDestroyed = true;
+  obj.upperDestroyed = true;
+  obj.burning = false;
+  obj.collapseReason = reason;
+
+  if (obj.parts && obj.parts.length > 0) {
+    for (let i = 0; i < obj.parts.length; i++) {
+      const p = obj.parts[i];
+      if (!p.destroyed) {
+        p.hp = 0;
+        p.integrity = 0;
+        p.destroyed = true;
+        p.collapsing = false;
+        p.stress = 1.0;
+        detachedParts.push(p);
+      }
+    }
+  }
+
+  for (let i = 0; i < townState.objects.length; i++) {
+    const dep = townState.objects[i];
+    if (!dep || dep.destroyed || !dep.supportIds) continue;
+    if (dep.supportIds.includes(obj.id)) {
+      const sub = damageTownObject(townState, dep, dep.maxHp + 1.0, { reason: 'collapse' });
+      if (sub.destroyed) {
+        cascaded.push(sub);
+      }
+    }
+  }
+}
+
+/**
+ * Recomputes parent building/barrier aggregate integrity & tier flags from its modular parts.
+ */
+function recomputeParentFromParts(obj) {
+  if (!obj.parts || obj.parts.length === 0) return { supportRatio: 1.0 };
+  let totalWeight = 0;
+  let intactWeight = 0;
+  let totalSupport = 0;
+  let intactSupport = 0;
+  let hasRoof = false;
+  let intactRoof = 0;
+  let hasUpper = false;
+  let intactUpper = 0;
+
+  for (let i = 0; i < obj.parts.length; i++) {
+    const p = obj.parts[i];
+    const w = p.maxHp || 0.5;
+    totalWeight += w;
+    if (!p.destroyed) {
+      intactWeight += w * Math.max(0, p.integrity);
+    }
+    if (p.isLoadBearing) {
+      totalSupport++;
+      if (!p.destroyed && !p.collapsing) intactSupport++;
+    }
+    if (p.isRoof) {
+      hasRoof = true;
+      if (!p.destroyed) intactRoof++;
+    }
+    if (p.isUpper) {
+      hasUpper = true;
+      if (!p.destroyed) intactUpper++;
+    }
+  }
+
+  const ratio = totalWeight > 0 ? intactWeight / totalWeight : 0;
+  obj.integrity = Math.max(0, Math.min(1, ratio));
+  obj.hp = obj.maxHp * obj.integrity;
+  if (hasRoof && intactRoof === 0) obj.roofDestroyed = true;
+  if (hasUpper && intactUpper === 0) obj.upperDestroyed = true;
+
+  return {
+    supportRatio: totalSupport > 0 ? intactSupport / totalSupport : 1.0,
+    intactSupport,
+    totalSupport
+  };
+}
+
+/**
+ * Applies localized damage to a specific modular structural part (wall bay, column, tower,
+ * roof section, awning, CHB bay) of a Filipino town building or masonry barrier.
+ * Triggers load-path collapse when load-bearing support ratio falls below 0.42!
+ */
+export function damageTownPart(townState, idOrObj, partKeyOrId, amount, opts = {}) {
+  const empty = {
+    hit: false,
+    damaged: false,
+    destroyed: false,
+    roofDetached: false,
+    upperDetached: false,
+    ignited: false,
+    explosiveTriggered: false,
+    waterReleased: false,
+    electricalArc: false,
+    shouldUproot: false,
+    detachedParts: [],
+    cascaded: [],
+    part: null,
+    obj: null
+  };
+  if (!townState || amount <= 0) return empty;
+  const obj = typeof idOrObj === 'string' ? townState.byId.get(idOrObj) : idOrObj;
+  if (!obj || obj.destroyed) return empty;
+  if (!obj.parts || obj.parts.length === 0) {
+    return damageTownObject(townState, obj, amount, opts);
+  }
+
+  const part =
+    obj.partsByKey?.get(partKeyOrId) ||
+    townState.partsById?.get(partKeyOrId) ||
+    obj.parts.find((p) => p.id === partKeyOrId || p.partKey === partKeyOrId);
+  if (!part || part.destroyed) return empty;
+
+  const reason = opts.reason || 'breach';
+  const prevPartIntegrity = part.integrity;
+  const wasRoofDestroyed = obj.roofDestroyed;
+  const wasUpperDestroyed = obj.upperDestroyed;
+
+  part.hp = Math.max(0, part.hp - amount);
+  part.integrity = part.maxHp > 0 ? part.hp / part.maxHp : 0;
+  obj.hitFlash = 1.0;
+
+  if (reason === 'fire' || reason === 'blast' || reason === 'meteor' || reason === 'explosion') {
+    obj.charAmount = Math.min(1.0, obj.charAmount + amount * (reason === 'fire' ? 0.55 : 0.35));
+  }
+
+  const detachedParts = [];
+  const cascaded = [];
+  let ignited = false;
+
+  if (
+    obj.flammable &&
+    !obj.burning &&
+    obj.wetness < 0.55 &&
+    (reason === 'blast' || reason === 'meteor' || reason === 'explosion') &&
+    amount >= 0.25
+  ) {
+    obj.burning = true;
+    obj.burnTemp = Math.max(obj.burnTemp, 380);
+    ignited = true;
+  }
+
+  if (part.hp <= 0) {
+    part.hp = 0;
+    part.integrity = 0;
+    part.destroyed = true;
+    part.collapsing = false;
+    part.stress = 1.0;
+    detachedParts.push(part);
+
+    // Immediately collapse parts whose explicit supportKeys are now all gone (e.g. dome when belfry breaks, awning when front wall breaks)
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < obj.parts.length; i++) {
+        const dep = obj.parts[i];
+        if (dep.destroyed || dep.collapsing || !dep.supportKeys || dep.supportKeys.length === 0) continue;
+        const anySupportIntact = dep.supportKeys.some((k) => {
+          const sp = obj.partsByKey?.get(k);
+          return sp && !sp.destroyed && !sp.collapsing;
+        });
+        if (!anySupportIntact) {
+          if (opts.stagedCollapse) {
+            dep.collapsing = true;
+            dep.sagAmount = 1.0;
+            dep.stress = 1.0;
+            dep.collapseDelay = 0.08 + (i % 4) * 0.06;
+          } else {
+            dep.hp = 0;
+            dep.integrity = 0;
+            dep.destroyed = true;
+            dep.stress = 1.0;
+            detachedParts.push(dep);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  const { supportRatio, intactSupport, totalSupport } = recomputeParentFromParts(obj);
+  const roofDetached = !wasRoofDestroyed && obj.roofDestroyed;
+  const upperDetached = !wasUpperDestroyed && obj.upperDestroyed;
+
+  let destroyed = false;
+  let explosiveTriggered = false;
+  let waterReleased = false;
+  let electricalArc = false;
+
+  // If all load-bearing supports fail (or < 42% support remains and immediate collapse requested), collapse the building/barrier!
+  if ((totalSupport > 0 && intactSupport === 0) || (!opts.stagedCollapse && totalSupport > 0 && supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) || obj.integrity <= 0.01) {
+    finalizeTownObjectCollapse(townState, obj, reason === 'breach' ? 'collapse' : reason, detachedParts, cascaded);
+    destroyed = true;
+    explosiveTriggered = Boolean(obj.explosive);
+    waterReleased = Boolean(obj.waterDrum);
+    electricalArc = Boolean(obj.electrical);
+  } else if (opts.stagedCollapse && totalSupport > 0 && supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) {
+    // Trigger Red Faction staged collapse across remaining upper/roof & overloaded parts!
+    let delayIdx = 0;
+    for (let i = 0; i < obj.parts.length; i++) {
+      const p = obj.parts[i];
+      if (p.destroyed || p.collapsing) continue;
+      p.collapsing = true;
+      p.sagAmount = 1.0;
+      p.stress = 1.0;
+      p.collapseDelay = 0.06 + (p.isRoof ? 0.14 : (p.isUpper ? 0.08 : 0.22)) + (delayIdx++ % 5) * 0.065;
+    }
+  }
+
+  return {
+    hit: true,
+    damaged: part.integrity < prevPartIntegrity || detachedParts.length > 0,
+    destroyed,
+    roofDetached: roofDetached || detachedParts.some((p) => p.isRoof),
+    upperDetached: upperDetached || detachedParts.some((p) => p.isUpper),
+    ignited,
+    explosiveTriggered,
+    waterReleased,
+    electricalArc,
+    shouldUproot: false,
+    detachedParts,
+    cascaded,
+    part,
+    obj
+  };
+}
+
+/**
+ * Steps load-redistribution stress, progressive warning sag, and staged structural collapse
+ * across all modular Filipino town buildings & masonry barriers (parallel to destruction.js).
+ */
+export function stepTownStructuralIntegrity(townState, dt, opts = {}) {
+  const results = [];
+  if (!townState || dt <= 0) return results;
+  const stagedCollapse = opts.stagedCollapse !== false;
+
+  for (let oi = 0; oi < townState.objects.length; oi++) {
+    const obj = townState.objects[oi];
+    if (!obj || obj.destroyed || !obj.parts || obj.parts.length === 0) continue;
+
+    let totalSupport = 0;
+    let intactSupport = 0;
+    let effectiveSupport = 0;
+    let needsStep = false;
+
+    for (let i = 0; i < obj.parts.length; i++) {
+      const p = obj.parts[i];
+      if (p.isLoadBearing) {
+        totalSupport++;
+        if (!p.destroyed && !p.collapsing) {
+          intactSupport++;
+          effectiveSupport += 0.55 + 0.45 * Math.max(0, p.integrity);
+        }
+      }
+      if (p.destroyed || p.collapsing || p.integrity < 0.999 || p.stress > 0.001) {
+        needsStep = true;
+      }
+    }
+
+    if (!needsStep) continue;
+
+    const detachedParts = [];
+    const cascaded = [];
+    const effRatio = totalSupport > 0 ? Math.max(0.15, effectiveSupport / totalSupport) : 1.0;
+    const overloadFactor = Math.max(0, 1.0 / effRatio - 1.0);
+    const supportRatio = totalSupport > 0 ? intactSupport / totalSupport : 1.0;
+    const warningSag = supportRatio < 0.72
+      ? Math.min(1, (0.72 - supportRatio) / (0.72 - TOWN_SUPPORT_RATIO_THRESHOLD))
+      : 0;
+
+    for (let i = 0; i < obj.parts.length; i++) {
+      const p = obj.parts[i];
+      if (p.destroyed) {
+        p.stress = 1.0;
+        continue;
+      }
+
+      if (p.collapsing) {
+        p.sagAmount = 1.0;
+        p.stress = 1.0;
+        p.collapseDelay -= dt;
+        if (p.collapseDelay <= 0) {
+          p.hp = 0;
+          p.integrity = 0;
+          p.destroyed = true;
+          p.collapsing = false;
+          detachedParts.push(p);
+          continue;
+        }
+      }
+
+      p.stress = Math.min(1.0, overloadFactor * 0.55 + (1.0 - p.integrity) * 0.72);
+      const integritySag = p.integrity < 0.78 ? Math.min(1, (0.78 - p.integrity) / 0.78) : 0;
+      const stressSag = p.stress > 0.35 ? Math.min(0.65, (p.stress - 0.35) * 0.9) : 0;
+      p.sagAmount = Math.max(integritySag, warningSag, stressSag);
+
+      // Check explicit support dependencies (e.g. belfry dome, front awning, gazebo roof)
+      if (!p.collapsing && p.supportKeys && p.supportKeys.length > 0) {
+        const anySup = p.supportKeys.some((k) => {
+          const sp = obj.partsByKey?.get(k);
+          return sp && !sp.destroyed && !sp.collapsing;
+        });
+        if (!anySup) {
+          if (stagedCollapse) {
+            p.collapsing = true;
+            p.sagAmount = 1.0;
+            p.stress = 1.0;
+            p.collapseDelay = 0.06 + (i % 4) * 0.055;
+          } else {
+            p.hp = 0;
+            p.integrity = 0;
+            p.destroyed = true;
+            detachedParts.push(p);
+          }
+        }
+      }
+    }
+
+    // Re-check support ratio after staged delays finished
+    const post = recomputeParentFromParts(obj);
+    if (post.totalSupport > 0 && post.supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) {
+      let triggeredAny = false;
+      for (let i = 0; i < obj.parts.length; i++) {
+        const p = obj.parts[i];
+        if (p.destroyed || p.collapsing) continue;
+        triggeredAny = true;
+        if (stagedCollapse) {
+          p.collapsing = true;
+          p.sagAmount = 1.0;
+          p.stress = 1.0;
+          p.collapseDelay = 0.06 + (p.isRoof ? 0.12 : (p.isUpper ? 0.08 : 0.18)) + (i % 5) * 0.06;
+        } else {
+          p.hp = 0;
+          p.integrity = 0;
+          p.destroyed = true;
+          detachedParts.push(p);
+        }
+      }
+      if (triggeredAny && opts.onCollapseStart) {
+        opts.onCollapseStart(obj);
+      }
+    }
+
+    const allGone = obj.parts.every((p) => p.destroyed);
+    let destroyed = false;
+    if (allGone || (post.totalSupport > 0 && post.intactSupport === 0 && !obj.parts.some((p) => p.collapsing))) {
+      finalizeTownObjectCollapse(townState, obj, 'collapse', detachedParts, cascaded);
+      destroyed = true;
+    }
+
+    if (detachedParts.length > 0 || destroyed) {
+      results.push({
+        hit: true,
+        damaged: true,
+        destroyed,
+        roofDetached: detachedParts.some((p) => p.isRoof),
+        upperDetached: detachedParts.some((p) => p.isUpper),
+        ignited: false,
+        explosiveTriggered: destroyed && Boolean(obj.explosive),
+        waterReleased: destroyed && Boolean(obj.waterDrum),
+        electricalArc: destroyed && Boolean(obj.electrical),
+        shouldUproot: false,
+        detachedParts,
+        cascaded,
+        reason: 'collapse',
+        obj
+      });
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -1474,6 +2183,8 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
     explosiveTriggered: false,
     waterReleased: false,
     electricalArc: false,
+    shouldUproot: false,
+    detachedParts: [],
     cascaded: [],
     obj: null
   };
@@ -1494,6 +2205,7 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
   let roofDetached = false;
   let upperDetached = false;
   let ignited = false;
+  const detachedParts = [];
 
   if (obj.hasRoofTier && !obj.roofDestroyed && (obj.integrity <= 0.48 || (opts.roofBias && obj.integrity <= 0.68))) {
     obj.roofDestroyed = true;
@@ -1502,6 +2214,61 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
   if (obj.hasUpperTier && !obj.upperDestroyed && obj.integrity <= 0.32) {
     obj.upperDestroyed = true;
     upperDetached = true;
+  }
+
+  // Sync modular structural parts so partial damage fractures nearest wall/bay & tier detachments release real dynamic sections!
+  if (obj.parts && obj.parts.length > 0 && obj.hp > 0) {
+    if (roofDetached) {
+      for (let i = 0; i < obj.parts.length; i++) {
+        const p = obj.parts[i];
+        if (p.isRoof && !p.destroyed) {
+          p.hp = 0;
+          p.integrity = 0;
+          p.destroyed = true;
+          p.collapsing = false;
+          p.stress = 1.0;
+          detachedParts.push(p);
+        }
+      }
+    }
+    if (upperDetached) {
+      for (let i = 0; i < obj.parts.length; i++) {
+        const p = obj.parts[i];
+        if (p.isUpper && !p.destroyed) {
+          p.hp = 0;
+          p.integrity = 0;
+          p.destroyed = true;
+          p.collapsing = false;
+          p.stress = 1.0;
+          detachedParts.push(p);
+        }
+      }
+    }
+    // Damage nearest intact core/bay part proportionally when an impact point is provided (e.g. blast/slam)
+    const imp = opts.impactPoint;
+    if (imp) {
+      let nearestPart = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < obj.parts.length; i++) {
+        const p = obj.parts[i];
+        if (p.destroyed) continue;
+        const d = distanceToTownPartAABB(p, imp.x ?? 0, imp.y ?? 0.5, imp.z ?? 0);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestPart = p;
+        }
+      }
+      if (nearestPart) {
+        nearestPart.hp = Math.max(0, nearestPart.hp - amount * 0.9);
+        nearestPart.integrity = nearestPart.maxHp > 0 ? nearestPart.hp / nearestPart.maxHp : 0;
+        if (nearestPart.hp <= 0) {
+          nearestPart.destroyed = true;
+          nearestPart.collapsing = false;
+          nearestPart.stress = 1.0;
+          detachedParts.push(nearestPart);
+        }
+      }
+    }
   }
 
   // Vehicles catch fire when critically damaged before exploding
@@ -1521,6 +2288,14 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
     ignited = true;
   }
 
+  // Determine whether a movable street object (jeepney/tricycle/cart/crates/monoblock) should release into dynamic Rapier physics
+  const uprootThreshold = Math.max(0.06, (obj.density ?? 1.0) * 0.16);
+  const shouldUproot =
+    obj.physicsMode === 'dynamic_prop' &&
+    !obj.uprooted &&
+    reason !== 'fire' &&
+    (amount >= uprootThreshold || reason === 'blast' || reason === 'explosion' || reason === 'meteor' || reason === 'slam' || reason === 'breach');
+
   let destroyed = false;
   let explosiveTriggered = false;
   let waterReleased = false;
@@ -1528,29 +2303,11 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
   const cascaded = [];
 
   if (obj.hp <= 0) {
-    obj.hp = 0;
-    obj.integrity = 0;
-    obj.destroyed = true;
-    obj.roofDestroyed = true;
-    obj.upperDestroyed = true;
-    obj.burning = false;
-    obj.collapseReason = reason;
+    finalizeTownObjectCollapse(townState, obj, reason, detachedParts, cascaded);
     destroyed = true;
     explosiveTriggered = Boolean(obj.explosive);
     waterReleased = Boolean(obj.waterDrum);
     electricalArc = Boolean(obj.electrical);
-
-    // Cascade collapse to any structure supported by this object (e.g. Welcome Arch overhead beam)
-    for (let i = 0; i < townState.objects.length; i++) {
-      const dep = townState.objects[i];
-      if (!dep || dep.destroyed || !dep.supportIds) continue;
-      if (dep.supportIds.includes(obj.id)) {
-        const sub = damageTownObject(townState, dep, dep.maxHp + 1.0, { reason: 'collapse' });
-        if (sub.destroyed) {
-          cascaded.push(sub);
-        }
-      }
-    }
   }
 
   return {
@@ -1563,6 +2320,8 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
     explosiveTriggered,
     waterReleased,
     electricalArc,
+    shouldUproot,
+    detachedParts,
     cascaded,
     obj
   };
@@ -1693,6 +2452,7 @@ export function applyExplosionToTown(townState, origin, radius = 4.6, power = 1.
     const dmg = power * falloff;
     const res = damageTownObject(townState, obj, dmg, {
       reason,
+      impactPoint: origin,
       roofBias: oy > obj.minY + obj.h * 0.65
     });
     if (res.hit) {
@@ -1725,7 +2485,7 @@ export function applyMeteorToTown(townState, origin, craterRadius = 3.2, blastRa
       const t = 1.0 - (dist - craterRadius) / Math.max(0.5, blastRadius - craterRadius);
       dmg = Math.max(0.15, t * t * 3.8);
     }
-    const res = damageTownObject(townState, obj, dmg, { reason: 'meteor', roofBias: true });
+    const res = damageTownObject(townState, obj, dmg, { reason: 'meteor', impactPoint: origin, roofBias: true });
     if (res.hit) {
       results.push({ ...res, dist, damage: dmg });
     }
@@ -1764,14 +2524,37 @@ export function applyTornadoToTown(townState, tornado, computeWindAt, dt) {
       extinguishTownObject(townState, obj, dt * 0.45 * tornado.waterIntensity);
     }
 
-    if (wind.speed < 8.5) continue;
-    const windFactor = Math.min(2.4, (wind.speed - 7.5) / 14.0);
-    const dmg = 0.34 * windFactor * (obj.windVulnerability ?? 1.0) * tornado.intensity * dt;
-    if (dmg <= 0) continue;
+    // Dynamic street props uproot into swirling Rapier rigid bodies once wind exceeds density threshold!
+    const densityWindThreshold = 8.2 + (obj.density ?? 1.2) * 5.0;
+    const windUproot = obj.physicsMode === 'dynamic_prop' && !obj.uprooted && wind.speed >= densityWindThreshold;
 
-    const res = damageTownObject(townState, obj, dmg, { reason: 'tornado', roofBias: true });
-    if (res.hit) {
-      results.push({ ...res, wind, damage: dmg });
+    if (wind.speed < 8.5 && !windUproot) continue;
+    const windFactor = Math.max(0.05, Math.min(2.4, (wind.speed - 7.5) / 14.0));
+    const dmg = wind.speed >= 8.5 ? 0.34 * windFactor * (obj.windVulnerability ?? 1.0) * tornado.intensity * dt : 0;
+
+    if (dmg > 0) {
+      const res = damageTownObject(townState, obj, dmg, { reason: 'tornado', roofBias: true });
+      if (res.hit) {
+        results.push({ ...res, shouldUproot: res.shouldUproot || windUproot, wind, damage: dmg });
+      }
+    } else if (windUproot) {
+      results.push({
+        hit: true,
+        damaged: false,
+        destroyed: false,
+        roofDetached: false,
+        upperDetached: false,
+        ignited: false,
+        explosiveTriggered: false,
+        waterReleased: false,
+        electricalArc: false,
+        shouldUproot: true,
+        detachedParts: [],
+        cascaded: [],
+        wind,
+        damage: 0,
+        obj
+      });
     }
   }
   return results;
@@ -1799,11 +2582,12 @@ export function applyFloodToTown(townState, flood, computeSurfaceAt, dt) {
     const depthFactor = Math.min(1.6, (surf.depth - 0.35) / 1.6);
     const crestBoost = 1.0 + (surf.crestFactor ?? 0) * 2.2;
     const dmg = 0.22 * depthFactor * crestBoost * (obj.floodVulnerability ?? 1.0) * flood.intensity * dt;
-    if (dmg <= 0) continue;
+    const floodUproot = obj.physicsMode === 'dynamic_prop' && !obj.uprooted && surf.depth >= 0.35 + (obj.density ?? 1.0) * 0.32;
+    if (dmg <= 0 && !floodUproot) continue;
 
-    const res = damageTownObject(townState, obj, dmg, { reason: 'flood' });
+    const res = damageTownObject(townState, obj, Math.max(0.001, dmg), { reason: 'flood' });
     if (res.hit) {
-      results.push({ ...res, surf, damage: dmg });
+      results.push({ ...res, shouldUproot: res.shouldUproot || floodUproot, surf, damage: dmg });
     }
   }
   return results;
@@ -1825,11 +2609,12 @@ export function applyEarthquakeToTown(townState, quake, computeGroundAccel, dt) 
     const excess = (g.accelMag - 4.5) / 10.0;
     const heightAmp = 0.75 + Math.min(1.1, (obj.fullH ?? obj.h) * 0.14);
     const dmg = 0.24 * excess * heightAmp * (obj.quakeVulnerability ?? 1.0) * quake.intensity * dt;
-    if (dmg <= 0) continue;
+    const quakeUproot = obj.physicsMode === 'dynamic_prop' && !obj.uprooted && g.accelMag >= 7.2 + (obj.density ?? 1.0) * 2.8;
+    if (dmg <= 0 && !quakeUproot) continue;
 
-    const res = damageTownObject(townState, obj, dmg, { reason: 'earthquake' });
+    const res = damageTownObject(townState, obj, Math.max(0.001, dmg), { reason: 'earthquake' });
     if (res.hit) {
-      results.push({ ...res, groundAccel: g, damage: dmg });
+      results.push({ ...res, shouldUproot: res.shouldUproot || quakeUproot, groundAccel: g, damage: dmg });
     }
   }
   return results;

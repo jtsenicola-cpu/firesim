@@ -16,6 +16,7 @@ export const MATERIAL_PHYSICS = {
   electronics: { friction: 0.54, restitution: 0.18, linearDamping: 0.05, angularDamping: 0.07 },
   metal: { friction: 0.48, restitution: 0.24, linearDamping: 0.04, angularDamping: 0.06 },
   glass: { friction: 0.36, restitution: 0.28, linearDamping: 0.05, angularDamping: 0.07 },
+  plastic: { friction: 0.56, restitution: 0.24, linearDamping: 0.07, angularDamping: 0.10 },
   fabric: { friction: 0.82, restitution: 0.05, linearDamping: 0.10, angularDamping: 0.14 },
   default: { friction: 0.74, restitution: 0.14, linearDamping: 0.06, angularDamping: 0.09 }
 };

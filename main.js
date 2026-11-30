@@ -99,9 +99,12 @@ import {
   FILIPINO_PROPS,
   createFilipinoTownState,
   damageTownObject,
+  damageTownPart,
   igniteTownObject,
   extinguishTownObject,
   stepTownObjects,
+  stepTownStructuralIntegrity,
+  syncDynamicTownObjectTransform,
   applyExplosionToTown,
   applyTornadoToTown,
   applyFloodToTown,
@@ -618,8 +621,46 @@ function registerFurnitureColliders() {
   }
 }
 
+function registerFilipinoTownColliders() {
+  if (!physics.ready) return;
+  const _yawQuat = new THREE.Quaternion();
+  const _upAxis = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < filipinoTownState.objects.length; i++) {
+    const obj = filipinoTownState.objects[i];
+    if (obj.destroyed) continue;
+    if (obj.parts && obj.parts.length > 0) {
+      for (let pi = 0; pi < obj.parts.length; pi++) {
+        const part = obj.parts[pi];
+        if (part.destroyed || part.fixedBodyId != null) continue;
+        part.fixedBodyId = physics.addFixedBox({
+          pos: { x: part.x, y: part.y, z: part.z },
+          halfExtents: { x: part.w * 0.5, y: part.h * 0.5, z: part.d * 0.5 },
+          friction: 0.78,
+          restitution: 0.12
+        });
+      }
+    } else if (obj.fixedBodyId == null && obj.bodyId == null) {
+      let quat = null;
+      if (obj.yaw) {
+        _yawQuat.setFromAxisAngle(_upAxis, obj.yaw);
+        quat = { x: _yawQuat.x, y: _yawQuat.y, z: _yawQuat.z, w: _yawQuat.w };
+      }
+      obj.fixedBodyId = physics.addFixedBox({
+        pos: { x: obj.x, y: obj.y, z: obj.z },
+        quat,
+        halfExtents: { x: obj.w * 0.48, y: obj.h * 0.48, z: obj.d * 0.48 },
+        friction: 0.72,
+        restitution: 0.15
+      });
+    }
+  }
+}
+
 physics.init(structuralBlocks, houses.map((h) => ({ x: h.offsetX, z: h.offsetZ }))).then((ok) => {
-  if (ok) registerFurnitureColliders();
+  if (ok) {
+    registerFurnitureColliders();
+    registerFilipinoTownColliders();
+  }
 });
 
 function getWaterSurfaceAt(x, y, z, halfH = 0.15) {
@@ -1639,7 +1680,7 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
   trimRemnantPool();
 }
 
-const MAX_REMNANTS = isMobileDevice ? 42 : 72;
+const MAX_REMNANTS = isMobileDevice ? 56 : 112;
 const remnantMeshes = [];
 
 function trimRemnantPool() {
@@ -2018,7 +2059,448 @@ function triggerTownVehicleExplosion(obj, origin, depth = 0) {
     for (let i = 0; i < chainResults.length; i++) {
       handleTownDamageResult(chainResults[i], { impactPoint: origin, reason: 'explosion', chainDepth: depth + 1 });
     }
+    if (chainResults.length > 0) {
+      physics.applyImpulseAtPoint(origin, blastR, 3.0 + blastPow * 1.2, 0.55);
+    }
   }
+}
+
+const _townScratchVec = new THREE.Vector3();
+const _townScratchQuat = new THREE.Quaternion();
+
+/**
+ * Releases a movable Filipino street object (jeepney, tricycle, street cart, crate cluster,
+ * monoblock table set) from its static Rapier collider into a live dynamic Rapier3D rigid body
+ * that tumbles, slides, bounces, floats on water, lifts in tornadoes, and takes collision damage!
+ */
+function releaseTownDynamicObject(obj, initVel = null, initAngVel = null) {
+  if (!obj || obj.destroyed || obj.uprooted || obj.physicsMode !== 'dynamic_prop') return false;
+  const vis = filipinoTown.visualsById.get(obj.id);
+  if (!vis || !vis.rootGroup) return false;
+
+  if (obj.fixedBodyId != null) {
+    physics.removeFixedBody(obj.fixedBodyId);
+    obj.fixedBodyId = null;
+  }
+  obj.uprooted = true;
+
+  if (!physics.ready) return true;
+
+  vis.rootGroup.updateWorldMatrix(true, true);
+  const box = new THREE.Box3().setFromObject(vis.rootGroup);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  if (size.x < 0.05 || size.y < 0.05 || size.z < 0.05) {
+    size.set(obj.w, obj.h, obj.d);
+    center.set(obj.x, obj.y, obj.z);
+  }
+
+  // Exact same local offset math as core house dynamic furniture so visual root tracks Rapier body center seamlessly
+  obj.bodyOffset = vis.rootGroup.position.clone()
+    .sub(center)
+    .applyQuaternion(vis.rootGroup.quaternion.clone().invert());
+  obj._halfExtents = {
+    x: Math.max(0.08, size.x * 0.46),
+    y: Math.max(0.06, size.y * 0.46),
+    z: Math.max(0.08, size.z * 0.46)
+  };
+
+  const vel = initVel || new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.25, (Math.random() - 0.5) * 0.6);
+  const angVel = initAngVel || new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 1.6);
+
+  obj.bodyId = physics.addDynamicBox({
+    pos: center,
+    quat: vis.rootGroup.quaternion,
+    halfExtents: obj._halfExtents,
+    vel,
+    angVel,
+    density: obj.density ?? 1.15,
+    materialType: obj.materialType ?? 'default',
+    absorbency: obj.absorbency ?? 0,
+    wetness: obj.wetness ?? 0,
+    tag: { type: 'townProp', objId: obj.id }
+  });
+  return true;
+}
+
+/**
+ * Fractures a single modular structural part of a Filipino town building or segmented barrier:
+ * - Removes its Rapier fixed collider & wakes nearby bodies.
+ * - Detachable assemblies (roofs, awnings, domes, pediments, belfries, cabins, canopies, decks,
+ *   overhanging wooden facades) detach as REAL dynamic Rapier3D rigid bodies in `remnantMeshes`!
+ * - Load-bearing masonry/wood wall bays & CHB/bleacher bays shatter into a coherent 3x4 fracture
+ *   grid of Rapier chunks with impact-centered velocity gradation + a physical Rapier jagged stump!
+ */
+function fractureTownPart(obj, part, opts = {}) {
+  if (!obj || !part || part._fracturedVisual) return;
+  part._fracturedVisual = true;
+
+  if (part.fixedBodyId != null) {
+    physics.removeFixedBody(part.fixedBodyId);
+    part.fixedBodyId = null;
+  }
+
+  const orig = new THREE.Vector3(part.x, part.y, part.z);
+  const impactPoint = opts.impactPoint ? opts.impactPoint.clone() : null;
+  const dir = opts.impactDir ? opts.impactDir.clone().normalize() : new THREE.Vector3(0, 0.5, 0);
+  const reason = opts.reason || obj.collapseReason || 'breach';
+  const scaleFx = MOBILE_FX_SCALE;
+  const isCharred = (obj.charAmount ?? 0) > 0.45;
+  const baseCol = isCharred ? 0x26211e : (part.colorHex ?? obj.debrisColor ?? 0x94a3b8);
+
+  physics.wakeBodiesAbove(part.y - part.h * 0.5 - 0.4, part.x, part.z, Math.max(4.5, Math.max(part.w, part.d) * 1.4));
+
+  if (part.detachAsDynamic) {
+    const ext = filipinoTown.detachPartVisuals(obj.id, part.partKey);
+    if (ext && ext.group) {
+      let initVel;
+      if (reason === 'tornado') {
+        initVel = new THREE.Vector3(
+          dir.x * 5.2 + (Math.random() - 0.5) * 2.2,
+          Math.max(3.4, dir.y * 5.5 + 2.4),
+          dir.z * 5.2 + (Math.random() - 0.5) * 2.2
+        );
+      } else if (reason === 'blast' || reason === 'explosion' || reason === 'meteor') {
+        const away = orig.clone().sub(impactPoint || new THREE.Vector3(obj.x, obj.minY, obj.z));
+        if (away.lengthSq() < 0.04) away.set((Math.random() - 0.5), 1, (Math.random() - 0.5));
+        away.normalize();
+        const blastSpd = reason === 'meteor' ? 9.5 : 5.2;
+        initVel = new THREE.Vector3(
+          away.x * blastSpd + (Math.random() - 0.5) * 1.8,
+          Math.max(2.2, away.y * blastSpd * 0.8 + 2.2),
+          away.z * blastSpd + (Math.random() - 0.5) * 1.8
+        );
+      } else if (reason === 'flood') {
+        initVel = new THREE.Vector3(dir.x * 4.2, 0.65, dir.z * 2.2 + (Math.random() - 0.5) * 1.2);
+      } else {
+        // Collapse / breach fall with natural outward tip
+        const outX = (part.x - obj.x) * 0.45 + (Math.random() - 0.5) * 1.1;
+        const outZ = (part.z - obj.z) * 0.45 + (Math.random() - 0.5) * 1.1;
+        initVel = new THREE.Vector3(outX + dir.x * 1.4, part.isRoof ? 0.45 : -0.85, outZ + dir.z * 1.4);
+      }
+
+      const initSpin = new THREE.Vector3(
+        (Math.random() - 0.5) * (reason === 'tornado' ? 5.5 : 2.8),
+        (Math.random() - 0.5) * 2.2,
+        (Math.random() - 0.5) * (reason === 'tornado' ? 5.5 : 2.8)
+      );
+      const secTag = {
+        type: 'townSection',
+        objId: obj.id,
+        partKey: part.partKey,
+        isRoof: part.isRoof,
+        materialType: part.materialType,
+        colorHex: baseCol,
+        glassCount: part.isUpper ? Math.min(4, obj.glassCount ?? 0) : 0,
+        fractured: false
+      };
+      const hx = Math.max(0.08, Math.min(4.2, ext.size.x * 0.46));
+      const hy = Math.max(0.06, Math.min(2.6, ext.size.y * 0.46));
+      const hz = Math.max(0.08, Math.min(4.2, ext.size.z * 0.46));
+      const bodyId = physics.addDynamicBox({
+        pos: ext.center,
+        quat: ext.group.quaternion,
+        halfExtents: { x: hx, y: hy, z: hz },
+        vel: initVel,
+        angVel: initSpin,
+        density: part.density ?? 1.5,
+        materialType: part.materialType ?? 'masonry',
+        absorbency: part.absorbency ?? 0,
+        tag: secTag
+      });
+      remnantMeshes.push({
+        mesh: ext.group,
+        bodyId,
+        houseIndex: -1,
+        floor: 0,
+        halfH: hy,
+        radius: Math.max(hx, hz) * 0.5,
+        density: part.density ?? 1.5,
+        materialType: part.materialType ?? 'masonry',
+        tag: secTag,
+        vel: initVel,
+        spin: initSpin,
+        settled: false,
+        _wasInWater: false
+      });
+    }
+
+    // Accompanying edge splinters / rubble & dust along the tear seam
+    if (part.materialType === 'wood') {
+      spawnTimberSplinters(orig, Math.max(2, Math.round(4 * scaleFx)), Math.min(2.0, part.w * 0.45), baseCol, dir, 1.05);
+      audio.playWoodSnap();
+    } else {
+      spawnRubbleChunks(orig, baseCol, Math.max(2, Math.round(4 * scaleFx)), Math.min(2.0, part.w * 0.42), part.density ?? 1.85, part.materialType === 'metal' ? 'metal' : 'masonry');
+      audio.playImpactCrunch();
+    }
+    spawnDustBurst(orig, 0, Math.max(3, Math.round(5 * scaleFx)), 1.0, 2.0);
+    trimRemnantPool();
+    return;
+  }
+
+  // Coherent 3x4 wall / masonry bay fracture grid (mirrors spawnBlockFracture on the 4 core houses!)
+  filipinoTown.hidePartVisuals(obj.id, part.partKey);
+  const isWood = part.materialType === 'wood';
+  const isMetal = part.materialType === 'metal';
+  const w = part.w;
+  const h = part.h;
+  const d = part.d;
+  const isXAligned = w >= d;
+  const span = isXAligned ? w : d;
+  const thick = Math.max(0.2, isXAligned ? d : w);
+
+  const cols = isMobileDevice ? 2 : 3;
+  const rows = h > 1.8 ? (isMobileDevice ? 2 : 3) : 2;
+  const matType = isWood ? 'wood' : (isMetal ? 'metal' : 'masonry');
+  const chunkDens = isWood ? 0.62 : (isMetal ? 1.95 : 2.05);
+
+  if (isWood) {
+    spawnTimberSplinters(orig, Math.max(4, Math.round(8 * scaleFx)), Math.min(1.8, span * 0.45), baseCol, dir, 1.15);
+  } else {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const u = ((c + 0.5) / cols - 0.5) + (Math.random() - 0.5) * 0.16;
+        const v = ((r + 0.5) / rows - 0.5) + (Math.random() - 0.5) * 0.12;
+        const rx = orig.x + (isXAligned ? u * span : (Math.random() - 0.5) * 0.12);
+        const ry = orig.y + v * h * 0.85;
+        const rz = orig.z + (isXAligned ? (Math.random() - 0.5) * 0.12 : u * span);
+        const pos = new THREE.Vector3(rx, ry, rz);
+
+        const distToImpact = impactPoint ? pos.distanceTo(impactPoint) : 1.5;
+        const proximity = Math.max(0, 1.0 - distToImpact / 2.6);
+        const sizeScale = (1.1 - proximity * 0.35) * (0.78 + Math.random() * 0.42);
+        const sx = (isXAligned ? 1.15 : 0.72) * sizeScale;
+        const sy = (0.9 + Math.random() * 0.45) * sizeScale;
+        const sz = (isXAligned ? 0.72 : 1.15) * sizeScale;
+        const scale = new THREE.Vector3(sx, sy, sz);
+
+        _rubbleEuler.set(Math.random() * 3.14, Math.random() * 3.14, Math.random() * 3.14);
+        const quat = new THREE.Quaternion().setFromEuler(_rubbleEuler);
+
+        const blast = impactPoint
+          ? pos.clone().sub(impactPoint).normalize().multiplyScalar(1.8 + proximity * 3.6 + Math.random() * 1.4)
+          : new THREE.Vector3((Math.random() - 0.5) * 2.4, 0.5 + Math.random() * 1.1, (Math.random() - 0.5) * 2.4);
+        blast.addScaledVector(dir, 1.3 + proximity * 2.2);
+
+        const spin = new THREE.Vector3(
+          (Math.random() - 0.5) * (6 + proximity * 6),
+          (Math.random() - 0.5) * (6 + proximity * 6),
+          (Math.random() - 0.5) * (6 + proximity * 6)
+        );
+        const bodyId = physics.addDynamicBox({
+          pos,
+          quat,
+          halfExtents: { x: 0.14 * sx, y: 0.12 * sy, z: 0.14 * sz },
+          vel: blast,
+          angVel: spin,
+          density: chunkDens,
+          materialType: matType
+        });
+        const palette = [baseCol, 0x94a3b8, 0x78716c, 0xb8bec8];
+        pushRubbleChunk({
+          pos,
+          quat,
+          scale,
+          colorHex: palette[(r * cols + c) % palette.length],
+          halfH: 0.12 * sy,
+          radius: 0.15 * Math.max(sx, sz),
+          vel: blast,
+          spin,
+          bodyId,
+          density: chunkDens,
+          materialType: matType
+        });
+      }
+    }
+  }
+
+  // Spawn a REAL physical Rapier jagged masonry/wood base stump remnant (just like core house wall stumps!)
+  if (reason !== 'meteor' && span >= 0.45) {
+    const stumpGroup = new THREE.Group();
+    const maxStumpH = 0.28 + Math.random() * 0.2;
+    const stumpMat = new THREE.MeshStandardMaterial({ color: baseCol, roughness: 0.94 });
+    const innerMat = new THREE.MeshStandardMaterial({ color: isCharred ? 0x1c1917 : 0x6b7280, roughness: 0.96 });
+    const teeth = span > 2.2 ? 3 : 2;
+    for (let t = 0; t < teeth; t++) {
+      const segLen = (span / teeth) * (0.9 + Math.random() * 0.1);
+      const segH = maxStumpH * (0.48 + Math.random() * 0.58);
+      const offset = ((t + 0.5) / teeth - 0.5) * span;
+      const tooth = new THREE.Mesh(
+        new THREE.BoxGeometry(isXAligned ? segLen : thick, segH, isXAligned ? thick : segLen),
+        t === 1 ? innerMat : stumpMat
+      );
+      tooth.position.set(isXAligned ? offset : 0, segH * 0.5 - maxStumpH * 0.5, isXAligned ? 0 : offset);
+      tooth.rotation.z = isXAligned ? (Math.random() - 0.5) * 0.12 : 0;
+      tooth.rotation.x = isXAligned ? 0 : (Math.random() - 0.5) * 0.12;
+      tooth.castShadow = true;
+      tooth.receiveShadow = true;
+      tooth.userData.noRaycast = true;
+      stumpGroup.add(tooth);
+    }
+    stumpGroup.position.set(part.x, -0.18 + maxStumpH * 0.5 + 0.02, part.z);
+    stumpGroup.userData.noRaycast = true;
+    scene.add(stumpGroup);
+    const stumpBodyId = physics.addDynamicBox({
+      pos: stumpGroup.position,
+      quat: stumpGroup.quaternion,
+      halfExtents: { x: Math.max(0.08, w * 0.46), y: maxStumpH * 0.45, z: Math.max(0.08, d * 0.46) },
+      density: isWood ? 0.65 : 2.15,
+      materialType: matType
+    });
+    remnantMeshes.push({
+      mesh: stumpGroup,
+      bodyId: stumpBodyId,
+      houseIndex: -1,
+      floor: 0,
+      isStump: true,
+      halfH: maxStumpH * 0.5,
+      density: isWood ? 0.65 : 2.15,
+      materialType: matType,
+      vel: new THREE.Vector3(),
+      spin: new THREE.Vector3(),
+      settled: stumpBodyId == null,
+      _wasInWater: false
+    });
+  }
+
+  spawnDustBurst(impactPoint ?? orig, 0, Math.max(3, Math.round(6 * scaleFx)), 0.95, 1.85);
+  if (isWood) audio.playWoodSnap();
+  else if (isMetal) audio.playDebrisImpact(0.85, 'metal');
+  else audio.playImpactCrunch();
+  trimRemnantPool();
+}
+
+/**
+ * Detaches a slender/overhead toppling structure (coconut palm, utility pole, basketball hoop,
+ * overhead welcome arch beam) as a live dynamic Rapier3D rigid body that topples and crashes!
+ */
+function spawnTownToppleBody(obj, opts = {}) {
+  const ext = filipinoTown.detachToppleVisuals(obj.id);
+  if (!ext || !ext.group) return false;
+  const dir = opts.impactDir ? opts.impactDir.clone().normalize() : new THREE.Vector3((Math.random() - 0.5), 0.15, (Math.random() - 0.5)).normalize();
+  const reason = opts.reason || obj.collapseReason || 'breach';
+
+  let initVel;
+  let initSpin;
+  if (obj.kind === 'welcome_arch') {
+    initVel = new THREE.Vector3(dir.x * 1.4, -0.6, dir.z * 1.4);
+    initSpin = new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 1.8);
+  } else if (reason === 'tornado') {
+    initVel = new THREE.Vector3(dir.x * 6.0, Math.max(3.5, dir.y * 5.0 + 2.5), dir.z * 6.0);
+    initSpin = new THREE.Vector3((Math.random() - 0.5) * 6.0, (Math.random() - 0.5) * 4.0, (Math.random() - 0.5) * 6.0);
+  } else {
+    // Topple away from impact with natural pivot torque!
+    const pushSpd = reason === 'meteor' ? 8.0 : (reason === 'blast' || reason === 'explosion' ? 4.2 : 1.9);
+    initVel = new THREE.Vector3(dir.x * pushSpd, 0.55 + Math.random() * 0.45, dir.z * pushSpd);
+    initSpin = new THREE.Vector3(dir.z * 2.6, (Math.random() - 0.5) * 0.7, -dir.x * 2.6);
+  }
+
+  const hx = Math.max(0.14, Math.min(2.6, ext.size.x * 0.42));
+  const hy = Math.max(0.18, Math.min(3.4, ext.size.y * 0.46));
+  const hz = Math.max(0.14, Math.min(4.6, ext.size.z * 0.42));
+  const secTag = {
+    type: 'townSection',
+    objId: obj.id,
+    kind: obj.kind,
+    materialType: obj.materialType,
+    colorHex: obj.debrisColor ?? 0x94a3b8,
+    glassCount: obj.glassCount ?? 0,
+    electrical: Boolean(obj.electrical),
+    fractured: false
+  };
+  const bodyId = physics.addDynamicBox({
+    pos: ext.center,
+    quat: ext.group.quaternion,
+    halfExtents: { x: hx, y: hy, z: hz },
+    vel: initVel,
+    angVel: initSpin,
+    density: obj.density ?? 1.4,
+    materialType: obj.materialType ?? 'masonry',
+    absorbency: obj.absorbency ?? 0,
+    tag: secTag
+  });
+  remnantMeshes.push({
+    mesh: ext.group,
+    bodyId,
+    houseIndex: -1,
+    floor: 0,
+    halfH: hy,
+    radius: Math.max(hx, hz) * 0.5,
+    density: obj.density ?? 1.4,
+    materialType: obj.materialType ?? 'masonry',
+    tag: secTag,
+    vel: initVel,
+    spin: initSpin,
+    settled: false,
+    _wasInWater: false
+  });
+  trimRemnantPool();
+  return true;
+}
+
+/**
+ * Blows apart a destroyed Jeepney or Tricycle into live tumbling Rapier3D wreckage assemblies
+ * (chassis, roof canopy, hood/bike, wheels) instead of vanishing into a static box!
+ */
+function spawnTownVehicleWreckage(obj, origin) {
+  const pieces = filipinoTown.detachVehicleWreckage(obj.id);
+  for (let i = 0; i < pieces.length; i++) {
+    const pc = pieces[i];
+    const away = pc.center.clone().sub(origin);
+    if (away.lengthSq() < 0.02) away.set((Math.random() - 0.5), 0.6, (Math.random() - 0.5));
+    away.normalize();
+    const isRoof = pc.key === 'roof';
+    const spd = isRoof ? 5.8 + Math.random() * 2.5 : 3.4 + Math.random() * 2.4;
+    const initVel = new THREE.Vector3(
+      away.x * spd + (Math.random() - 0.5) * 2.2,
+      (isRoof ? 4.8 : 2.6) + Math.random() * 2.2,
+      away.z * spd + (Math.random() - 0.5) * 2.2
+    );
+    const initSpin = new THREE.Vector3(
+      (Math.random() - 0.5) * 7.5,
+      (Math.random() - 0.5) * 5.0,
+      (Math.random() - 0.5) * 7.5
+    );
+    const hx = Math.max(0.1, pc.size.x * 0.45);
+    const hy = Math.max(0.08, pc.size.y * 0.45);
+    const hz = Math.max(0.1, pc.size.z * 0.45);
+    const secTag = {
+      type: 'townSection',
+      objId: obj.id,
+      kind: obj.kind,
+      materialType: 'metal',
+      colorHex: 0x262626,
+      fractured: true // already blown apart
+    };
+    const bodyId = physics.addDynamicBox({
+      pos: pc.center,
+      quat: pc.group.quaternion,
+      halfExtents: { x: hx, y: hy, z: hz },
+      vel: initVel,
+      angVel: initSpin,
+      density: isRoof ? 1.15 : 1.75,
+      materialType: 'metal',
+      tag: secTag
+    });
+    remnantMeshes.push({
+      mesh: pc.group,
+      bodyId,
+      houseIndex: -1,
+      floor: 0,
+      halfH: hy,
+      radius: Math.max(hx, hz) * 0.5,
+      density: isRoof ? 1.15 : 1.75,
+      materialType: 'metal',
+      tag: secTag,
+      vel: initVel,
+      spin: initSpin,
+      settled: false,
+      _wasInWater: false
+    });
+  }
+  trimRemnantPool();
 }
 
 function handleTownDamageResult(res, opts = {}) {
@@ -2031,45 +2513,96 @@ function handleTownDamageResult(res, opts = {}) {
     : center.clone().sub(pt).normalize();
   if (dir.lengthSq() < 0.01) dir.set(0, 1, 0);
   const scaleFx = MOBILE_FX_SCALE;
-  const reason = opts.reason || obj.collapseReason || 'breach';
+  const reason = opts.reason || res.reason || obj.collapseReason || 'breach';
 
-  // Progressive roof detachment
-  if (res.roofDetached && !res.destroyed) {
-    const roofPt = new THREE.Vector3(obj.x, obj.minY + (obj.fullH ?? obj.h) * 0.88, obj.z);
-    const roofCol = obj.roofColor ?? 0x9a3412;
-    if (obj.materialType === 'wood' || obj.materialType === 'mixed') {
-      spawnTimberSplinters(roofPt, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.2, obj.w * 0.45), roofCol, dir, 1.25);
-      audio.playWoodSnap();
+  // 1. Release movable street objects into live dynamic Rapier3D physics on hit/blast/wind/flood/quake!
+  if (res.shouldUproot && !res.destroyed && obj.physicsMode === 'dynamic_prop' && !obj.uprooted) {
+    const mobility = Math.min(2.2, 1.25 / Math.pow(Math.max(0.35, obj.density ?? 1.0), 0.55));
+    let initVel;
+    if (reason === 'tornado' && res.wind) {
+      initVel = new THREE.Vector3(res.wind.vx * 0.28, Math.max(1.6, res.wind.vy * 0.35), res.wind.vz * 0.28);
+    } else if (reason === 'flood') {
+      initVel = new THREE.Vector3(dir.x * 3.8 * mobility, 0.7 * mobility, dir.z * 2.0 * mobility);
+    } else if (reason === 'blast' || reason === 'explosion' || reason === 'meteor') {
+      const spd = (reason === 'meteor' ? 9.0 : 4.2) * mobility;
+      initVel = new THREE.Vector3(dir.x * spd, Math.max(1.8, (dir.y + 0.55) * spd * 0.75), dir.z * spd);
     } else {
-      spawnRubbleChunks(roofPt, roofCol, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.2, obj.w * 0.45), 1.65, obj.materialType === 'metal' ? 'metal' : 'masonry');
-      audio.playImpactCrunch();
+      const spd = 2.6 * mobility;
+      initVel = new THREE.Vector3(dir.x * spd, 0.85 * mobility, dir.z * spd);
     }
-    spawnDustBurst(roofPt, 0, Math.max(3, Math.round(5 * scaleFx)), 1.05, 2.2);
-    addCameraShake(0.2);
+    const initSpin = new THREE.Vector3(
+      (Math.random() - 0.5) * 3.8 * mobility,
+      (Math.random() - 0.5) * 2.4 * mobility,
+      (Math.random() - 0.5) * 3.8 * mobility
+    );
+    releaseTownDynamicObject(obj, initVel, initSpin);
+  } else if (!res.destroyed && obj.uprooted && obj.bodyId != null && reason !== 'fire' && reason !== 'tornado' && reason !== 'flood' && reason !== 'earthquake') {
+    // Already-dynamic street prop gets a direct physical kick & tumbling torque on hit!
+    const m = physics.getBodyMass(obj.bodyId);
+    const kick = Math.min(18, Math.sqrt(Math.max(0.2, m)) * (reason === 'blast' || reason === 'explosion' ? 5.2 : 2.6));
+    physics.applyBodyImpulse(
+      obj.bodyId,
+      { x: dir.x * kick, y: Math.max(0.35, dir.y + 0.35) * kick, z: dir.z * kick },
+      { x: dir.z * kick * 0.32, y: (Math.random() - 0.5) * kick * 0.25, z: -dir.x * kick * 0.32 }
+    );
   }
 
-  // Progressive upper story / awning / belfry detachment
-  if (res.upperDetached && !res.destroyed) {
-    const upperPt = new THREE.Vector3(obj.x, obj.minY + (obj.fullH ?? obj.h) * 0.65, obj.z);
-    spawnRubbleChunks(upperPt, obj.debrisColor ?? 0x94a3b8, Math.max(3, Math.round(6 * scaleFx)), Math.min(2.0, obj.w * 0.4), 1.9, obj.materialType === 'metal' ? 'metal' : 'masonry');
-    if ((obj.glassCount ?? 0) > 0) {
+  // 2. Fracture any individual modular building/barrier parts that just broke!
+  const detachedParts = res.detachedParts || [];
+  let fracturedAnyPart = false;
+  if (detachedParts.length > 0) {
+    for (let i = 0; i < detachedParts.length; i++) {
+      fractureTownPart(obj, detachedParts[i], { impactPoint: pt, impactDir: dir, reason });
+      fracturedAnyPart = true;
+    }
+    if (res.roofDetached || res.upperDetached) {
+      addCameraShake(0.22);
+    }
+    if (res.upperDetached && (obj.glassCount ?? 0) > 0) {
+      const upperPt = new THREE.Vector3(obj.x, obj.minY + (obj.fullH ?? obj.h) * 0.65, obj.z);
       spawnGlassShards(upperPt, 0, dir, 1.1);
       audio.playGlassShatter();
     }
-    spawnDustBurst(upperPt, 0, Math.max(3, Math.round(5 * scaleFx)), 1.0, 2.1);
-    audio.playImpactCrunch();
-    addCameraShake(0.22);
   }
 
   if (res.destroyed) {
+    // Clean up main fixed/dynamic collider for non-modular objects (or any remaining part colliders)
+    if (obj.fixedBodyId != null) {
+      physics.removeFixedBody(obj.fixedBodyId);
+      obj.fixedBodyId = null;
+    }
+    if (obj.bodyId != null) {
+      physics.removeDynamicBody(obj.bodyId);
+      obj.bodyId = null;
+    }
+    if (obj.parts && obj.parts.length > 0) {
+      for (let i = 0; i < obj.parts.length; i++) {
+        if (!obj.parts[i]._fracturedVisual) {
+          fractureTownPart(obj, obj.parts[i], { impactPoint: pt, impactDir: dir, reason });
+          fracturedAnyPart = true;
+        }
+      }
+    }
+
     // Unblock outdoor shallow-water grid when a solid town building collapses so water flows through the ruins!
     if (obj.category === 'building' && obj.solid) {
       outdoorWater.setObstacleRect(obj.minX, obj.maxX, obj.minZ, obj.maxZ, false);
     }
 
+    // Spawn real dynamic toppling bodies / vehicle wreckage assemblies!
+    let spawnedSpecializedBody = false;
+    if (obj.kind === 'jeepney' || obj.kind === 'tricycle') {
+      spawnTownVehicleWreckage(obj, center);
+      spawnedSpecializedBody = true;
+    } else if (obj.physicsMode === 'topple_prop') {
+      spawnedSpecializedBody = spawnTownToppleBody(obj, { impactDir: dir, reason });
+    }
+
     const spread = Math.max(0.55, Math.min(2.6, Math.max(obj.w, obj.d) * 0.42));
-    const rubCount = Math.max(0, Math.round((obj.rubbleCount ?? 6) * scaleFx));
-    const timCount = Math.max(0, Math.round((obj.timberCount ?? 0) * scaleFx));
+    // Avoid doubling rubble if modular parts already spawned coherent fracture grids
+    const rubScale = fracturedAnyPart ? 0.35 : (spawnedSpecializedBody ? 0.55 : 1.0);
+    const rubCount = Math.max(0, Math.round((obj.rubbleCount ?? 6) * scaleFx * rubScale));
+    const timCount = Math.max(0, Math.round((obj.timberCount ?? 0) * scaleFx * (fracturedAnyPart ? 0.45 : 1.0)));
     const isCharred = (obj.charAmount ?? 0) > 0.45;
     const debrisCol = isCharred ? 0x26211e : (obj.debrisColor ?? 0x94a3b8);
 
@@ -2079,8 +2612,8 @@ function handleTownDamageResult(res, opts = {}) {
         debrisCol,
         Math.min(12, rubCount),
         spread,
-        obj.materialType === 'plastic' ? 0.85 : (obj.materialType === 'metal' ? 2.1 : 1.9),
-        obj.materialType === 'metal' ? 'metal' : 'masonry'
+        obj.materialType === 'plastic' ? 0.58 : (obj.materialType === 'metal' ? 2.1 : 1.9),
+        obj.materialType === 'plastic' ? 'plastic' : (obj.materialType === 'metal' ? 'metal' : 'masonry')
       );
     }
     if (timCount > 0) {
@@ -2145,6 +2678,7 @@ function handleTownDamageResult(res, opts = {}) {
 
     // Special reaction 3: Meralco Electric Utility Pole arc sparks!
     if (res.electricalArc) {
+      filipinoTown.snapUtilityWiresForPole(obj.poleIndex);
       const topPt = new THREE.Vector3(obj.x, obj.minY + 5.6, obj.z);
       const arcCount = Math.max(8, Math.round(18 * scaleFx));
       for (let i = 0; i < arcCount; i++) {
@@ -2167,7 +2701,7 @@ function handleTownDamageResult(res, opts = {}) {
         handleTownDamageResult(res.cascaded[i], { reason: 'collapse', chainDepth: (opts.chainDepth ?? 0) + 1 });
       }
     }
-  } else if (!opts.quiet) {
+  } else if (!opts.quiet && !fracturedAnyPart) {
     // Non-lethal hit chips & feedback
     if (reason === 'tornado') {
       filipinoTown.applyWindShudder(obj.id, Math.min(0.1, (1 - obj.integrity) * 0.06 + 0.03));
@@ -2183,7 +2717,7 @@ function handleTownDamageResult(res, opts = {}) {
         spawnTimberSplinters(pt, 2, 0.35, obj.debrisColor ?? 0x7c5332, dir, 0.9);
         audio.playWoodSnap();
       } else {
-        spawnRubbleChunks(pt, obj.debrisColor ?? 0x94a3b8, 2, 0.38, 1.8, obj.materialType === 'metal' ? 'metal' : 'masonry');
+        spawnRubbleChunks(pt, obj.debrisColor ?? 0x94a3b8, 2, 0.38, obj.materialType === 'plastic' ? 0.65 : 1.8, obj.materialType === 'plastic' ? 'plastic' : (obj.materialType === 'metal' ? 'metal' : 'masonry'));
         audio.playImpactCrunch();
       }
       spawnDustBurst(pt, 0, 3, 0.55, 1.2);
@@ -2202,17 +2736,110 @@ function applyTownObjectDamage(idOrObj, amount, opts = {}) {
   return handleTownDamageResult(res, opts);
 }
 
+function applyTownPartDamage(idOrObj, partKeyOrId, amount, opts = {}) {
+  const res = damageTownPart(filipinoTownState, idOrObj, partKeyOrId, amount, {
+    stagedCollapse: true,
+    ...opts
+  });
+  return handleTownDamageResult(res, opts);
+}
+
 function stepFilipinoTownSimulation(dt, elapsed) {
   const fireResults = stepTownObjects(filipinoTownState, dt);
   for (let i = 0; i < fireResults.length; i++) {
     handleTownDamageResult(fireResults[i], { reason: 'fire' });
   }
 
-  // Emit live flames, sparks & smoke on burning town buildings/vehicles/palms & decay hit flashes
+  // Step Red Faction staged structural collapse & load-redistribution sag across all modular town buildings!
+  const collapseResults = stepTownStructuralIntegrity(filipinoTownState, dt, {
+    stagedCollapse: true,
+    onCollapseStart: () => {
+      audio.playCollapseRumble();
+      addCameraShake(0.46);
+    }
+  });
+  for (let i = 0; i < collapseResults.length; i++) {
+    handleTownDamageResult(collapseResults[i], { reason: 'collapse' });
+  }
+
+  const outdoorWaterActive = outdoorWater.grid.isActive();
+  let maxTownSag = 0;
+
+  // Sync dynamic Rapier town props, buoyant float release, burning flames, and modular part sag/tremor
   const objs = filipinoTownState.objects;
   for (let i = 0; i < objs.length; i++) {
     const obj = objs[i];
     if (obj.destroyed) continue;
+
+    // 1. Outdoor water buoyancy float-release for intact light street props (monoblocks, crates, pushcarts)!
+    if (!obj.uprooted && obj.physicsMode === 'dynamic_prop' && (obj.density ?? 1.5) < 0.98 && outdoorWaterActive) {
+      const sample = outdoorWater.sampleSurfaceAt(obj.x, obj.z);
+      if (sample && sample.depth > 0.04) {
+        const surfaceY = outdoorWater.baseY + (sample.bedY ?? 0) + sample.depth;
+        if (shouldFloatRelease({
+          density: obj.density,
+          wetness: obj.wetness,
+          absorbency: obj.absorbency,
+          bottomY: obj.minY,
+          height: obj.h,
+          surfaceY,
+          waterDepth: sample.depth
+        })) {
+          releaseTownDynamicObject(
+            obj,
+            new THREE.Vector3((sample.vx ?? 0) * 0.45, 0.14, (sample.vz ?? 0) * 0.45),
+            new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.4)
+          );
+        }
+      }
+    }
+
+    // 2. Sync live Rapier3D dynamic rigid body transform -> Three.js group & live AABB bounds!
+    if (obj.uprooted && obj.bodyId != null && physics.ready) {
+      physics.setBodyWetness(obj.bodyId, obj.wetness);
+      const st = physics.getBodyState(obj.bodyId);
+      if (st) {
+        const vis = filipinoTown.visualsById.get(obj.id);
+        if (vis && vis.rootGroup) {
+          _townScratchQuat.set(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
+          if (obj.bodyOffset) {
+            _townScratchVec.copy(obj.bodyOffset).applyQuaternion(_townScratchQuat);
+            vis.rootGroup.position.set(
+              st.translation.x + _townScratchVec.x,
+              st.translation.y + _townScratchVec.y,
+              st.translation.z + _townScratchVec.z
+            );
+          } else {
+            vis.rootGroup.position.set(st.translation.x, st.translation.y, st.translation.z);
+          }
+          vis.rootGroup.quaternion.copy(_townScratchQuat);
+        }
+        syncDynamicTownObjectTransform(obj, st.translation, obj._halfExtents);
+        obj.floating = st.floating;
+        if (!obj._wasInWater && st.inWater && st.linvel.y < -0.65) {
+          emitWaterEntrySplash(st.translation, -1, st.linvel.y, -1);
+        }
+        obj._wasInWater = st.inWater;
+      }
+    }
+
+    // 3. Track modular part warning sag & pre-collapse dust shedding
+    let hasPartMotion = false;
+    if (obj.parts && obj.parts.length > 0) {
+      for (let pi = 0; pi < obj.parts.length; pi++) {
+        const p = obj.parts[pi];
+        if (p.destroyed) continue;
+        if (p.sagAmount > maxTownSag) maxTownSag = p.sagAmount;
+        if (p.sagAmount > 0.01 || p.collapsing) {
+          hasPartMotion = true;
+          if ((p.collapsing && Math.random() < 0.22 * MOBILE_FX_SCALE) || (p.stress > 0.55 && Math.random() < 0.03 * MOBILE_FX_SCALE)) {
+            spawnDustBurst(new THREE.Vector3(p.x, p.y, p.z), 0, 1, 0.42, 0.85);
+          }
+        }
+      }
+    }
+
+    // 4. Emit live flames, sparks & smoke on burning town buildings/vehicles/palms & sync visuals
     if (obj.burning) {
       if (Math.random() < Math.min(0.75, dt * 18) * MOBILE_FX_SCALE) {
         const sx = (Math.random() - 0.5) * Math.min(obj.w * 0.75, 3.6);
@@ -2229,10 +2856,14 @@ function stepFilipinoTownSimulation(dt, elapsed) {
           -1
         );
       }
-      filipinoTown.syncObject(obj);
-    } else if (obj.hitFlash > 0) {
-      filipinoTown.syncObject(obj);
+      filipinoTown.syncObject(obj, elapsed);
+    } else if (obj.hitFlash > 0 || hasPartMotion) {
+      filipinoTown.syncObject(obj, elapsed);
     }
+  }
+
+  if (maxTownSag > 0.45) {
+    audio.playStructuralCreak();
   }
 
   filipinoTown.update(elapsed);
@@ -4611,13 +5242,22 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       const flamItem = hit.object.userData.flammableItem;
       const block = hit.object.userData.structuralBlock;
       const townObjId = hit.object.userData.townObjectId;
+      const townPartId = hit.object.userData.townPartId;
 
       if (townObjId) {
-        applyTownObjectDamage(townObjId, 0.35 * dtScale, {
-          reason: 'breach',
-          impactPoint: hit.point,
-          impactDir: raycaster.ray.direction
-        });
+        if (townPartId) {
+          applyTownPartDamage(townObjId, townPartId, 0.42 * dtScale, {
+            reason: 'breach',
+            impactPoint: hit.point,
+            impactDir: raycaster.ray.direction
+          });
+        } else {
+          applyTownObjectDamage(townObjId, 0.35 * dtScale, {
+            reason: 'breach',
+            impactPoint: hit.point,
+            impactDir: raycaster.ray.direction
+          });
+        }
       } else if (winObj && !winObj.broken) {
         shatterWindow(winObj, raycaster.ray.direction.clone().normalize(), 'breach');
         addCameraShake(0.16);
@@ -4752,7 +5392,15 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
               spawnParticle('steam', pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.5, (Math.random() - 0.5) * 0.6), 0, 0.72, 1.0, -1);
               audio.playSteamHiss();
             }
-            if (to.category === 'building' && to.solid) {
+            if (to.physicsMode === 'dynamic_prop' && (to.density ?? 1.5) < 0.95 && pressureNorm > 0.35) {
+              if (!to.uprooted) {
+                releaseTownDynamicObject(
+                  to,
+                  new THREE.Vector3(dirX * (1.2 + pressureNorm * 2.2), 0.35, dirZ * (1.2 + pressureNorm * 2.2)),
+                  new THREE.Vector3((Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 2.0)
+                );
+              }
+            } else if (to.category === 'building' && to.solid) {
               const rx = pt.x - to.x;
               const rz = pt.z - to.z;
               if (Math.abs(rx) / Math.max(0.5, to.w) > Math.abs(rz) / Math.max(0.5, to.d)) {
@@ -7571,6 +8219,83 @@ function stepSimulation(dt, elapsed) {
           shatterFurnitureItem(dropped, hitPos);
         }
       }
+
+      // Dynamic Filipino town props (jeepneys, tricycles, carts, crates, monoblocks) take kinetic crash damage & crush nearby fragile props!
+      if (impact.tag?.type === 'townProp' && impact.deltaSpeed > 3.2) {
+        const crashed = filipinoTownState.byId.get(impact.tag.objId);
+        if (crashed && !crashed.destroyed) {
+          const impactDmg = Math.min(crashed.maxHp * 0.72, (impact.deltaSpeed - 2.6) * 0.14);
+          if (impactDmg > 0.04) {
+            applyTownObjectDamage(crashed, impactDmg, {
+              reason: 'slam',
+              impactPoint: hitPos,
+              subtle: impact.deltaSpeed < 5.2
+            });
+          }
+          // Heavy hurled vehicles (jeepneys/tricycles) crush nearby street props on impact!
+          if (impact.impulse > 8.5 && (crashed.kind === 'jeepney' || crashed.kind === 'tricycle')) {
+            for (let oi = 0; oi < filipinoTownState.objects.length; oi++) {
+              const other = filipinoTownState.objects[oi];
+              if (!other || other.destroyed || other.id === crashed.id) continue;
+              if (distanceToTownObjectAABB(other, hitPos.x, hitPos.y, hitPos.z) < 2.2) {
+                applyTownObjectDamage(other, Math.min(0.85, impact.impulse * 0.04), {
+                  reason: 'slam',
+                  impactPoint: hitPos,
+                  subtle: true
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Detached Filipino town building roofs, domes, upper tiers, toppling palms/poles/hoops/arches:
+      // secondary shattering & crush damage on heavy ground/structure impact (just like house slabSection!)
+      if (impact.tag?.type === 'townSection' && !impact.tag.fractured && (impact.downwardStop > 2.8 || impact.deltaSpeed > 3.8)) {
+        impact.tag.fractured = true;
+        const secMat = impact.tag.materialType || 'masonry';
+        const secCol = impact.tag.colorHex ?? 0x64748b;
+        if (secMat === 'wood') {
+          spawnTimberSplinters(hitPos, Math.max(3, Math.round(5 * MOBILE_FX_SCALE)), 0.85, secCol, null, 0.9);
+          audio.playWoodSnap();
+        } else {
+          spawnRubbleChunks(hitPos, secCol, Math.max(3, Math.round(5 * MOBILE_FX_SCALE)), 0.85, secMat === 'metal' ? 1.9 : 2.0, secMat === 'metal' ? 'metal' : 'masonry');
+          audio.playImpactCrunch();
+        }
+        if ((impact.tag.glassCount ?? 0) > 0) {
+          spawnGlassShards(hitPos, 0, null, 0.95);
+          audio.playGlassShatter();
+        }
+        if (impact.tag.electrical) {
+          for (let si = 0; si < Math.max(4, Math.round(8 * MOBILE_FX_SCALE)); si++) {
+            spawnParticle(
+              'spark',
+              hitPos.clone(),
+              new THREE.Vector3((Math.random() - 0.5) * 4.5, 0.8 + Math.random() * 2.4, (Math.random() - 0.5) * 4.5),
+              0,
+              0.14,
+              1.1,
+              -1
+            );
+          }
+        }
+        spawnDustBurst(hitPos, 0, Math.max(4, Math.round(7 * MOBILE_FX_SCALE)), 1.15, 2.2);
+        addCameraShake(Math.min(0.36, 0.14 + impact.deltaSpeed * 0.03));
+
+        // Crush / impact damage to any nearby street objects or lower building parts under the falling section!
+        const crushDmg = Math.min(0.95, 0.22 + impact.energy * 0.015 + impact.downwardStop * 0.08);
+        for (let oi = 0; oi < filipinoTownState.objects.length; oi++) {
+          const other = filipinoTownState.objects[oi];
+          if (!other || other.destroyed || other.id === impact.tag.objId) continue;
+          if (distanceToTownObjectAABB(other, hitPos.x, hitPos.y, hitPos.z) < 2.1) {
+            applyTownObjectDamage(other, crushDmg, {
+              reason: 'slam',
+              impactPoint: hitPos,
+              subtle: true
+            });
+          }
+        }
+      }
     }
   });
 
@@ -8231,6 +8956,10 @@ window.__firesim = {
         totalDestructibleBuildings: filipinoTownState.objects.filter((o) => o.category === 'building').length,
         intactObjects: filipinoTownState.objects.filter((o) => !o.destroyed).length,
         totalObjects: filipinoTownState.objects.length,
+        intactParts: filipinoTownState.allParts.filter((p) => !p.destroyed).length,
+        totalParts: filipinoTownState.allParts.length,
+        uprootedObjects: filipinoTownState.objects.filter((o) => o.uprooted && !o.destroyed).map((o) => o.id),
+        townDynamicBodies: filipinoTownState.objects.filter((o) => o.bodyId != null).length,
         destroyedObjects: filipinoTownState.objects.filter((o) => o.destroyed).map((o) => o.id),
         burningObjects: filipinoTownState.objects.filter((o) => o.burning && !o.destroyed).map((o) => o.id)
       },
@@ -8434,6 +9163,19 @@ window.__firesim = {
       destroyed: Boolean(res?.destroyed),
       roofDetached: Boolean(res?.roofDetached),
       upperDetached: Boolean(res?.upperDetached),
+      uprooted: Boolean(res?.obj?.uprooted),
+      detachedParts: (res?.detachedParts || []).map((p) => p.partKey),
+      integrity: res?.obj ? Number(res.obj.integrity.toFixed(3)) : null
+    };
+  },
+  damageTownPart(id, partKey, amount = 1.0, reason = 'breach') {
+    const res = applyTownPartDamage(id, partKey, amount, { reason });
+    composer.render();
+    return {
+      hit: Boolean(res?.hit),
+      destroyed: Boolean(res?.destroyed),
+      detachedParts: (res?.detachedParts || []).map((p) => p.partKey),
+      partIntegrity: res?.part ? Number(res.part.integrity.toFixed(3)) : null,
       integrity: res?.obj ? Number(res.obj.integrity.toFixed(3)) : null
     };
   },

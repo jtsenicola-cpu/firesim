@@ -29,6 +29,69 @@ function tagTier(tier, ...objs) {
   }
 }
 
+function tagPart(partKey, tier, ...objs) {
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o) continue;
+    o.userData.townPartKey = partKey;
+    if (tier) o.userData.damageTier = tier;
+  }
+}
+
+/**
+ * Helper: builds 4 separate hollow wall panels (front +Z, back -Z, left -X, right +X)
+ * tagged with wall_front / wall_back / wall_left / wall_right so each wall can be
+ * breached individually with real Rapier fracture physics.
+ */
+function addModularWalls(group, {
+  cx = 0,
+  cz = 0,
+  baseY = 0,
+  w,
+  h,
+  d,
+  thickness = 0.28,
+  mat,
+  tier = 'core',
+  frontKey = 'wall_front',
+  backKey = 'wall_back',
+  leftKey = 'wall_left',
+  rightKey = 'wall_right',
+  flipFrontBack = false
+}) {
+  const cy = baseY + h * 0.5;
+  const frontZ = flipFrontBack ? cz - d * 0.5 + thickness * 0.5 : cz + d * 0.5 - thickness * 0.5;
+  const backZ = flipFrontBack ? cz + d * 0.5 - thickness * 0.5 : cz - d * 0.5 + thickness * 0.5;
+  const sideD = Math.max(0.2, d - thickness * 2);
+
+  const wFront = new THREE.Mesh(new THREE.BoxGeometry(w, h, thickness), mat);
+  wFront.position.set(cx, cy, frontZ);
+  wFront.castShadow = true;
+  wFront.receiveShadow = true;
+
+  const wBack = new THREE.Mesh(new THREE.BoxGeometry(w, h, thickness), mat);
+  wBack.position.set(cx, cy, backZ);
+  wBack.castShadow = true;
+  wBack.receiveShadow = true;
+
+  const wLeft = new THREE.Mesh(new THREE.BoxGeometry(thickness, h, sideD), mat);
+  wLeft.position.set(cx - w * 0.5 + thickness * 0.5, cy, cz);
+  wLeft.castShadow = true;
+  wLeft.receiveShadow = true;
+
+  const wRight = new THREE.Mesh(new THREE.BoxGeometry(thickness, h, sideD), mat);
+  wRight.position.set(cx + w * 0.5 - thickness * 0.5, cy, cz);
+  wRight.castShadow = true;
+  wRight.receiveShadow = true;
+
+  tagPart(frontKey, tier, wFront);
+  tagPart(backKey, tier, wBack);
+  tagPart(leftKey, tier, wLeft);
+  tagPart(rightKey, tier, wRight);
+  group.add(wFront, wBack, wLeft, wRight);
+  return { wFront, wBack, wLeft, wRight };
+}
+
 function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#facc15', subText = '') {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -258,20 +321,30 @@ function buildSimbahan(b, mats) {
     metalness: 0.8
   });
 
-  // Main sanctuary nave
+  // Main sanctuary nave (4 modular destructible masonry walls so individual sides breach open!)
   const naveH = 4.6;
-  const nave = new THREE.Mesh(new THREE.BoxGeometry(b.w - 1.6, naveH, b.d - 0.3), wallMat);
-  nave.position.set(0.6, 0.14 + naveH * 0.5, 0);
-  nave.castShadow = true;
-  nave.receiveShadow = true;
-  g.add(nave);
+  const naveW = b.w - 1.6;
+  const naveD = b.d - 0.3;
+  addModularWalls(g, {
+    cx: 0.6,
+    cz: 0,
+    baseY: 0.14,
+    w: naveW,
+    h: naveH,
+    d: naveD,
+    thickness: 0.36,
+    mat: wallMat,
+    tier: 'core'
+  });
 
   // Side adobe buttresses
   for (let side of [-1, 1]) {
+    const sideKey = side < 0 ? 'wall_left' : 'wall_right';
     for (let iz of [-1.8, 0, 1.8]) {
       const but = new THREE.Mesh(new THREE.BoxGeometry(0.42, 3.6, 0.52), trimMat);
-      but.position.set(0.6 + side * ((b.w - 1.6) * 0.5 + 0.15), 1.9, iz);
+      but.position.set(0.6 + side * (naveW * 0.5 + 0.15), 1.9, iz);
       but.castShadow = true;
+      tagPart(sideKey, 'core', but);
       g.add(but);
     }
   }
@@ -283,7 +356,7 @@ function buildSimbahan(b, mats) {
   ped2.position.set(0.6, 0.14 + naveH + 1.5, b.d * 0.5 - 0.15);
   const cornice = new THREE.Mesh(new THREE.BoxGeometry(b.w - 1.2, 0.24, 0.55), trimMat);
   cornice.position.set(0.6, 0.14 + naveH + 0.04, b.d * 0.5 - 0.12);
-  tagTier('upper', ped1, ped2, cornice);
+  tagPart('upper_pediment', 'upper', ped1, ped2, cornice);
   g.add(ped1, ped2, cornice);
 
   // Pitched terracotta roof
@@ -292,7 +365,7 @@ function buildSimbahan(b, mats) {
   roof.scale.set(1.0, 1.0, (b.d + 0.4) / (b.w - 1.0));
   roof.position.set(0.6, 0.14 + naveH + 1.05, -0.1);
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_nave', 'roof', roof);
   g.add(roof);
 
   // Arched front wooden church portal + rose window
@@ -307,6 +380,7 @@ function buildSimbahan(b, mats) {
     new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0xd97706, emissiveIntensity: 0.45, roughness: 0.2 })
   );
   roseGlass.position.set(0.6, 3.65, b.d * 0.5 - 0.01);
+  tagPart('wall_front', 'core', doorFrame, door, roseRing, roseGlass);
   g.add(doorFrame, door, roseRing, roseGlass);
 
   // Tall Kampanaryo (Bell Tower) on the west-front corner
@@ -315,6 +389,7 @@ function buildSimbahan(b, mats) {
   const towerBase = new THREE.Mesh(new THREE.BoxGeometry(2.15, 5.4, 2.15), wallMat);
   towerBase.position.set(towerX, 0.14 + 2.7, towerZ);
   towerBase.castShadow = true;
+  tagPart('tower_base', 'core', towerBase);
   g.add(towerBase);
 
   // Open belfry chamber with 4 corner pillars + hanging brass bell
@@ -323,26 +398,26 @@ function buildSimbahan(b, mats) {
     const pil = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.85, 0.36), trimMat);
     pil.position.set(towerX + px, belfryY + 0.92, towerZ + pz);
     pil.castShadow = true;
-    tagTier('upper', pil);
+    tagPart('upper_belfry', 'upper', pil);
     g.add(pil);
   }
   const bell = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.58, 10), goldMat);
   bell.position.set(towerX, belfryY + 1.15, towerZ);
-  tagTier('upper', bell);
+  tagPart('upper_belfry', 'upper', bell);
   g.add(bell);
 
   // Belfry dome cap & golden cross at the summit
   const dome = new THREE.Mesh(new THREE.ConeGeometry(1.42, 1.55, 8), roofMat);
   dome.position.set(towerX, belfryY + 1.85 + 0.75, towerZ);
   dome.castShadow = true;
-  tagTier('roof', dome);
+  tagPart('roof_dome', 'roof', dome);
   g.add(dome);
 
   const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.25, 0.14), goldMat);
   crossV.position.set(towerX, belfryY + 3.85, towerZ);
   const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.14), goldMat);
   crossH.position.set(towerX, belfryY + 4.12, towerZ);
-  tagTier('roof', crossV, crossH);
+  tagPart('roof_dome', 'roof', crossV, crossH);
   g.add(crossV, crossH);
 
   // Pediment cross as well
@@ -350,7 +425,7 @@ function buildSimbahan(b, mats) {
   smCrossV.position.set(0.6, 0.14 + naveH + 2.35, b.d * 0.5 - 0.15);
   const smCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.1), goldMat);
   smCrossH.position.set(0.6, 0.14 + naveH + 2.5, b.d * 0.5 - 0.15);
-  tagTier('roof', smCrossV, smCrossH);
+  tagPart('roof_nave', 'roof', smCrossV, smCrossH);
   g.add(smCrossV, smCrossH);
 
   return g;
@@ -372,24 +447,29 @@ function buildSariSariStore(b, mats) {
   tagTier('foundation', pad);
   g.add(pad);
 
-  // Lower blue & upper cream block
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(b.w, 1.35, b.d), wallMat);
-  lower.position.y = 0.1 + 0.675;
-  lower.castShadow = true;
-  lower.receiveShadow = true;
+  // Lower blue modular walls & upper cream band
+  addModularWalls(g, {
+    baseY: 0.1,
+    w: b.w,
+    h: 1.35,
+    d: b.d,
+    thickness: 0.28,
+    mat: wallMat,
+    tier: 'core'
+  });
   const upper = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h - 1.35, b.d), upperMat);
   upper.position.y = 0.1 + 1.35 + (b.h - 1.35) * 0.5;
   upper.castShadow = true;
   upper.receiveShadow = true;
-  tagTier('upper', upper);
-  g.add(lower, upper);
+  tagPart('upper_band', 'upper', upper);
+  g.add(upper);
 
   // Slanted corrugated GI roof
   const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.55, 0.14, b.d + 0.65), roofMat);
   roof.position.set(0, 0.1 + b.h + 0.12, 0.05);
   roof.rotation.x = 0.08;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_main', 'roof', roof);
   g.add(roof);
 
   // Front service window recess + security bars (rehas) + wooden counter ledge
@@ -398,16 +478,19 @@ function buildSariSariStore(b, mats) {
     new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 })
   );
   windowBack.position.set(0, 1.72, b.d * 0.5 - 0.02);
+  tagPart('upper_band', 'upper', windowBack);
   g.add(windowBack);
 
   const barMat = mats.darkSteel;
   for (let i = -3; i <= 3; i++) {
     const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.12, 6), barMat);
     bar.position.set(i * 0.32, 1.72, b.d * 0.5 + 0.05);
+    tagPart('upper_band', 'upper', bar);
     g.add(bar);
   }
   const ledge = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 0.42), counterMat);
   ledge.position.set(0, 1.12, b.d * 0.5 + 0.18);
+  tagPart('wall_front', 'core', ledge);
   g.add(ledge);
 
   // Colorful candy jars & hanging sachets on the counter
@@ -418,6 +501,7 @@ function buildSariSariStore(b, mats) {
       new THREE.MeshStandardMaterial({ color: jarColors[i], roughness: 0.3 })
     );
     jar.position.set(-0.9 + i * 0.45, 1.28, b.d * 0.5 + 0.18);
+    tagPart('wall_front', 'core', jar);
     g.add(jar);
   }
 
@@ -426,13 +510,13 @@ function buildSariSariStore(b, mats) {
   awning.position.set(0, 2.42, b.d * 0.5 + 0.58);
   awning.rotation.x = 0.24;
   awning.castShadow = true;
-  tagTier('roof', awning);
+  tagPart('roof_awning', 'roof', awning);
   g.add(awning);
 
   // Painted signboard
   const sign = createSignMesh("ALING NENA'S", 3.5, 0.72, '#1d4ed8', '#fef08a', '#f97316', 'SARI-SARI STORE');
   sign.position.set(0, 0.1 + b.h - 0.25, b.d * 0.5 + 0.08);
-  tagTier('roof', sign);
+  tagPart('roof_awning', 'roof', sign);
   g.add(sign);
 
   return g;
@@ -454,24 +538,31 @@ function buildBarangayHall(b, mats, animatedFlags) {
   tagTier('foundation', pad);
   g.add(pad);
 
-  // Main civic hall block (recessed slightly for front covered portico)
-  const mainBody = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d - 1.1), wallMat);
-  mainBody.position.set(0, 0.14 + b.h * 0.5, -0.55);
-  mainBody.castShadow = true;
-  mainBody.receiveShadow = true;
-  g.add(mainBody);
+  // Main civic hall block (4 modular destructible walls so individual walls breach!)
+  addModularWalls(g, {
+    cx: 0,
+    cz: -0.55,
+    baseY: 0.14,
+    w: b.w,
+    h: b.h,
+    d: b.d - 1.1,
+    thickness: 0.34,
+    mat: wallMat,
+    tier: 'core'
+  });
 
   // Front portico roof + 4 white concrete columns
   const porticoRoof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.4, 0.36, 1.45), wallMat);
   porticoRoof.position.set(0, 0.14 + b.h - 0.25, b.d * 0.5 - 0.55);
   porticoRoof.castShadow = true;
-  tagTier('upper', porticoRoof);
+  tagPart('upper_portico', 'upper', porticoRoof);
   g.add(porticoRoof);
 
   for (const cx of [-b.w * 0.44, -b.w * 0.16, b.w * 0.16, b.w * 0.44]) {
     const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, b.h - 0.35, 10), mats.whitePlaster);
     col.position.set(cx, 0.14 + (b.h - 0.35) * 0.5, b.d * 0.5 - 0.12);
     col.castShadow = true;
+    tagPart('portico_cols', 'core', col);
     g.add(col);
   }
 
@@ -480,7 +571,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   blueBand.position.set(0, 0.14 + b.h - 0.12, b.d * 0.5 + 0.18);
   const redBand = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.45, 0.18, 0.14), redBandMat);
   redBand.position.set(0, 0.14 + b.h - 0.34, b.d * 0.5 + 0.18);
-  tagTier('upper', blueBand, redBand);
+  tagPart('upper_portico', 'upper', blueBand, redBand);
   g.add(blueBand, redBand);
 
   // Wide hipped GI roof
@@ -489,24 +580,25 @@ function buildBarangayHall(b, mats, animatedFlags) {
   roof.scale.set(1.0, 1.0, (b.d + 0.6) / b.w);
   roof.position.set(0, 0.14 + b.h + 0.85, 0);
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_main', 'roof', roof);
   g.add(roof);
 
   // Front double entry doors & office windows
   const door = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.35, 0.14), mats.darkWood);
   door.position.set(0, 1.32, b.d * 0.5 - 1.08);
+  tagPart('wall_front', 'core', door);
   g.add(door);
   for (const wx of [-2.8, 2.8]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.35, 0.12), glassMat);
     win.position.set(wx, 2.25, b.d * 0.5 - 1.08);
-    tagTier('upper', win);
+    tagPart('wall_front', 'core', win);
     g.add(win);
   }
 
   // Official Barangay Hall signboard
   const sign = createSignMesh('BARANGAY HALL', 4.4, 0.78, '#1e3a8a', '#ffffff', '#facc15', 'SAN ISIDRO · PILIPINAS');
   sign.position.set(0, 0.14 + b.h + 0.32, b.d * 0.5 + 0.15);
-  tagTier('roof', sign);
+  tagPart('roof_main', 'roof', sign);
   g.add(sign);
 
   // Standing Flagpole with Philippine Flag in front of Barangay Hall!
@@ -528,7 +620,7 @@ function buildBarangayHall(b, mats, animatedFlags) {
   const flagMesh = new THREE.Mesh(flagGeom, flagMat);
   flagMesh.position.set(poleX, 5.88, poleZ);
   flagMesh.castShadow = true;
-  tagTier('upper', pole, flagMesh);
+  tagPart('upper_portico', 'upper', pole, flagMesh);
   g.add(poleBase, pole, flagMesh);
   animatedFlags.push({ mesh: flagMesh, baseY: 5.88, ownerId: `town_${b.id}` });
 
@@ -549,25 +641,36 @@ function buildPalengke(b, mats) {
   tagTier('foundation', pad);
   g.add(pad);
 
-  // Solid market stall counters + back partition wall (provides great cover!)
-  const stallBlock = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.5, 1.35, b.d - 0.5), counterMat);
-  stallBlock.position.y = 0.12 + 0.675;
-  stallBlock.castShadow = true;
-  stallBlock.receiveShadow = true;
-  g.add(stallBlock);
+  // Split market stall counters (left & right bays) + back concrete wall
+  const halfStallW = (b.w - 0.6) * 0.49;
+  const stallL = new THREE.Mesh(new THREE.BoxGeometry(halfStallW, 1.35, b.d - 0.5), counterMat);
+  stallL.position.set(-halfStallW * 0.52, 0.12 + 0.675, 0);
+  stallL.castShadow = true;
+  stallL.receiveShadow = true;
+  tagPart('stall_left', 'core', stallL);
+
+  const stallR = new THREE.Mesh(new THREE.BoxGeometry(halfStallW, 1.35, b.d - 0.5), counterMat);
+  stallR.position.set(halfStallW * 0.52, 0.12 + 0.675, 0);
+  stallR.castShadow = true;
+  stallR.receiveShadow = true;
+  tagPart('stall_right', 'core', stallR);
+  g.add(stallL, stallR);
 
   // Back concrete market wall
   const backWall = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.3, b.h - 0.2, 0.32), mats.whitePlaster);
   backWall.position.set(0, 0.12 + (b.h - 0.2) * 0.5, -b.d * 0.5 + 0.2);
   backWall.castShadow = true;
+  tagPart('wall_back', 'core', backWall);
   g.add(backWall);
 
   // Steel roof columns
   for (const px of [-b.w * 0.45, 0, b.w * 0.45]) {
+    const pKey = px <= 0 ? 'stall_left' : 'stall_right';
     for (const pz of [-b.d * 0.45, b.d * 0.45]) {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, b.h, 8), mats.darkSteel);
       post.position.set(px, 0.12 + b.h * 0.5, pz);
       post.castShadow = true;
+      tagPart(pKey, 'core', post);
       g.add(post);
     }
   }
@@ -587,7 +690,7 @@ function buildPalengke(b, mats) {
     );
     fruit.scale.set(1.2, 0.7, 1.0);
     fruit.position.set(bx, 1.84, b.d * 0.28);
-    tagTier('upper', basket, fruit);
+    tagPart('upper_produce', 'upper', basket, fruit);
     g.add(basket, fruit);
   }
 
@@ -596,6 +699,8 @@ function buildPalengke(b, mats) {
   roofL.position.set(0, b.h + 0.28, -b.d * 0.26);
   roofL.rotation.x = -0.22;
   roofL.castShadow = true;
+  tagPart('roof_north', 'roof', roofL);
+
   const roofR = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.12, b.d * 0.65), roofMat);
   roofR.position.set(0, b.h + 0.28, b.d * 0.26);
   roofR.rotation.x = 0.22;
@@ -603,12 +708,12 @@ function buildPalengke(b, mats) {
   const tarp = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.08, 0.95), tarpMat);
   tarp.position.set(0, b.h - 0.15, b.d * 0.5 + 0.35);
   tarp.rotation.x = 0.32;
-  tagTier('roof', roofL, roofR, tarp);
+  tagPart('roof_south', 'roof', roofR, tarp);
   g.add(roofL, roofR, tarp);
 
   const sign = createSignMesh('PALENGKE', 3.8, 0.7, '#0f766e', '#ffffff', '#facc15', 'PUBLIC MARKET');
   sign.position.set(0, b.h + 0.15, b.d * 0.5 + 0.12);
-  tagTier('roof', sign);
+  tagPart('roof_south', 'roof', sign);
   g.add(sign);
 
   return g;
@@ -622,25 +727,34 @@ function buildBahayKubo(b, mats) {
   const darkBambooMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.9 });
   const nipaMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.95, flatShading: true });
 
-  // Bamboo stilts (haligi) & slatted silong enclosure underneath
+  // Bamboo stilts (haligi) & slatted silong enclosure underneath (split west & east supports)
   const stiltH = 1.05;
   for (const sx of [-b.w * 0.42, 0, b.w * 0.42]) {
+    const sKey = sx <= 0 ? 'stilts_west' : 'stilts_east';
     for (const sz of [-b.d * 0.4, b.d * 0.4]) {
       const stilt = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, stiltH, 7), darkBambooMat);
       stilt.position.set(sx, stiltH * 0.5, sz);
       stilt.castShadow = true;
+      tagPart(sKey, 'core', stilt);
       g.add(stilt);
     }
   }
-  const silong = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.86, stiltH * 0.85, b.d * 0.82), darkBambooMat);
-  silong.position.y = stiltH * 0.45;
-  silong.castShadow = true;
-  g.add(silong);
+  const silongW = b.w * 0.42;
+  const silongL = new THREE.Mesh(new THREE.BoxGeometry(silongW, stiltH * 0.85, b.d * 0.82), darkBambooMat);
+  silongL.position.set(-silongW * 0.52, stiltH * 0.45, 0);
+  silongL.castShadow = true;
+  tagPart('stilts_west', 'core', silongL);
+  const silongR = new THREE.Mesh(new THREE.BoxGeometry(silongW, stiltH * 0.85, b.d * 0.82), darkBambooMat);
+  silongR.position.set(silongW * 0.52, stiltH * 0.45, 0);
+  silongR.castShadow = true;
+  tagPart('stilts_east', 'core', silongR);
+  g.add(silongL, silongR);
 
   // Elevated bamboo deck
   const deck = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.2, 0.16, b.d + 0.2), darkBambooMat);
   deck.position.y = stiltH + 0.08;
   deck.castShadow = true;
+  tagPart('deck', 'core', deck);
   g.add(deck);
 
   // Woven sawali hut body
@@ -649,14 +763,14 @@ function buildBahayKubo(b, mats) {
   cabin.position.y = stiltH + 0.16 + cabinH * 0.5;
   cabin.castShadow = true;
   cabin.receiveShadow = true;
-  tagTier('upper', cabin);
+  tagPart('upper_cabin', 'upper', cabin);
   g.add(cabin);
 
   // Propped-open nipa window shutters (tukod!)
   const shutter = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.72), nipaMat);
   shutter.position.set(0.6, stiltH + 1.38, b.d * 0.5 + 0.14);
   shutter.rotation.x = -0.45;
-  tagTier('upper', shutter);
+  tagPart('upper_cabin', 'upper', shutter);
   g.add(shutter);
 
   // Bamboo entry ladder on front-left
@@ -664,12 +778,14 @@ function buildBahayKubo(b, mats) {
     const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.4, 6), darkBambooMat);
     rail.position.set(lx, 0.58, b.d * 0.5 + 0.32);
     rail.rotation.x = -0.42;
+    tagPart('stilts_west', 'core', rail);
     g.add(rail);
   }
   for (let r = 0; r < 4; r++) {
     const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.58, 6), bambooMat);
     rung.rotation.z = Math.PI * 0.5;
     rung.position.set(-0.92, 0.24 + r * 0.26, b.d * 0.5 + 0.48 - r * 0.11);
+    tagPart('stilts_west', 'core', rung);
     g.add(rung);
   }
 
@@ -679,7 +795,7 @@ function buildBahayKubo(b, mats) {
   roof.scale.set(1.0, 1.0, b.d / b.w);
   roof.position.y = stiltH + 0.16 + cabinH + 0.88;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_nipa', 'roof', roof);
   g.add(roof);
 
   return g;
@@ -698,34 +814,52 @@ function buildBahayNaBato(b, mats) {
     metalness: 0.08
   });
 
-  // Thick stone lower story (silong / bato)
+  // Thick stone lower story (4 modular masonry walls!)
   const lowerH = 2.45;
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.35, lowerH, b.d - 0.35), stoneMat);
-  lower.position.y = lowerH * 0.5;
-  lower.castShadow = true;
-  lower.receiveShadow = true;
-  g.add(lower);
+  addModularWalls(g, {
+    baseY: 0,
+    w: b.w - 0.35,
+    h: lowerH,
+    d: b.d - 0.35,
+    thickness: 0.34,
+    mat: stoneMat,
+    tier: 'core'
+  });
 
   // Arched wooden carriage door (zaguan)
   const gate = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.05, 0.16), mats.darkWood);
   gate.position.set(0, 1.02, (b.d - 0.35) * 0.5 + 0.02);
+  tagPart('wall_front', 'core', gate);
   g.add(gate);
 
-  // Cantilevered overhanging hardwood upper floor (volada)
+  // Cantilevered overhanging hardwood upper floor (volada) split into modular facades
   const upperH = 2.35;
-  const upper = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.25, upperH, b.d + 0.25), woodMat);
-  upper.position.y = lowerH + upperH * 0.5;
-  upper.castShadow = true;
-  upper.receiveShadow = true;
-  tagTier('upper', upper);
-  g.add(upper);
+  addModularWalls(g, {
+    baseY: lowerH,
+    w: b.w + 0.25,
+    h: upperH,
+    d: b.d + 0.25,
+    thickness: 0.3,
+    mat: woodMat,
+    tier: 'upper',
+    frontKey: 'upper_front',
+    backKey: 'upper_back',
+    leftKey: 'upper_sides',
+    rightKey: 'upper_sides'
+  });
+  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.2, 0.16, b.d + 0.2), woodMat);
+  upperDeck.position.y = lowerH + 0.08;
+  upperDeck.castShadow = true;
+  tagPart('upper_sides', 'upper', upperDeck);
+  g.add(upperDeck);
 
   // Gridded capiz-shell sliding windows along front & back facades
   for (const sz of [-1, 1]) {
+    const uKey = sz > 0 ? 'upper_front' : 'upper_back';
     for (const wx of [-2.2, 0, 2.2]) {
       const capiz = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.28, 0.1), capizMat);
       capiz.position.set(wx, lowerH + upperH * 0.56, sz * ((b.d + 0.25) * 0.5 + 0.02));
-      tagTier('upper', capiz);
+      tagPart(uKey, 'upper', capiz);
       g.add(capiz);
     }
   }
@@ -736,7 +870,7 @@ function buildBahayNaBato(b, mats) {
   roof.scale.set(1.0, 1.0, (b.d + 0.7) / b.w);
   roof.position.y = lowerH + upperH + 0.92;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_main', 'roof', roof);
   g.add(roof);
 
   return g;
@@ -760,46 +894,52 @@ function buildShopBuilding(b, mats) {
   tagTier('foundation', pad);
   g.add(pad);
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), wallMat);
-  body.position.y = 0.1 + b.h * 0.5;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
+  // Facing -Z (toward the boulevard & south sidewalk!) -> flipFrontBack = true
+  addModularWalls(g, {
+    baseY: 0.1,
+    w: b.w,
+    h: b.h,
+    d: b.d,
+    thickness: 0.28,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: true
+  });
 
-  // Facing -Z (toward the boulevard & south sidewalk!)
   const faceZ = -b.d * 0.5;
   const counter = new THREE.Mesh(
     new THREE.BoxGeometry(3.2, 1.05, 0.45),
     new THREE.MeshStandardMaterial({ color: isBakery ? 0xd97706 : 0xe2e8f0, roughness: 0.5 })
   );
   counter.position.set(0, 0.62, faceZ - 0.18);
+  tagPart('wall_front', 'core', counter);
   const glassCase = new THREE.Mesh(
     new THREE.BoxGeometry(2.6, 0.62, 0.35),
     new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.7, roughness: 0.15 })
   );
   glassCase.position.set(0, 1.44, faceZ - 0.16);
-  tagTier('upper', glassCase);
+  tagPart('upper_display', 'upper', glassCase);
   g.add(counter, glassCase);
 
   const awning = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.15, 0.08, 1.35), awningMat);
   awning.position.set(0, 2.38, faceZ - 0.58);
   awning.rotation.x = -0.24;
   awning.castShadow = true;
-  tagTier('roof', awning);
+  tagPart('roof_awning', 'roof', awning);
   g.add(awning);
 
   const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.55, 0.16, b.d + 0.55), roofMat);
   roof.position.set(0, 0.1 + b.h + 0.14, 0);
   roof.rotation.x = -0.07;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_main', 'roof', roof);
   g.add(roof);
 
   if (isBakery) {
     const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.15, 0.55), mats.chbMat);
     chimney.position.set(b.w * 0.32, 0.1 + b.h + 0.65, b.d * 0.25);
     chimney.castShadow = true;
-    tagTier('roof', chimney);
+    tagPart('roof_main', 'roof', chimney);
     g.add(chimney);
   }
 
@@ -814,7 +954,7 @@ function buildShopBuilding(b, mats) {
   );
   sign.rotation.y = Math.PI;
   sign.position.set(0, 0.1 + b.h - 0.26, faceZ - 0.08);
-  tagTier('roof', sign);
+  tagPart('roof_awning', 'roof', sign);
   g.add(sign);
 
   return g;
@@ -831,11 +971,16 @@ function buildKiosko(b, mats) {
   tagTier('foundation', base);
   g.add(base);
 
-  // Waist-high balustrade wall around the kiosko (solid low cover!)
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(b.w * 0.48, b.w * 0.48, 0.85, 8), mats.whitePlaster);
-  wall.position.y = 0.55 + 0.425;
-  wall.castShadow = true;
-  g.add(wall);
+  // Waist-high balustrade wall around the kiosko (split into west & east halves!)
+  const wallWest = new THREE.Mesh(new THREE.CylinderGeometry(b.w * 0.48, b.w * 0.48, 0.85, 4, 1, false, Math.PI, Math.PI), mats.whitePlaster);
+  wallWest.position.y = 0.55 + 0.425;
+  wallWest.castShadow = true;
+  tagPart('wall_west', 'core', wallWest);
+  const wallEast = new THREE.Mesh(new THREE.CylinderGeometry(b.w * 0.48, b.w * 0.48, 0.85, 4, 1, false, 0, Math.PI), mats.whitePlaster);
+  wallEast.position.y = 0.55 + 0.425;
+  wallEast.castShadow = true;
+  tagPart('wall_east', 'core', wallEast);
+  g.add(wallWest, wallEast);
 
   // 4 ornate pillars + scalloped red gazebo roof
   const r = b.w * 0.42;
@@ -844,7 +989,7 @@ function buildKiosko(b, mats) {
     const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 2.2, 8), mats.whitePlaster);
     pil.position.set(Math.cos(a) * r, 0.55 + 1.1, Math.sin(a) * r);
     pil.castShadow = true;
-    tagTier('upper', pil);
+    tagPart('upper_pillars', 'upper', pil);
     g.add(pil);
   }
 
@@ -854,7 +999,7 @@ function buildKiosko(b, mats) {
   );
   roof.position.y = 0.55 + 2.2 + 0.72;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_gazebo', 'roof', roof);
   g.add(roof);
 
   const finial = new THREE.Mesh(
@@ -862,7 +1007,7 @@ function buildKiosko(b, mats) {
     new THREE.MeshStandardMaterial({ color: b.accentColor, metalness: 0.7, roughness: 0.3 })
   );
   finial.position.y = 0.55 + 2.2 + 1.56;
-  tagTier('roof', finial);
+  tagPart('roof_gazebo', 'roof', finial);
   g.add(finial);
 
   return g;
@@ -929,15 +1074,18 @@ function buildWaitingShed(b, mats) {
   const backWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, 2.1, 0.22), wallMat);
   backWall.position.set(0, 1.15, b.d * 0.5 - 0.15);
   backWall.castShadow = true;
+  tagPart('wall_back', 'core', backWall);
   g.add(backWall);
 
   const stripe = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.04, 0.25, 0.25), accentMat);
   stripe.position.set(0, 1.9, b.d * 0.5 - 0.15);
+  tagPart('wall_back', 'core', stripe);
   g.add(stripe);
 
   // Concrete waiting bench
   const bench = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.4, 0.48, 0.52), mats.stonePad);
   bench.position.set(0, 0.34, 0.22);
+  tagPart('wall_back', 'core', bench);
   g.add(bench);
 
   // Front steel posts + sloped canopy roof
@@ -945,13 +1093,14 @@ function buildWaitingShed(b, mats) {
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.35, 8), mats.darkSteel);
     post.position.set(px, 1.25, -b.d * 0.42);
     post.castShadow = true;
+    tagPart('front_posts', 'core', post);
     g.add(post);
   }
   const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.45, 0.12, b.d + 0.55), roofMat);
   roof.position.set(0, 2.48, -0.05);
   roof.rotation.x = 0.12;
   roof.castShadow = true;
-  tagTier('roof', roof);
+  tagPart('roof_canopy', 'roof', roof);
   g.add(roof);
 
   return g;
@@ -974,22 +1123,27 @@ function buildJeepney(p, mats) {
   lower.position.set(-0.08, 0.82, 0);
   lower.castShadow = true;
   lower.receiveShadow = true;
+  lower.userData.wreckGroup = 'chassis';
   g.add(lower);
 
   // Festive side stripe
   const stripe = new THREE.Mesh(new THREE.BoxGeometry(4.48, 0.24, 1.9), stripeMat);
   stripe.position.set(-0.08, 0.88, 0);
+  stripe.userData.wreckGroup = 'chassis';
   g.add(stripe);
 
   // Iconic long chrome jeepney nose / hood (+X front)
   const hood = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.72, 1.56), trimMat);
   hood.position.set(1.75, 0.88, 0);
   hood.castShadow = true;
+  hood.userData.wreckGroup = 'hood';
   const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 1.88), mats.chrome);
   bumper.position.set(2.38, 0.56, 0);
+  bumper.userData.wreckGroup = 'hood';
   const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.68, 1.66), glassMat);
   windshield.position.set(1.16, 1.58, 0);
   windshield.rotation.z = 0.16;
+  windshield.userData.wreckGroup = 'hood';
   g.add(hood, bumper, windshield);
 
   // Glowing twin headlights
@@ -997,6 +1151,7 @@ function buildJeepney(p, mats) {
     const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), headlightMat);
     hl.rotation.z = Math.PI * 0.5;
     hl.position.set(2.35, 0.86, hz);
+    hl.userData.wreckGroup = 'hood';
     g.add(hl);
   }
 
@@ -1004,32 +1159,39 @@ function buildJeepney(p, mats) {
   const roof = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.16, 1.88), trimMat);
   roof.position.set(-0.55, 2.02, 0);
   roof.castShadow = true;
+  roof.userData.wreckGroup = 'roof';
   g.add(roof);
 
   // Roof luggage rack rails
   for (const rz of [-0.75, 0.75]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.07, 0.07), mats.chrome);
     rail.position.set(-0.55, 2.16, rz);
+    rail.userData.wreckGroup = 'roof';
     g.add(rail);
   }
   for (const px of [-2.18, -1.1, 0.05, 1.05]) {
     for (const pz of [-0.86, 0.86]) {
       const pil = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.78, 0.1), bodyMat);
       pil.position.set(px, 1.62, pz);
+      pil.userData.wreckGroup = 'roof';
       g.add(pil);
     }
   }
 
   // 4 rubber tires + chrome hubcaps
+  let wheelIdx = 0;
   for (const wx of [-1.42, 1.52]) {
     for (const wz of [-0.94, 0.94]) {
+      const wg = wheelIdx++ < 2 ? 'wheels_rear' : 'wheels_front';
       const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.24, 12), wheelMat);
       tire.rotation.x = Math.PI * 0.5;
       tire.position.set(wx, 0.38, wz);
       tire.castShadow = true;
+      tire.userData.wreckGroup = wg;
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.26, 8), mats.chrome);
       hub.rotation.x = Math.PI * 0.5;
       hub.position.set(wx, 0.38, wz);
+      hub.userData.wreckGroup = wg;
       g.add(tire, hub);
     }
   }
@@ -1050,15 +1212,18 @@ function buildTricycle(p, mats) {
   const cab = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.72, 0.86), bodyMat);
   cab.position.set(-0.05, 0.64, 0.28);
   cab.castShadow = true;
+  cab.userData.wreckGroup = 'chassis';
   const roof = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.1, 1.38), canopyMat);
   roof.position.set(-0.05, 1.62, 0.04);
   roof.castShadow = true;
+  roof.userData.wreckGroup = 'roof';
   g.add(cab, roof);
 
   for (const px of [-0.78, 0.68]) {
     for (const pz of [-0.55, 0.66]) {
       const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.92, 6), mats.chrome);
       bar.position.set(px, 1.18, pz);
+      bar.userData.wreckGroup = 'roof';
       g.add(bar);
     }
   }
@@ -1066,8 +1231,10 @@ function buildTricycle(p, mats) {
   // Motorcycle frame (-Z side)
   const bikeBody = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.42, 0.34), mats.darkSteel);
   bikeBody.position.set(0.05, 0.64, -0.44);
+  bikeBody.userData.wreckGroup = 'bike';
   const headlight = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
   headlight.position.set(0.95, 0.94, -0.44);
+  headlight.userData.wreckGroup = 'bike';
   g.add(bikeBody, headlight);
 
   // 3 wheels
@@ -1075,6 +1242,7 @@ function buildTricycle(p, mats) {
     const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.16, 10), wheelMat);
     wheel.rotation.x = Math.PI * 0.5;
     wheel.position.set(wx, 0.28, wz);
+    wheel.userData.wreckGroup = wz < 0 ? 'bike' : 'chassis';
     g.add(wheel);
   }
 
@@ -1539,18 +1707,44 @@ export function buildFilipinoTown(scene, townState = null) {
     const upperMeshes = [];
     const coreMeshes = [];
     const foundationMeshes = [];
+    const partMeshes = new Map();
+    const wreckGroups = new Map();
     const matEntries = [];
     const clonedForObj = new Map();
 
     rootGroup.traverse((child) => {
       if (!child.isMesh) return;
       const tier = child.userData.damageTier || 'core';
+      const partKey = child.userData.townPartKey || null;
       if (tier === 'foundation') {
         foundationMeshes.push(child);
         child.userData.noRaycast = true;
       } else {
         child.userData.townObjectId = id;
         child.userData.noRaycast = false;
+        if (partKey) {
+          child.userData.townPartId = `${id}__${partKey}`;
+          let arr = partMeshes.get(partKey);
+          if (!arr) {
+            arr = [];
+            partMeshes.set(partKey, arr);
+          }
+          arr.push({
+            mesh: child,
+            origPos: child.position.clone(),
+            origRot: child.rotation.clone(),
+            detached: false
+          });
+        }
+        if (child.userData.wreckGroup) {
+          const wk = child.userData.wreckGroup;
+          let wArr = wreckGroups.get(wk);
+          if (!wArr) {
+            wArr = [];
+            wreckGroups.set(wk, wArr);
+          }
+          wArr.push(child);
+        }
         if (tier === 'roof') roofMeshes.push(child);
         else if (tier === 'upper') upperMeshes.push(child);
         else coreMeshes.push(child);
@@ -1585,10 +1779,13 @@ export function buildFilipinoTown(scene, townState = null) {
       upperMeshes,
       coreMeshes,
       foundationMeshes,
+      partMeshes,
+      wreckGroups,
       matEntries,
       roofHidden: false,
       upperHidden: false,
       destroyedApplied: false,
+      detachedParts: new Set(),
       ruinGroup: null,
       shudderX: 0,
       shudderZ: 0
@@ -1642,23 +1839,43 @@ export function buildFilipinoTown(scene, townState = null) {
     } else if (p.kind === 'chb_wall') {
       pg = new THREE.Group();
       pg.position.set(p.x, GROUND_Y, p.z);
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h - 0.08, p.d), mats.chbMat);
-      wall.position.y = (p.h - 0.08) * 0.5;
-      wall.castShadow = true;
-      wall.receiveShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(p.w + 0.08, 0.1, p.d + 0.08), mats.stonePad);
-      cap.position.y = p.h - 0.05;
-      pg.add(wall, cap);
+      const bays = 3;
+      const alongX = p.w >= p.d;
+      const span = alongX ? p.w : p.d;
+      const bayLen = span / bays;
+      for (let bi = 0; bi < bays; bi++) {
+        const off = ((bi + 0.5) / bays - 0.5) * span;
+        const wall = new THREE.Mesh(
+          new THREE.BoxGeometry(alongX ? bayLen : p.w, p.h - 0.08, alongX ? p.d : bayLen),
+          mats.chbMat
+        );
+        wall.position.set(alongX ? off : 0, (p.h - 0.08) * 0.5, alongX ? 0 : off);
+        wall.castShadow = true;
+        wall.receiveShadow = true;
+        const cap = new THREE.Mesh(
+          new THREE.BoxGeometry(alongX ? bayLen + 0.02 : p.w + 0.08, 0.1, alongX ? p.d + 0.08 : bayLen + 0.02),
+          mats.stonePad
+        );
+        cap.position.set(alongX ? off : 0, p.h - 0.05, alongX ? 0 : off);
+        tagPart(`bay_${bi}`, 'core', wall, cap);
+        pg.add(wall, cap);
+      }
     } else if (p.kind === 'bleachers') {
       pg = new THREE.Group();
       pg.position.set(p.x, GROUND_Y, p.z);
       const bleacherMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
-      for (let tier = 0; tier < 3; tier++) {
-        const step = new THREE.Mesh(new THREE.BoxGeometry(p.w, 0.48, 0.42), bleacherMat);
-        step.position.set(0, 0.24 + tier * 0.46, -0.4 + tier * 0.4);
-        step.castShadow = true;
-        step.receiveShadow = true;
-        pg.add(step);
+      const bays = 3;
+      const bayW = p.w / bays;
+      for (let bi = 0; bi < bays; bi++) {
+        const bx = ((bi + 0.5) / bays - 0.5) * p.w;
+        for (let tier = 0; tier < 3; tier++) {
+          const step = new THREE.Mesh(new THREE.BoxGeometry(bayW - 0.03, 0.48, 0.42), bleacherMat);
+          step.position.set(bx, 0.24 + tier * 0.46, -0.4 + tier * 0.4);
+          step.castShadow = true;
+          step.receiveShadow = true;
+          tagPart(`bay_${bi}`, 'core', step);
+          pg.add(step);
+        }
       }
     } else if (p.kind === 'crate_cluster') {
       pg = buildCrateCluster(p, mats);
@@ -1675,6 +1892,7 @@ export function buildFilipinoTown(scene, townState = null) {
       shaft.position.y = 0.5 + (p.h - 0.5) * 0.5;
       shaft.castShadow = true;
       shaft.receiveShadow = true;
+      tagPart('pillar_shaft', 'core', base, shaft);
       pg.add(base, shaft);
     }
     if (pg) {
@@ -1697,30 +1915,155 @@ export function buildFilipinoTown(scene, townState = null) {
   const _tmpQuat = new THREE.Quaternion();
   const _tmpEuler = new THREE.Euler();
   const _tmpScale = new THREE.Vector3(1, 1, 1);
+  const _wp = new THREE.Vector3();
+  const _wq = new THREE.Quaternion();
+  const _ws = new THREE.Vector3();
 
-  function syncObject(objOrId) {
+  /**
+   * Helper: extracts an array of live meshes from their current parents into a single
+   * world-space centered THREE.Group attached to `scene` ready for a dynamic Rapier body.
+   */
+  function extractMeshesToDynamicGroup(rootGroup, meshes) {
+    const valid = [];
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (m && m.parent && m.visible) valid.push(m);
+    }
+    if (valid.length === 0) return null;
+
+    rootGroup.updateWorldMatrix(true, true);
+    const box = new THREE.Box3();
+    for (let i = 0; i < valid.length; i++) {
+      box.expandByObject(valid[i]);
+    }
+    if (box.isEmpty()) return null;
+
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+
+    const detachedGroup = new THREE.Group();
+    detachedGroup.position.copy(center);
+    detachedGroup.userData.noRaycast = true;
+
+    for (let i = 0; i < valid.length; i++) {
+      const m = valid[i];
+      m.getWorldPosition(_wp);
+      m.getWorldQuaternion(_wq);
+      m.getWorldScale(_ws);
+      m.parent.remove(m);
+      m.position.copy(_wp).sub(center);
+      m.quaternion.copy(_wq);
+      m.scale.copy(_ws);
+      m.visible = true;
+      m.userData.noRaycast = true;
+      delete m.userData.townObjectId;
+      delete m.userData.townPartId;
+      detachedGroup.add(m);
+    }
+
+    scene.add(detachedGroup);
+    return { group: detachedGroup, center, size };
+  }
+
+  /**
+   * Extracts a specific modular structural part's live 3D meshes into a dynamic world-space
+   * THREE.Group (used for falling roofs, awnings, domes, pediments, cabins, signs, canopies).
+   */
+  function detachPartVisuals(objId, partKey) {
+    const vis = visualsById.get(objId);
+    if (!vis || vis.detachedParts.has(partKey)) return null;
+    vis.detachedParts.add(partKey);
+    const entries = vis.partMeshes.get(partKey);
+    if (!entries || entries.length === 0) return null;
+    const meshes = [];
+    for (let i = 0; i < entries.length; i++) {
+      if (!entries[i].detached) {
+        entries[i].detached = true;
+        meshes.push(entries[i].mesh);
+      }
+    }
+    return extractMeshesToDynamicGroup(vis.rootGroup, meshes);
+  }
+
+  /**
+   * Hides a modular structural part's meshes (used for fractured wall bays that break into
+   * 3x4 masonry chunks + dynamic jagged stumps).
+   */
+  function hidePartVisuals(objId, partKey) {
+    const vis = visualsById.get(objId);
+    if (!vis) return;
+    vis.detachedParts.add(partKey);
+    const entries = vis.partMeshes.get(partKey);
+    if (!entries) return;
+    for (let i = 0; i < entries.length; i++) {
+      entries[i].detached = true;
+      entries[i].mesh.visible = false;
+      entries[i].mesh.userData.noRaycast = true;
+    }
+  }
+
+  /**
+   * Extracts an entire slender/overhead toppling structure (coconut palm, utility pole,
+   * basketball hoop, welcome arch beam) into a single world-space dynamic THREE.Group.
+   */
+  function detachToppleVisuals(objId) {
+    const vis = visualsById.get(objId);
+    if (!vis || vis.toppleDetached) return null;
+    vis.toppleDetached = true;
+    const meshes = [];
+    for (let i = 0; i < vis.coreMeshes.length; i++) meshes.push(vis.coreMeshes[i]);
+    for (let i = 0; i < vis.upperMeshes.length; i++) meshes.push(vis.upperMeshes[i]);
+    for (let i = 0; i < vis.roofMeshes.length; i++) meshes.push(vis.roofMeshes[i]);
+    return extractMeshesToDynamicGroup(vis.rootGroup, meshes);
+  }
+
+  /**
+   * Extracts a Jeepney or Tricycle into multiple separate tumbling wreckage assemblies
+   * (chassis, roof canopy, hood/bike, wheels) so vehicle explosions blow apart physically!
+   */
+  function detachVehicleWreckage(objId) {
+    const vis = visualsById.get(objId);
+    if (!vis || vis.wreckDetached) return [];
+    vis.wreckDetached = true;
+    const out = [];
+    if (vis.wreckGroups && vis.wreckGroups.size > 0) {
+      for (const [wk, meshes] of vis.wreckGroups.entries()) {
+        // Darken exploded wreckage materials
+        for (let i = 0; i < meshes.length; i++) {
+          if (meshes[i].material && meshes[i].material.color) {
+            meshes[i].material.color.lerp(_charColor, 0.58);
+          }
+        }
+        const ext = extractMeshesToDynamicGroup(vis.rootGroup, meshes);
+        if (ext) {
+          out.push({ key: wk, ...ext });
+        }
+      }
+    }
+    return out;
+  }
+
+  function snapUtilityWiresForPole(poleIndex) {
+    if (poleIndex == null) return;
+    for (let wi = 0; wi < wireSpans.length; wi++) {
+      const ws = wireSpans[wi];
+      if (ws.poleA === poleIndex || ws.poleB === poleIndex) {
+        for (let li = 0; li < ws.lines.length; li++) {
+          ws.lines[li].visible = false;
+        }
+      }
+    }
+  }
+
+  function syncObject(objOrId, elapsed = 0) {
     const obj = typeof objOrId === 'string'
       ? townState?.byId?.get(objOrId)
       : objOrId;
     if (!obj) return;
     const vis = visualsById.get(obj.id);
     if (!vis) return;
-
-    // Progressive roof & upper-story detachment
-    if (obj.roofDestroyed && !vis.roofHidden) {
-      vis.roofHidden = true;
-      for (let i = 0; i < vis.roofMeshes.length; i++) {
-        vis.roofMeshes[i].visible = false;
-        vis.roofMeshes[i].userData.noRaycast = true;
-      }
-    }
-    if (obj.upperDestroyed && !vis.upperHidden) {
-      vis.upperHidden = true;
-      for (let i = 0; i < vis.upperMeshes.length; i++) {
-        vis.upperMeshes[i].visible = false;
-        vis.upperMeshes[i].userData.noRaycast = true;
-      }
-    }
 
     // Darken/char materials progressively with fire & structural damage
     const darken = Math.min(0.86, Math.max((obj.charAmount ?? 0) * 0.82, (1 - (obj.integrity ?? 1)) * 0.28));
@@ -1732,69 +2075,121 @@ export function buildFilipinoTown(scene, townState = null) {
       }
     }
 
-    if (obj.destroyed) {
-      if (!vis.destroyedApplied) {
-        vis.destroyedApplied = true;
-        for (let i = 0; i < vis.coreMeshes.length; i++) {
-          vis.coreMeshes[i].visible = false;
-          vis.coreMeshes[i].userData.noRaycast = true;
+    // Sync modular structural parts: hide destroyed parts & animate per-part warning sag / pre-collapse tremor!
+    if (obj.parts && obj.parts.length > 0) {
+      for (let i = 0; i < obj.parts.length; i++) {
+        const part = obj.parts[i];
+        const entries = vis.partMeshes.get(part.partKey);
+        if (!entries) continue;
+        if (part.destroyed) {
+          for (let k = 0; k < entries.length; k++) {
+            if (!entries[k].detached) {
+              entries[k].mesh.visible = false;
+              entries[k].mesh.userData.noRaycast = true;
+            }
+          }
+          continue;
         }
-        for (let i = 0; i < vis.upperMeshes.length; i++) {
-          vis.upperMeshes[i].visible = false;
-          vis.upperMeshes[i].userData.noRaycast = true;
+        const sag = part.sagAmount ?? 0;
+        if (sag > 0.01 || part.collapsing) {
+          const tremor = part.collapsing ? Math.sin(elapsed * 44 + i * 1.9) * 0.028 : 0;
+          const droopY = -sag * (part.isRoof ? 0.14 : 0.07);
+          const tiltZ = (i % 2 === 0 ? 1 : -1) * sag * (part.isRoof ? 0.055 : 0.045);
+          for (let k = 0; k < entries.length; k++) {
+            const e = entries[k];
+            if (e.detached) continue;
+            e.mesh.position.set(e.origPos.x + tremor, e.origPos.y + droopY + tremor * 0.4, e.origPos.z);
+            e.mesh.rotation.z = e.origRot.z + tiltZ;
+          }
         }
+      }
+    } else {
+      // Progressive roof & upper-story detachment fallback for non-modular objects
+      if (obj.roofDestroyed && !vis.roofHidden) {
+        vis.roofHidden = true;
         for (let i = 0; i < vis.roofMeshes.length; i++) {
           vis.roofMeshes[i].visible = false;
           vis.roofMeshes[i].userData.noRaycast = true;
         }
-        // Reset root transform cleanly so foundation pad sits flat
+      }
+      if (obj.upperDestroyed && !vis.upperHidden) {
+        vis.upperHidden = true;
+        for (let i = 0; i < vis.upperMeshes.length; i++) {
+          vis.upperMeshes[i].visible = false;
+          vis.upperMeshes[i].userData.noRaycast = true;
+        }
+      }
+    }
+
+    if (obj.destroyed) {
+      if (!vis.destroyedApplied) {
+        vis.destroyedApplied = true;
+        for (let i = 0; i < vis.coreMeshes.length; i++) {
+          if (vis.coreMeshes[i].parent === vis.rootGroup) {
+            vis.coreMeshes[i].visible = false;
+            vis.coreMeshes[i].userData.noRaycast = true;
+          }
+        }
+        for (let i = 0; i < vis.upperMeshes.length; i++) {
+          if (vis.upperMeshes[i].parent === vis.rootGroup) {
+            vis.upperMeshes[i].visible = false;
+            vis.upperMeshes[i].userData.noRaycast = true;
+          }
+        }
+        for (let i = 0; i < vis.roofMeshes.length; i++) {
+          if (vis.roofMeshes[i].parent === vis.rootGroup) {
+            vis.roofMeshes[i].visible = false;
+            vis.roofMeshes[i].userData.noRaycast = true;
+          }
+        }
+        // Reset root transform cleanly so foundation pad sits flat on ground
         vis.rootGroup.position.copy(vis.origPos);
         vis.rootGroup.rotation.copy(vis.origRot);
 
         // Snap overhead utility wires attached to a destroyed pole
         if (obj.category === 'utility_pole' && obj.poleIndex != null) {
-          for (let wi = 0; wi < wireSpans.length; wi++) {
-            const ws = wireSpans[wi];
-            if (ws.poleA === obj.poleIndex || ws.poleB === obj.poleIndex) {
-              for (let li = 0; li < ws.lines.length; li++) {
-                ws.lines[li].visible = false;
-              }
-            }
-          }
+          snapUtilityWiresForPole(obj.poleIndex);
         }
 
-        // Leave atmospheric jagged ruined base / scorched wreckage
-        vis.ruinGroup = buildRuinRemnant(obj);
-        ruinsGroup.add(vis.ruinGroup);
+        // Only leave a subtle snapped trunk/pole stump for topple props; buildings & vehicles use real dynamic Rapier wreckage/stumps!
+        if (obj.kind === 'coconut_palm' || obj.kind === 'utility_pole') {
+          vis.ruinGroup = buildRuinRemnant(obj);
+          ruinsGroup.add(vis.ruinGroup);
+        }
       }
       return;
     }
 
+    // Uprooted dynamic props (jeepney/tricycle/cart/crates/monoblock) are driven directly by Rapier3D physics!
+    if (obj.uprooted) return;
+
     // Progressive structural lean / sag & impact shudder before collapse
     const dmg = 1 - (obj.integrity ?? 1);
     const leanSign = (obj.x >= 0 ? 1 : -1);
-    const lean = dmg > 0.15 ? (dmg - 0.15) * 0.095 : 0;
+    const lean = dmg > 0.15 ? (dmg - 0.15) * 0.08 : 0;
     const hitShake = (obj.hitFlash ?? 0) * 0.055;
     vis.rootGroup.rotation.set(
-      vis.origRot.x + lean * 0.55 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+      vis.origRot.x + lean * 0.45 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
       vis.origRot.y,
       vis.origRot.z + lean * leanSign + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
     );
     vis.rootGroup.position.set(
       vis.origPos.x + vis.shudderX + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
-      vis.origPos.y - dmg * (obj.category === 'building' ? 0.08 : 0.04),
+      vis.origPos.y - dmg * (obj.category === 'building' ? 0.06 : 0.03),
       vis.origPos.z + vis.shudderZ + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
     );
   }
 
-  function syncAll() {
+  function syncAll(elapsed = 0) {
     if (!townState) return;
     for (let i = 0; i < townState.objects.length; i++) {
-      syncObject(townState.objects[i]);
+      syncObject(townState.objects[i], elapsed);
     }
   }
 
   function applyWindShudder(id, shakeAmt) {
+    const obj = townState?.byId?.get(id);
+    if (obj && obj.uprooted) return;
     const vis = visualsById.get(id);
     if (!vis || vis.destroyedApplied) return;
     vis.shudderX = (Math.random() - 0.5) * shakeAmt;
@@ -1808,7 +2203,7 @@ export function buildFilipinoTown(scene, townState = null) {
     if (!townState || !quake || !quake.active) return;
     for (let i = 0; i < townState.objects.length; i++) {
       const obj = townState.objects[i];
-      if (obj.destroyed) continue;
+      if (obj.destroyed || obj.uprooted) continue;
       const vis = visualsById.get(obj.id);
       if (!vis) continue;
       const g = computeGroundAccel(quake, obj.x, obj.z, Math.max(0.6, obj.fullH ?? obj.h));
@@ -1831,7 +2226,7 @@ export function buildFilipinoTown(scene, townState = null) {
       if (!vis) continue;
       vis.shudderX = 0;
       vis.shudderZ = 0;
-      if (!obj.destroyed) {
+      if (!obj.destroyed && !obj.uprooted) {
         syncObject(obj);
       }
     }
@@ -1842,6 +2237,11 @@ export function buildFilipinoTown(scene, townState = null) {
     visualsById,
     syncObject,
     syncAll,
+    detachPartVisuals,
+    hidePartVisuals,
+    detachToppleVisuals,
+    detachVehicleWreckage,
+    snapUtilityWiresForPole,
     applyWindShudder,
     applySeismicSway,
     resetSeismicSway,
