@@ -219,6 +219,55 @@
     .dm-controls button.drop-rifle { background: #14532d; border-color: #4ade80; }
     .dm-controls button.drop-grenade { background: #365314; border-color: #a3e635; }
     .dm-controls button.drop-sniper { background: #581c87; border-color: #c084fc; }
+    .dm-controls button.dm-toggle-lb {
+      background: rgba(30, 41, 59, 0.92);
+      border-color: rgba(148, 163, 184, 0.42);
+      color: #cbd5e1;
+    }
+    .dm-controls button.dm-toggle-lb:hover {
+      background: rgba(51, 65, 85, 0.95);
+      border-color: rgba(203, 213, 225, 0.65);
+      color: #f8fafc;
+    }
+    #dm-hud.leaderboard-hidden {
+      width: auto;
+      max-width: calc(100vw - 16px);
+    }
+    #dm-hud.leaderboard-hidden .dm-shell {
+      padding: 0;
+      gap: 0;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    #dm-hud.leaderboard-hidden .dm-topbar {
+      justify-content: center;
+      gap: 0;
+    }
+    #dm-hud.leaderboard-hidden .dm-objective,
+    #dm-hud.leaderboard-hidden .dm-fighters,
+    #dm-hud.leaderboard-hidden .dm-ticker,
+    #dm-hud.leaderboard-hidden .dm-controls > button:not(#btn-dm-toggle-leaderboard) {
+      display: none;
+    }
+    #dm-hud.leaderboard-hidden #btn-dm-toggle-leaderboard {
+      border-radius: 999px;
+      padding: 6px 13px;
+      min-height: 30px;
+      font-size: 11px;
+      background: rgba(10, 15, 28, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.36);
+      color: #f8fafc;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    }
+    #dm-hud.leaderboard-hidden #btn-dm-toggle-leaderboard:hover {
+      background: rgba(30, 41, 59, 0.94);
+      border-color: rgba(203, 213, 225, 0.6);
+    }
     .dm-fighters {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -943,9 +992,10 @@
           <button id="btn-dm-drop-grenade" class="drop-grenade" title="Drop Frag Grenades on the ground">💣</button>
           <button id="btn-dm-drop-sniper" class="drop-sniper" title="Drop a Sniper Rifle on the ground">🎯</button>
           <button id="btn-dm-restart" title="Start a fresh 30-kill Deathmatch">🔄 New Match</button>
+          <button id="btn-dm-toggle-leaderboard" class="dm-toggle-lb" type="button" aria-expanded="true" aria-controls="dm-fighters" aria-label="Hide Deathmatch leaderboard" title="Hide Deathmatch leaderboard">▲ Hide</button>
         </div>
       </div>
-      <div class="dm-fighters">
+      <div class="dm-fighters" id="dm-fighters">
         <div class="dm-card" id="dm-card-0" data-fighter-id="0" role="button" tabindex="0" title="Click to join Deathmatch and replace VANGUARD">
           <div class="dm-card-head">
             <span class="dm-name f0"><span id="dm-f0-name">VANGUARD</span><span class="dm-role-pill" id="dm-f0-role">PLAY</span></span>

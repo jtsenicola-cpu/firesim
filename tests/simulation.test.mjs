@@ -1877,6 +1877,12 @@ test('game modes define Sandbox and Deathmatch with 30-kill objective and HUD sc
   assert.ok(html.includes('30 KILLS'), 'Missing 30-kill objective display in Deathmatch HUD');
   assert.ok(html.includes('id="btn-dm-restart"'), 'Missing Deathmatch restart button');
   assert.ok(html.includes('id="btn-dm-follow"'), 'Missing Deathmatch follow-cam button');
+  assert.ok(html.includes('id="btn-dm-toggle-leaderboard"'), 'Missing Deathmatch hide/show leaderboard button');
+  assert.ok(html.includes('#dm-hud.leaderboard-hidden'), 'Missing collapsed leaderboard styles in index.html');
+  const mainSrc = fs.readFileSync(path.resolve('main.js'), 'utf8');
+  assert.ok(mainSrc.includes("document.getElementById('btn-dm-toggle-leaderboard')"), 'main.js must bind Deathmatch leaderboard toggle button');
+  assert.ok(mainSrc.includes('function setDeathmatchLeaderboardHidden('), 'main.js must define setDeathmatchLeaderboardHidden');
+  assert.ok(mainSrc.includes("classList.toggle('leaderboard-hidden'"), 'main.js must toggle leaderboard-hidden class on Deathmatch HUD');
   // Verify all 7 ground weapon drop buttons exist
   for (const id of [
     'btn-dm-drop-flamer',

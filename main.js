@@ -2935,6 +2935,7 @@ document.getElementById('btn-audio').onclick = () => {
 let gameMode = GAME_MODES.SANDBOX;
 let activeDeathmatch = null;
 let dmFollowCam = true;
+let dmLeaderboardHidden = false;
 const dmVisuals = new DeathmatchVisualManager(scene);
 const structuralBlockById = new Map(structuralBlocks.map((b) => [b.id, b]));
 
@@ -2943,6 +2944,7 @@ const _dmObjectiveEl = document.getElementById('dm-objective');
 const _dmTickerEl = document.getElementById('dm-ticker');
 const _dmJoinBtn = document.getElementById('btn-dm-join');
 const _dmFollowBtn = document.getElementById('btn-dm-follow');
+const _dmToggleLeaderboardBtn = document.getElementById('btn-dm-toggle-leaderboard');
 const _dmCards = [0, 1, 2, 3].map((idx) => ({
   card: document.getElementById(`dm-card-${idx}`),
   name: document.getElementById(`dm-f${idx}-name`),
@@ -3358,6 +3360,21 @@ function setDeathmatchFollowCam(enabled) {
   if (_dmFollowBtn) _dmFollowBtn.classList.toggle('active', dmFollowCam);
 }
 
+function setDeathmatchLeaderboardHidden(hidden) {
+  dmLeaderboardHidden = Boolean(hidden);
+  if (_dmHudEl) {
+    _dmHudEl.classList.toggle('leaderboard-hidden', dmLeaderboardHidden);
+  }
+  if (_dmToggleLeaderboardBtn) {
+    _dmToggleLeaderboardBtn.textContent = dmLeaderboardHidden ? '🏆 Show Leaderboard' : '▲ Hide';
+    _dmToggleLeaderboardBtn.setAttribute('aria-expanded', String(!dmLeaderboardHidden));
+    const label = dmLeaderboardHidden ? 'Show Deathmatch leaderboard' : 'Hide Deathmatch leaderboard';
+    _dmToggleLeaderboardBtn.setAttribute('aria-label', label);
+    _dmToggleLeaderboardBtn.title = label;
+  }
+  return dmLeaderboardHidden;
+}
+
 function formatFighterWeaponBadge(f) {
   if (f.state === 'ko') return f.actionLabel || 'ELIMINATED';
   if (!f.weapon || f.weapon.ammo <= 0) {
@@ -3477,6 +3494,7 @@ function setGameMode(nextMode, options = {}) {
     });
     dmVisuals.attachMatch(activeDeathmatch);
     setDeathmatchFollowCam(options.followCam !== false);
+    setDeathmatchLeaderboardHidden(Boolean(options.leaderboardHidden));
     const pf = getPlayerFighter(activeDeathmatch);
     if (pf) {
       controls.enabled = false;
@@ -3498,6 +3516,7 @@ function setGameMode(nextMode, options = {}) {
     exitDeathmatchPointerLock();
     activeDeathmatch = null;
     dmVisuals.clear();
+    setDeathmatchLeaderboardHidden(false);
     controls.enabled = (tool === 'orbit');
     syncDeathmatchHud(true);
     syncDeathmatchPlayerHud(null);
@@ -4382,6 +4401,9 @@ document.getElementById('btn-dm-drop-rifle')?.addEventListener('click', () => dr
 document.getElementById('btn-dm-drop-grenade')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.GRENADE));
 document.getElementById('btn-dm-drop-sniper')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.SNIPER_RIFLE));
 document.getElementById('btn-dm-restart')?.addEventListener('click', () => startDeathmatchRestart());
+_dmToggleLeaderboardBtn?.addEventListener('click', () => {
+  setDeathmatchLeaderboardHidden(!dmLeaderboardHidden);
+});
 
 // Keyboard controls when fighting in Deathmatch
 window.addEventListener('keydown', (e) => {
@@ -8135,6 +8157,7 @@ window.__firesim = {
         matchNumber: activeDeathmatch.matchNumber,
         killLimit: activeDeathmatch.killLimit,
         playerFighterId: activeDeathmatch.playerFighterId,
+        leaderboardHidden: dmLeaderboardHidden,
         kills: [...activeDeathmatch.kills],
         totalKills: activeDeathmatch.totalKills,
         elapsed: Number(activeDeathmatch.elapsed.toFixed(2)),
@@ -8456,6 +8479,9 @@ window.__firesim = {
   setDeathmatchFollowCam(enabled = true) {
     setDeathmatchFollowCam(enabled);
     return dmFollowCam;
+  },
+  setDeathmatchLeaderboardHidden(hidden = true) {
+    return setDeathmatchLeaderboardHidden(hidden);
   },
   joinDeathmatch(fighterId = 0) {
     const f = joinDeathmatchPlayer(fighterId);
