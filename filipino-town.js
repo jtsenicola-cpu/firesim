@@ -1949,7 +1949,9 @@ export function damageTownPart(townState, idOrObj, partKeyOrId, amount, opts = {
 
   part.hp = Math.max(0, part.hp - amount);
   part.integrity = part.maxHp > 0 ? part.hp / part.maxHp : 0;
-  obj.hitFlash = 1.0;
+  if (reason !== 'fire' && reason !== 'water' && reason !== 'thermal') {
+    obj.hitFlash = 1.0;
+  }
 
   if (reason === 'fire' || reason === 'blast' || reason === 'meteor' || reason === 'explosion') {
     obj.charAmount = Math.min(1.0, obj.charAmount + amount * (reason === 'fire' ? 0.55 : 0.35));
@@ -2253,7 +2255,9 @@ export function damageTownObject(townState, idOrObj, amount, opts = {}) {
   const prevIntegrity = obj.integrity;
   obj.hp = Math.max(0, obj.hp - amount);
   obj.integrity = obj.maxHp > 0 ? obj.hp / obj.maxHp : 0;
-  obj.hitFlash = 1.0;
+  if (reason !== 'fire' && reason !== 'water' && reason !== 'thermal') {
+    obj.hitFlash = 1.0;
+  }
 
   if (reason === 'fire' || reason === 'blast' || reason === 'meteor' || reason === 'explosion') {
     obj.charAmount = Math.min(1.0, obj.charAmount + amount * (reason === 'fire' ? 0.55 : 0.4));

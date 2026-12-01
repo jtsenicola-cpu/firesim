@@ -2434,18 +2434,19 @@ export function buildFilipinoTown(scene, townState = null) {
     // Uprooted dynamic props (jeepney/tricycle/cart/crates/monoblock) are driven directly by Rapier3D physics!
     if (obj.uprooted) return;
 
-    // Progressive structural lean / sag & impact shudder before collapse (skip untouched objects)
+    // Progressive structural lean / sag & kinetic impact shudder (never vibrates from fire alone)
     const dmg = 1 - (obj.integrity ?? 1);
-    const hitShake = (obj.hitFlash ?? 0) * 0.055;
+    const hitShake = (obj.hitFlash ?? 0) * 0.045;
+    const rotShake = hitShake / Math.max(1.0, (obj.fullH ?? obj.h ?? 3) * 0.38);
     const isDisplaced = dmg > 0.002 || hitShake > 0.002 || vis.shudderX !== 0 || vis.shudderZ !== 0;
     if (isDisplaced || vis.wasDisplaced) {
       vis.wasDisplaced = isDisplaced;
       const leanSign = (obj.x >= 0 ? 1 : -1);
       const lean = dmg > 0.15 ? (dmg - 0.15) * 0.08 : 0;
       vis.rootGroup.rotation.set(
-        vis.origRot.x + lean * 0.45 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+        vis.origRot.x + lean * 0.45 + (rotShake > 0.001 ? (Math.random() - 0.5) * rotShake : 0),
         vis.origRot.y,
-        vis.origRot.z + lean * leanSign + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
+        vis.origRot.z + lean * leanSign + (rotShake > 0.001 ? (Math.random() - 0.5) * rotShake : 0)
       );
       vis.rootGroup.position.set(
         vis.origPos.x + vis.shudderX + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
