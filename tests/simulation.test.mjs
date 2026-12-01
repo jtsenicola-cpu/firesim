@@ -3161,20 +3161,25 @@ test('destruction realism: span-based slab support, physical m*g*h impact, later
   applyCollapseImpactDamage({ blocks: [slabHeavy], targetFloor: 1, impactPos: { x: 0, y: 2.7, z: 0 }, fallingMass: 700, dropHeight: 5.6 });
   assert.ok(slabHeavy.integrity < slabLight.integrity, 'Heavy high drop should deal significantly more pancake impact damage');
 
-  // Lateral hydrostatic flood pressure weakens & breaks soaked load-bearing wall
+  // Lateral hydrostatic flood pressure weakens & breaks already-damaged masonry wall,
+  // while intact walls and slabs are never destroyed by hose flooding alone
+  const intactWall = { id: 29, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false };
+  const intactSlab = { id: 28, floor: 1, isLoadBearing: false, isSlab: true, materialType: 'timber_slab', integrity: 1.0, destroyed: false };
   const floodWall = { id: 30, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 0.55, destroyed: false };
   const reasons = [];
   for (let i = 0; i < 200; i++) {
     stepStructuralIntegrity({
       dt: 0.1,
-      blocks: [floodWall],
+      blocks: [intactWall, intactSlab, floodWall],
       floorTemps: [22, 22, 22],
       numFloors: 3,
-      floorWaterVolumes: [280, 0, 0],
+      floorWaterVolumes: [350, 350, 0],
       onBlockDestroyed: (_b, reason) => reasons.push(reason)
     });
   }
-  assert.equal(floodWall.destroyed, true, 'Deep floodwater lateral pressure should eventually break a weakened masonry wall');
+  assert.equal(intactWall.destroyed, false, 'Hose flooding alone must not destroy an intact wall');
+  assert.equal(intactSlab.destroyed, false, 'Hose flooding alone must not destroy an intact floor slab');
+  assert.equal(floodWall.destroyed, true, 'Deep floodwater lateral pressure should still break an already-weakened masonry wall');
   assert.ok(reasons.includes('hydrostatic'), 'Failure reason should be hydrostatic');
 
   // Blast load damages & fractures nearby wall

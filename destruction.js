@@ -346,8 +346,8 @@ export function stepStructuralIntegrity({
         onBlockDestroyed(b, 'overload');
       }
     }
-    // Lateral hydrostatic wall failure under deep floodwater (releases dam-break surge)
-    if (!b.destroyed && !b.collapsing && lateralHydroStress > 0.32 && (b.integrity < 0.78 || lateralHydroStress > 0.62)) {
+    // Lateral hydrostatic wall failure under deep floodwater (only on already-damaged walls; hose flood alone cannot break intact walls)
+    if (!b.destroyed && !b.collapsing && lateralHydroStress > 0.32 && b.integrity < 0.72) {
       const wallHydroDmg = (lateralHydroStress - 0.28) * 0.085 * (1.0 + (b.moisture ?? 0) * 0.65) * dt;
       if (damageBlock(b, wallHydroDmg) && onBlockDestroyed) {
         onBlockDestroyed(b, 'hydrostatic');
