@@ -9,7 +9,6 @@
  */
 
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
@@ -1846,77 +1845,124 @@ export function buildFilipinoTown(scene, townState = null) {
   const _charColor = new THREE.Color(0x1b1917);
 
   /**
+   * Zero-dependency non-indexed BufferGeometry merger (avoids external three/examples/jsm
+   * subpath imports so Vite dev server, HMR, and production builds all work reliably).
+   */
+  function mergeNonIndexedGeometries(geoms) {
+    let totalVerts = 0;
+    const includeUv = geoms.every((g) => Boolean(g.attributes.uv));
+    for (let i = 0; i < geoms.length; i++) {
+      const pos = geoms[i].attributes.position;
+      if (!pos) return null;
+      totalVerts += pos.count;
+    }
+    if (totalVerts === 0) return null;
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const uvs = includeUv ? new Float32Array(totalVerts * 2) : null;
+    let vOff = 0;
+    for (let i = 0; i < geoms.length; i++) {
+      const g = geoms[i];
+      const pos = g.attributes.position;
+      const norm = g.attributes.normal;
+      const uv = includeUv ? g.attributes.uv : null;
+      const count = pos.count;
+      for (let v = 0; v < count; v++) {
+        const idx3 = (vOff + v) * 3;
+        positions[idx3] = pos.getX(v);
+        positions[idx3 + 1] = pos.getY(v);
+        positions[idx3 + 2] = pos.getZ(v);
+        if (norm) {
+          normals[idx3] = norm.getX(v);
+          normals[idx3 + 1] = norm.getY(v);
+          normals[idx3 + 2] = norm.getZ(v);
+        }
+        if (uvs && uv) {
+          const idx2 = (vOff + v) * 2;
+          uvs[idx2] = uv.getX(v);
+          uvs[idx2 + 1] = uv.getY(v);
+        }
+      }
+      vOff += count;
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    if (uvs) merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    merged.computeBoundingBox();
+    merged.computeBoundingSphere();
+    return merged;
+  }
+
+  /**
    * Batches direct child meshes inside a town object group that share identical
    * (partKey, tier, wreckGroup, material, shadow flags) into a single merged Mesh.
    * Slashes hundreds of draw calls (e.g. Watchtower ~230 -> ~12) while keeping
    * every destructible part, material char state, and wreck group 100% intact.
    */
   function batchStaticMeshesInGroup(rootGroup) {
-    const animatedSet = new Set();
-    for (let i = 0; i < animatedFlags.length; i++) {
-      if (animatedFlags[i]?.mesh) animatedSet.add(animatedFlags[i].mesh);
-    }
-    const buckets = new Map();
-    const children = rootGroup.children;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (!child.isMesh || !child.geometry || !child.material || Array.isArray(child.material)) continue;
-      if (child.children && child.children.length > 0) continue;
-      if (animatedSet.has(child) || child.userData.noMerge) continue;
-      if (!child.geometry.attributes || !child.geometry.attributes.position) continue;
-      const key = `${child.userData.townPartKey || ''}|${child.userData.damageTier || 'core'}|${child.userData.wreckGroup || ''}|${child.material.uuid}|${child.castShadow ? 1 : 0}|${child.receiveShadow ? 1 : 0}`;
-      let arr = buckets.get(key);
-      if (!arr) {
-        arr = [];
-        buckets.set(key, arr);
+    try {
+      const animatedSet = new Set();
+      for (let i = 0; i < animatedFlags.length; i++) {
+        if (animatedFlags[i]?.mesh) animatedSet.add(animatedFlags[i].mesh);
       }
-      arr.push(child);
-    }
+      const buckets = new Map();
+      const children = rootGroup.children;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child.isMesh || !child.geometry || !child.material || Array.isArray(child.material)) continue;
+        if (child.children && child.children.length > 0) continue;
+        if (animatedSet.has(child) || child.userData.noMerge) continue;
+        if (!child.geometry.attributes || !child.geometry.attributes.position) continue;
+        const key = `${child.userData.townPartKey || ''}|${child.userData.damageTier || 'core'}|${child.userData.wreckGroup || ''}|${child.material.uuid}|${child.castShadow ? 1 : 0}|${child.receiveShadow ? 1 : 0}`;
+        let arr = buckets.get(key);
+        if (!arr) {
+          arr = [];
+          buckets.set(key, arr);
+        }
+        arr.push(child);
+      }
 
-    for (const meshes of buckets.values()) {
-      if (meshes.length < 2) continue;
-      const sample = meshes[0];
-      const allHaveUv = meshes.every((m) => Boolean(m.geometry.attributes.uv));
-      const geoms = [];
-      let valid = true;
-      for (let i = 0; i < meshes.length; i++) {
-        const m = meshes[i];
-        m.updateMatrix();
-        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-        if (!g.attributes.normal) g.computeVertexNormals();
-        for (const attrName of Object.keys(g.attributes)) {
-          if (attrName !== 'position' && attrName !== 'normal' && !(allHaveUv && attrName === 'uv')) {
-            g.deleteAttribute(attrName);
+      for (const meshes of buckets.values()) {
+        if (meshes.length < 2) continue;
+        const sample = meshes[0];
+        const geoms = [];
+        let valid = true;
+        for (let i = 0; i < meshes.length; i++) {
+          const m = meshes[i];
+          m.updateMatrix();
+          const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+          if (!g.attributes.normal) g.computeVertexNormals();
+          g.applyMatrix4(m.matrix);
+          if (!g.attributes.position || !g.attributes.normal) {
+            valid = false;
+            g.dispose();
+            break;
           }
+          geoms.push(g);
         }
-        g.applyMatrix4(m.matrix);
-        if (!g.attributes.position || !g.attributes.normal) {
-          valid = false;
-          g.dispose();
-          break;
+        if (!valid || geoms.length < 2) {
+          for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
+          continue;
         }
-        geoms.push(g);
-      }
-      if (!valid || geoms.length < 2) {
+        const merged = mergeNonIndexedGeometries(geoms);
         for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
-        continue;
-      }
-      const merged = mergeGeometries(geoms, false);
-      for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
-      if (!merged) continue;
+        if (!merged) continue;
 
-      const batchedMesh = new THREE.Mesh(merged, sample.material);
-      batchedMesh.castShadow = sample.castShadow;
-      batchedMesh.receiveShadow = sample.receiveShadow;
-      if (sample.userData.townPartKey) batchedMesh.userData.townPartKey = sample.userData.townPartKey;
-      if (sample.userData.damageTier) batchedMesh.userData.damageTier = sample.userData.damageTier;
-      if (sample.userData.wreckGroup) batchedMesh.userData.wreckGroup = sample.userData.wreckGroup;
+        const batchedMesh = new THREE.Mesh(merged, sample.material);
+        batchedMesh.castShadow = sample.castShadow;
+        batchedMesh.receiveShadow = sample.receiveShadow;
+        if (sample.userData.townPartKey) batchedMesh.userData.townPartKey = sample.userData.townPartKey;
+        if (sample.userData.damageTier) batchedMesh.userData.damageTier = sample.userData.damageTier;
+        if (sample.userData.wreckGroup) batchedMesh.userData.wreckGroup = sample.userData.wreckGroup;
 
-      for (let i = 0; i < meshes.length; i++) {
-        rootGroup.remove(meshes[i]);
-        meshes[i].geometry.dispose();
+        for (let i = 0; i < meshes.length; i++) {
+          rootGroup.remove(meshes[i]);
+        }
+        rootGroup.add(batchedMesh);
       }
-      rootGroup.add(batchedMesh);
+    } catch (err) {
+      console.warn('[FilipinoTown] Static mesh batching fallback:', err);
     }
   }
 
