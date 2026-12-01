@@ -37,9 +37,9 @@ import {
   createShockwaveRingMaterial,
   createCraterDecalMaterial
 } from './shaders.js';
-import { stepThermalCompartments, coolCompartmentGas } from './thermal.js';
+import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater } from './thermal.js';
 import { CharField } from './char-field.js';
-import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity } from './destruction.js';
+import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
 import { PhysicsWorld } from './physics.js';
 import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
@@ -542,6 +542,18 @@ for (const house of houses) {
   house.floorTemps = [22, 22, 22];
   house.floorSoot = [0, 0, 0];
   house.floorO2 = [0.21, 0.21, 0.21];
+  house.layerHeights = [FLOOR_HEIGHT, FLOOR_HEIGHT, FLOOR_HEIGHT];
+  house.upperLayerTemps = [22, 22, 22];
+  // Entry door threshold sill on Floor 0: water seeps slowly under door until overtopping 4cm sill
+  if (house.waterFloors && house.waterFloors[0]) {
+    house.waterFloors[0].setThresholdRect(
+      house.offsetX + 2.45,
+      house.offsetX + 3.70,
+      house.offsetZ + 2.35,
+      house.offsetZ + 2.85,
+      0.04
+    );
+  }
   house.fireLightIntensities = [0, 0, 0];
   house.fireLightPositions = [
     new THREE.Vector3(house.offsetX, 1.2, house.offsetZ),
@@ -5532,7 +5544,13 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
             item.fallen = true;
           }
           if (item.burning || item.temp > 120) {
-            item.temp -= 55 * dtScale;
+            const waterKg = (0.14 + pressureNorm * 0.14) * dtScale;
+            suppressItemWithWater({
+              item,
+              waterKg,
+              floorTemps: targetHouse ? targetHouse.floorTemps : null,
+              floorO2: targetHouse ? targetHouse.floorO2 : null
+            });
             audio.playSteamHiss();
             spawnParticle(
               'steam',
@@ -5543,7 +5561,6 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
               1.0,
               item.houseIndex
             );
-            if (item.temp < 145) item.burning = false;
           }
         }
       }
@@ -5738,6 +5755,15 @@ function triggerBackdraftShockwave(winPos, floor, outwardDir = null, houseIndex 
   audio.playBackdraftBoom();
   addCameraShake(0.75);
   physics.applyImpulseAtPoint(winPos, 3.6, 2.5, 0.45);
+  // Backdraft overpressure wave stresses & can fracture nearby weakened walls
+  applyBlastLoadToBlocks({
+    blocks: house.structuralBlocks,
+    origin: winPos,
+    radius: 3.4,
+    peakPressure: 0.34,
+    floor,
+    onBlockDestroyed: (b, reason) => spawnBlockFracture(b, winPos, outwardDir, reason)
+  });
   const out = outwardDir ? outwardDir.clone().normalize() : new THREE.Vector3(0, 0.2, -1);
   for (let i = 0; i < 18; i++) {
     const jetSpeed = 2.0 + Math.random() * 2.8;
@@ -7379,6 +7405,9 @@ function stepSimulation(dt, elapsed) {
       floorTemps: house.floorTemps,
       floorSoot: house.floorSoot,
       floorO2: house.floorO2,
+      layerHeights: house.layerHeights,
+      upperLayerTemps: house.upperLayerTemps,
+      floorHeight: FLOOR_HEIGHT,
       windows: house.windows,
       breachedCeiling,
       wallVentFactor,
@@ -7697,6 +7726,20 @@ function stepSimulation(dt, elapsed) {
         }
       }
 
+      // Porous materials (rugs, sofas, cardboard) absorb standing water, lowering pooled volume & gaining weight
+      if (itemInHouse && inFloorWater && (item.absorbency ?? 0) > 0.05 && item.wetness < 0.98) {
+        const absorbCap = item.absorbency * 0.018 * dt;
+        const soaked = house.waterFloors[item.floor].absorbAt(
+          item.group.position.x,
+          item.group.position.z,
+          0.55,
+          absorbCap
+        );
+        if (soaked > 0) {
+          item.wetness = Math.min(1.0, item.wetness + soaked * 6.0);
+        }
+      }
+
       // Boil-off steam when floodwater meets hot embers
       if (inFloorWater && (item.burning || item.temp > 130)) {
         item.temp = Math.max(65, item.temp - dt * 140);
@@ -7951,6 +7994,14 @@ function stepSimulation(dt, elapsed) {
       blockHeatExposure: _blockHeatMap,
       onBlockDestroyed: (block, reason) => {
         spawnBlockFracture(block, null, null, reason);
+        // Dam-break water surge when a flood-loaded wall fails under hydrostatic pressure
+        if (reason === 'hydrostatic' && block.isLoadBearing && house.waterFloors[block.floor]) {
+          const bp = block.origPos ?? block.mesh.position;
+          const outX = bp.x - house.offsetX;
+          const outZ = bp.z - house.offsetZ;
+          house.waterFloors[block.floor].triggerDamBreak(bp.x, bp.z, outX, outZ, 1.8, 2.2);
+          addCameraShake(0.35);
+        }
       },
       onFloorCollapse: (f, isFullFloor = true) => {
         audio.playCollapseRumble();
@@ -8187,12 +8238,16 @@ function stepSimulation(dt, elapsed) {
         }
         spawnDustBurst(hitPos, hitFloor, 7, 1.15, 2.2);
 
-        // Apply pancake impact load to an intact slab on hitFloor (for floor 1 or 2) in the same house
+        // Apply pancake impact load to an intact slab on hitFloor using physical falling mass & drop height (E = m*g*h)
         if (hitFloor >= 1 && impactHouse) {
+          const slabMass = impact.tag.isRoof ? 680 : 340;
+          const dropH = Math.max(1.2, (impact.downwardStop * impact.downwardStop) / (2 * 9.81));
           applyCollapseImpactDamage({
             blocks: impactHouse.structuralBlocks,
             targetFloor: hitFloor,
             impactPos: impact.pos,
+            fallingMass: slabMass,
+            dropHeight: dropH,
             impactEnergy: Math.min(3.0, impact.energy * 0.04 + impact.downwardStop * 0.25),
             onBlockDestroyed: (b, reason) => spawnBlockFracture(b, hitPos, null, reason)
           });

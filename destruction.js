@@ -8,6 +8,7 @@ export const COLLAPSE_HEAT_THRESHOLD = 460;
 export const SUPPORT_RATIO_THRESHOLD = 0.42;
 export const LOCAL_SUPPORT_SPAN = 3.8;
 export const DIRECT_WALL_SPAN = 0.75;
+export const CANTILEVER_MAX_SPAN = 1.25;
 
 const LOCAL_SUPPORT_SPAN_SQ = LOCAL_SUPPORT_SPAN * LOCAL_SUPPORT_SPAN;
 const DIRECT_WALL_SPAN_SQ = DIRECT_WALL_SPAN * DIRECT_WALL_SPAN;
@@ -20,13 +21,12 @@ const MATERIAL_THERMAL_MULT = {
 
 /**
  * Residual structural integrity floor under fire/thermal exposure alone.
- * Compartment and localized fire chars, cracks, and weakens supports down to
- * their structural core (making them far easier to breach or overload), but
- * fire alone is never enough to destroy intact supports and topple a floor.
+ * Masonry walls and concrete roofs char/crack down to their structural core and hold,
+ * while timber floor slabs can burn all the way through (0.0) under prolonged extreme fire.
  */
 export const MIN_THERMAL_INTEGRITY = {
   plaster_masonry: 0.50,
-  timber_slab: 0.48,
+  timber_slab: 0.0,
   concrete_roof: 0.60
 };
 
@@ -47,6 +47,7 @@ export function damageBlock(block, amount) {
 /**
  * Applies downward impact damage from a collapsing upper slab/debris mass onto
  * intact slabs directly below (progressive pancake collapse).
+ * Supports physical E = m * g * h when fallingMass (kg) and dropHeight (m) are supplied.
  * Returns array of blocks that fractured immediately from the impact.
  */
 export function applyCollapseImpactDamage({
@@ -54,10 +55,16 @@ export function applyCollapseImpactDamage({
   targetFloor,
   impactPos,
   impactEnergy = 1.0,
+  fallingMass = null,
+  dropHeight = null,
   radius = 3.2,
   onBlockDestroyed
 }) {
-  if (!blocks || targetFloor <= 0 || impactEnergy <= 0) return [];
+  const physicalEnergy = (fallingMass != null && dropHeight != null && fallingMass > 0 && dropHeight > 0)
+    ? (fallingMass * 9.81 * dropHeight) / 4200.0
+    : impactEnergy;
+  const effEnergy = Math.max(0, physicalEnergy);
+  if (!blocks || targetFloor <= 0 || effEnergy <= 0) return [];
   const destroyed = [];
   const radiusSq = radius * radius;
   for (let i = 0; i < blocks.length; i++) {
@@ -74,8 +81,8 @@ export function applyCollapseImpactDamage({
       if (distSq > radiusSq) continue;
       falloff = 1.0 - Math.sqrt(distSq) / radius;
     }
-    const weaknessMult = 1.0 + (1.0 - b.integrity) * 1.35;
-    const dmg = Math.min(0.85, impactEnergy * 0.24 * falloff * weaknessMult);
+    const weaknessMult = 1.0 + (1.0 - b.integrity) * 1.35 + (b.moisture ?? 0) * 0.35;
+    const dmg = Math.min(0.92, effEnergy * 0.24 * falloff * weaknessMult);
     if (dmg > 0.01) {
       b.impactStress = Math.min(1.0, (b.impactStress ?? 0) + dmg * 1.4);
       if (damageBlock(b, dmg)) {
@@ -85,6 +92,91 @@ export function applyCollapseImpactDamage({
     }
   }
   return destroyed;
+}
+
+/**
+ * Applies lateral blast overpressure (backdraft, BLEVE, RPG) to structural walls and slabs.
+ * Returns array of blocks fractured by the blast wave.
+ */
+export function applyBlastLoadToBlocks({
+  blocks,
+  origin,
+  radius = 3.2,
+  peakPressure = 0.45,
+  floor = null,
+  onBlockDestroyed
+}) {
+  if (!blocks || !origin || peakPressure <= 0 || radius <= 0) return [];
+  const destroyed = [];
+  const rSq = radius * radius;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.destroyed || b.collapsing) continue;
+    if (floor != null && b.floor !== floor) continue;
+    const bp = b.origPos ?? b.mesh?.position;
+    if (!bp) continue;
+    const dx = bp.x - origin.x;
+    const dy = bp.y - origin.y;
+    const dz = bp.z - origin.z;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (dSq > rSq) continue;
+    const falloff = 1.0 - Math.sqrt(dSq) / radius;
+    const slabMult = b.isSlab ? 0.65 : 1.0;
+    const moistureMult = 1.0 + (b.moisture ?? 0) * 0.3;
+    const dmg = peakPressure * falloff * falloff * slabMult * moistureMult;
+    if (dmg > 0.01) {
+      b.impactStress = Math.min(1.0, (b.impactStress ?? 0) + dmg * 1.5);
+      if (damageBlock(b, dmg)) {
+        destroyed.push(b);
+        if (onBlockDestroyed) onBlockDestroyed(b, 'blast');
+      }
+    }
+  }
+  return destroyed;
+}
+
+/**
+ * Evaluates span-based slab support against intact load-bearing walls below:
+ * - Spanning: supported on opposite sides along X or Z (low sag, full support)
+ * - Cantilever: supported on one side within CANTILEVER_MAX_SPAN from center (higher sag)
+ * - Unsupported: no spanning support and overhang exceeds CANTILEVER_MAX_SPAN
+ */
+export function evaluateSlabSupport(slab, intactWalls) {
+  const sPos = slab.origPos ?? slab.mesh?.position;
+  if (!sPos || !intactWalls || intactWalls.length === 0) {
+    return { supported: false, mode: 'unsupported', spanRatio: 1.0 };
+  }
+  const halfW = (slab.width ?? 2.0) * 0.5;
+  const halfD = (slab.depth ?? 2.0) * 0.5;
+  let hasLeft = false;
+  let hasRight = false;
+  let hasBack = false;
+  let hasFront = false;
+  let nearestEdgeDist = Infinity;
+
+  for (let k = 0; k < intactWalls.length; k++) {
+    const wp = intactWalls[k];
+    const dx = wp.x - sPos.x;
+    const dz = wp.z - sPos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > LOCAL_SUPPORT_SPAN + Math.max(halfW, halfD) * 0.5) continue;
+    if (dist < nearestEdgeDist) nearestEdgeDist = dist;
+    if (dx <= -0.35 && Math.abs(dz) <= halfD + 1.2) hasLeft = true;
+    if (dx >= 0.35 && Math.abs(dz) <= halfD + 1.2) hasRight = true;
+    if (dz <= -0.35 && Math.abs(dx) <= halfW + 1.2) hasBack = true;
+    if (dz >= 0.35 && Math.abs(dx) <= halfW + 1.2) hasFront = true;
+  }
+
+  if ((hasLeft && hasRight) || (hasBack && hasFront)) {
+    const spanRatio = Math.min(1.0, Math.max(halfW, halfD) / 4.2);
+    return { supported: true, mode: 'spanning', spanRatio };
+  }
+  // Single-side cantilever only holds if the slab overhang is short
+  const overhang = Math.max(0, nearestEdgeDist - Math.min(halfW, halfD) * 0.35);
+  if (nearestEdgeDist <= LOCAL_SUPPORT_SPAN && overhang <= CANTILEVER_MAX_SPAN + Math.min(halfW, halfD) * 0.55) {
+    return { supported: true, mode: 'cantilever', spanRatio: Math.min(1.0, 0.55 + overhang * 0.28) };
+  }
+  return { supported: false, mode: 'unsupported', spanRatio: 1.0 };
 }
 
 /**
@@ -190,9 +282,30 @@ export function stepStructuralIntegrity({
     const effRatio = baseCap > 0 ? Math.max(0.15, effectiveSupport[supportFloor] / baseCap) : 1.0;
     const deadLoadRatio = floorDeadLoad[b.floor] / (1.0 + ((numFloors - 1) - b.floor) * 0.85);
     const overloadFactor = Math.max(0, (1.0 / effRatio) - 1.0);
+    const waterVolOnFloor = floorWaterVolumes ? Math.max(0, floorWaterVolumes[b.floor] ?? 0) : 0;
     const waterSurcharge = floorWaterVolumes && b.isSlab && !b.isRoof
-      ? Math.min(0.65, Math.max(0, floorWaterVolumes[b.floor] ?? 0) * 0.0045)
+      ? Math.min(0.65, waterVolOnFloor * 0.0045)
       : 0;
+
+    // Lateral hydrostatic wall pressure scales quadratically with standing flood depth (P ∝ h^2)
+    const approxWaterDepth = Math.min(2.6, waterVolOnFloor / 140.0);
+    const lateralHydroStress = (b.isLoadBearing && !b.isSlab && approxWaterDepth > 0.12)
+      ? Math.min(0.85, approxWaterDepth * approxWaterDepth * 0.34)
+      : 0;
+
+    // Water-weakened materials: soaked plaster masonry & timber slabs gradually lose strength
+    const isPorousStruct = !b.isRoof && (b.materialType === 'plaster_masonry' || b.materialType === 'timber_slab' || b.isSlab);
+    if (isPorousStruct) {
+      const prevMoisture = b.moisture ?? 0;
+      if (approxWaterDepth > 0.04) {
+        b.moisture = Math.min(1.0, prevMoisture + dt * Math.min(0.18, approxWaterDepth * 0.14));
+      } else if (prevMoisture > 0) {
+        const drySpeed = 0.012 + Math.max(0, (floorTemps[b.floor] ?? 22) - 25) * 0.0004;
+        b.moisture = Math.max(0, prevMoisture - dt * drySpeed);
+      }
+    }
+    const moistureWeakness = (b.moisture ?? 0) * 0.22;
+
     const decayImpact = Math.max(0, (b.impactStress ?? 0) - dt * 0.25);
     b.impactStress = decayImpact;
 
@@ -201,6 +314,8 @@ export function stepStructuralIntegrity({
       overloadFactor * 0.55 * deadLoadRatio +
       (1.0 - b.integrity) * 0.72 +
       waterSurcharge +
+      lateralHydroStress +
+      moistureWeakness +
       decayImpact * 0.5
     );
     b.stress = computedStress;
@@ -215,18 +330,27 @@ export function stepStructuralIntegrity({
     if (!b.collapsing && temp > COLLAPSE_HEAT_THRESHOLD) {
       if (b.integrity > minThermalIntegrity) {
         const stressAccel = 1.0 + computedStress * 0.85;
-        const heatDamage = ((temp - COLLAPSE_HEAT_THRESHOLD) / 360) * 0.045 * matMult * stressAccel * dt;
+        // Timber slabs burn through more slowly once charred into their structural core (< 0.48)
+        const coreBurnRate = (b.isSlab && !b.isRoof && b.integrity < 0.48) ? 0.38 : 1.0;
+        const heatDamage = ((temp - COLLAPSE_HEAT_THRESHOLD) / 360) * 0.045 * matMult * stressAccel * coreBurnRate * dt;
         const cappedDamage = Math.min(heatDamage, b.integrity - minThermalIntegrity);
         if (cappedDamage > 0 && damageBlock(b, cappedDamage) && onBlockDestroyed) {
           onBlockDestroyed(b, 'thermal');
         }
       }
     }
-    // Independent check: heavily flooded + damaged upper slabs still suffer hydrostatic overload even in hot rooms
+    // Independent check: heavily flooded + damaged upper slabs suffer hydrostatic overload
     if (!b.destroyed && !b.collapsing && waterSurcharge > 0.35 && b.integrity < 0.75) {
-      const hydroDamage = (waterSurcharge - 0.35) * 0.06 * dt;
+      const hydroDamage = (waterSurcharge - 0.35) * 0.06 * (1.0 + (b.moisture ?? 0) * 0.5) * dt;
       if (damageBlock(b, hydroDamage) && onBlockDestroyed) {
         onBlockDestroyed(b, 'overload');
+      }
+    }
+    // Lateral hydrostatic wall failure under deep floodwater (releases dam-break surge)
+    if (!b.destroyed && !b.collapsing && lateralHydroStress > 0.32 && (b.integrity < 0.78 || lateralHydroStress > 0.62)) {
+      const wallHydroDmg = (lateralHydroStress - 0.28) * 0.085 * (1.0 + (b.moisture ?? 0) * 0.65) * dt;
+      if (damageBlock(b, wallHydroDmg) && onBlockDestroyed) {
+        onBlockDestroyed(b, 'hydrostatic');
       }
     }
 
@@ -330,6 +454,17 @@ export function stepStructuralIntegrity({
           }
           if (distSq <= LOCAL_SUPPORT_SPAN_SQ) {
             hasLocalSupport = true;
+          }
+        }
+        // Span-based slab support check: wide slabs need spanning support on opposite sides or short cantilever
+        if (b.isSlab && !b.isRoof && b.floor === f + 1 && b.width && b.depth && intactWallsOnF.length > 0) {
+          const spanEval = evaluateSlabSupport(b, intactWallsOnF);
+          b.supportMode = spanEval.mode;
+          if (spanEval.mode === 'cantilever') {
+            b.sagAmount = Math.max(b.sagAmount ?? 0, Math.min(0.75, spanEval.spanRatio * 0.55));
+          }
+          if (!spanEval.supported) {
+            hasLocalSupport = false;
           }
         }
         if (hasLocalSupport && b.isLoadBearing && !hasDirectWallBelow) {

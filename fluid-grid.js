@@ -32,6 +32,7 @@ export class WaterGrid {
     this._prevH = new Float32Array(count);
     this.breached = new Uint8Array(count);
     this.blocked = new Uint8Array(count);
+    this.threshold = new Float32Array(count); // Door threshold sill height (m); slow under-door seep below sill
     this.edgeOpen = new Uint8Array(count);
     this.openEdges = { left: false, right: false, back: false, front: false };
     this.spillPoints = [];
@@ -453,6 +454,90 @@ export class WaterGrid {
     this.blocked.fill(0);
   }
 
+  clearThresholds() {
+    this.threshold.fill(0);
+  }
+
+  setThresholdRect(minX, maxX, minZ, maxZ, sillHeight = 0.04) {
+    const val = Math.max(0, sillHeight);
+    for (let z = 0; z < this.nz; z++) {
+      const wz = this._cellWz[z];
+      if (wz < minZ || wz > maxZ) continue;
+      for (let x = 0; x < this.nx; x++) {
+        const wx = this._cellWx[x];
+        if (wx >= minX && wx <= maxX) {
+          this.threshold[z * this.nx + x] = val;
+        }
+      }
+    }
+  }
+
+  /**
+   * Absorbs standing water from cells within radius into a porous material (rugs, sofas, cardboard).
+   * Returns total grid height-units absorbed so callers can convert to waterlogged mass.
+   */
+  absorbAt(worldX, worldZ, radius = 0.5, maxAmount = 0.01) {
+    if (maxAmount <= 0 || radius <= 0 || !this._hasWater) return 0;
+    const nx = this.nx;
+    const nz = this.nz;
+    const rSq = radius * radius;
+    let available = 0;
+    const indices = [];
+    for (let z = 0; z < nz; z++) {
+      const dz = this._cellWz[z] - worldZ;
+      if (dz * dz > rSq) continue;
+      const row = z * nx;
+      for (let x = 0; x < nx; x++) {
+        const dx = this._cellWx[x] - worldX;
+        if (dx * dx + dz * dz > rSq) continue;
+        const idx = row + x;
+        const h = this.h[idx];
+        if (h > 0.001) {
+          available += h;
+          indices.push(idx);
+        }
+      }
+    }
+    if (available <= 0 || indices.length === 0) return 0;
+    const take = Math.min(maxAmount, available * 0.5);
+    const ratio = take / available;
+    let absorbed = 0;
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k];
+      const delta = this.h[idx] * ratio;
+      this.h[idx] = Math.max(0, this.h[idx] - delta);
+      absorbed += delta;
+    }
+    return absorbed;
+  }
+
+  /**
+   * Triggers a directional dam-break surge wave and foam burst when a flood-loaded wall fails.
+   */
+  triggerDamBreak(worldX, worldZ, dirX, dirZ, radius = 1.4, strength = 1.6) {
+    if (!this._hasWater) return;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const ndx = dirX / len;
+    const ndz = dirZ / len;
+    this.addSplashImpulse(worldX, worldZ, strength, radius, ndx, ndz);
+    const rSq = radius * radius;
+    for (let z = 0; z < this.nz; z++) {
+      const dz = this._cellWz[z] - worldZ;
+      if (dz * dz > rSq) continue;
+      const row = z * this.nx;
+      for (let x = 0; x < this.nx; x++) {
+        const dx = this._cellWx[x] - worldX;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > rSq) continue;
+        const idx = row + x;
+        if (this.h[idx] > 0.005) {
+          const falloff = 1.0 - Math.sqrt(dSq) / radius;
+          this.foam[idx] = Math.min(1.0, this.foam[idx] + falloff * 0.85);
+        }
+      }
+    }
+  }
+
   setObstacleRect(minX, maxX, minZ, maxZ, isBlocked = true) {
     const val = isBlocked ? 1 : 0;
     for (let z = 0; z < this.nz; z++) {
@@ -599,6 +684,7 @@ export class WaterGrid {
     const foamArr = this.foam;
     const wetArr = this.wetness;
     const blocked = this.blocked;
+    const threshold = this.threshold;
     const breached = this.breached;
     const edgeOpen = this.edgeOpen;
     const cellWx = this._cellWx;
@@ -648,9 +734,12 @@ export class WaterGrid {
               if (donorH > tensionMin) {
                 const t = Math.min(1.0, (donorH - tensionMin) * invTensionSpan);
                 const mob = t * t * (3.0 - 2.0 * t);
+                // Door threshold sill: slow under-door gap seep below sill, full flow once overtopped
+                const sillR = threshold[i] > threshold[i + 1] ? threshold[i] : threshold[i + 1];
+                const sillMult = (sillR > 0 && donorH <= sillR) ? 0.14 : 1.0;
                 // Depth-aware wave acceleration (shallow-water celerity scales with depth)
                 const depthScale = 0.78 + 0.44 * Math.min(1.0, avgH * 4.5);
-                fluxR[i] = fR * damp + subDt * pipeAccelX * depthScale * dhR * mob;
+                fluxR[i] = fR * damp + subDt * pipeAccelX * depthScale * dhR * mob * sillMult;
               } else {
                 const nf = fR * damp * 0.65;
                 fluxR[i] = Math.abs(nf) < 1e-8 ? 0 : nf;
@@ -675,8 +764,10 @@ export class WaterGrid {
               if (donorH > tensionMin) {
                 const t = Math.min(1.0, (donorH - tensionMin) * invTensionSpan);
                 const mob = t * t * (3.0 - 2.0 * t);
+                const sillD = threshold[i] > threshold[i + nx] ? threshold[i] : threshold[i + nx];
+                const sillMult = (sillD > 0 && donorH <= sillD) ? 0.14 : 1.0;
                 const depthScale = 0.78 + 0.44 * Math.min(1.0, avgH * 4.5);
-                fluxD[i] = fD * damp + subDt * pipeAccelZ * depthScale * dhD * mob;
+                fluxD[i] = fD * damp + subDt * pipeAccelZ * depthScale * dhD * mob * sillMult;
               } else {
                 const nf = fD * damp * 0.65;
                 fluxD[i] = Math.abs(nf) < 1e-8 ? 0 : nf;

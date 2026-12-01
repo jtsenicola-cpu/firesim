@@ -7,6 +7,94 @@
 export const AMBIENT_TEMP = 22;
 export const AMBIENT_O2 = 0.21;
 export const FLASHOVER_TEMP = 480;
+export const UPPER_LAYER_FLASHOVER_TEMP = 600;
+export const WATER_LATENT_HEAT_KJ_KG = 2260;
+
+const AMBIENT_K = AMBIENT_TEMP + 273.15;
+const AMBIENT_K4 = AMBIENT_K * AMBIENT_K * AMBIENT_K * AMBIENT_K;
+const REF_FLAME_K = 600 + 273.15;
+const REF_FLAME_K4 = REF_FLAME_K * REF_FLAME_K * REF_FLAME_K * REF_FLAME_K - AMBIENT_K4;
+
+/**
+ * Returns thermal inertia factor for an item (thin fuels heat/ignite fast; thick oak/metal heat slowly).
+ */
+export function getItemThermalInertia(item) {
+  if (item.thermalInertia != null) return Math.max(0.35, item.thermalInertia);
+  const mat = item.materialType;
+  if (mat === 'cardboard' || mat === 'fabric') return 0.62;
+  if (mat === 'metal' || mat === 'ceramic') return 1.45;
+  const name = item.name ?? '';
+  if (/Magazine|Box|Rug|Runner|Mat|Poster|Painting|Beanbag/i.test(name)) return 0.65;
+  if (/Oak|Workbench|Dresser|Desk|Table/i.test(name)) return 1.32;
+  return 1.0;
+}
+
+/**
+ * Computes normalized Stefan-Boltzmann radiative power (T^4 - T_amb^4).
+ */
+export function computeRadiativePower(tempC) {
+  const tk = Math.max(AMBIENT_K, tempC + 273.15);
+  const tk4 = tk * tk * tk * tk;
+  return Math.max(0, (tk4 - AMBIENT_K4) / REF_FLAME_K4);
+}
+
+/**
+ * Computes realistic fire growth -> steady peak -> smoldering decay HRR curve multiplier.
+ */
+export function computeBurnCurveMultiplier(item) {
+  const fuel = Math.max(0, Math.min(1, item.fuel ?? 1));
+  const burnTime = item.burnTime ?? 4.0;
+  // Incipient t^2 growth ramp during initial seconds
+  const growth = Math.min(1.0, 0.72 + 0.28 * Math.min(1.0, (burnTime / 3.5) * (burnTime / 3.5)));
+  // Steady peak then decay as fuel depletes below 0.28
+  const decay = fuel < 0.28 ? (0.25 + 0.75 * (fuel / 0.28)) : (fuel > 0.75 ? 1.08 : 1.15);
+  return growth * decay;
+}
+
+/**
+ * Suppresses a burning/hot item using water's latent heat of vaporization (2260 kJ/kg).
+ * Vaporized steam cools the compartment gas and displaces oxygen; hot charred fuel retains
+ * an emberCore that can rekindle if it dries out before cooling below smoldering threshold.
+ */
+export function suppressItemWithWater({
+  item,
+  waterKg = 0.25,
+  floorTemps = null,
+  floorO2 = null
+}) {
+  if (!item || waterKg <= 0) return { steamKg: 0, tempDrop: 0 };
+  const excessTemp = Math.max(0, (item.temp ?? AMBIENT_TEMP) - 95);
+  const boilFraction = excessTemp > 0 ? Math.min(1.0, excessTemp / 240) : 0;
+  const steamKg = waterKg * boilFraction;
+  // Energy absorbed by vaporizing water (kJ) + sensible heating of liquid water
+  const absorbedKJ = steamKg * WATER_LATENT_HEAT_KJ_KG + waterKg * (1.0 - boilFraction) * 320;
+  const thermalMassKJPerC = 6.8 * getItemThermalInertia(item);
+  const tempDrop = Math.min(Math.max(0, (item.temp ?? AMBIENT_TEMP) - AMBIENT_TEMP), absorbedKJ / thermalMassKJPerC);
+
+  if (item.burning && item.fuel > 0.08 && item.temp > 260) {
+    item.emberCore = Math.max(item.emberCore ?? 0, Math.min(1.0, (item.temp - 200) / 500));
+  }
+  item.temp = Math.max(AMBIENT_TEMP, (item.temp ?? AMBIENT_TEMP) - tempDrop);
+  item.wetness = Math.min(1.0, (item.wetness ?? 0) + waterKg * 0.36);
+  if (item.temp < 145) {
+    item.burning = false;
+  }
+  if (item.temp < 110) {
+    item.emberCore = Math.max(0, (item.emberCore ?? 0) - waterKg * 0.65);
+  }
+
+  const f = item.floor ?? 0;
+  if (steamKg > 0) {
+    if (floorTemps && f >= 0 && f < floorTemps.length) {
+      coolCompartmentGas(floorTemps, f, Math.min(1.5, steamKg * 2.4));
+    }
+    // Steam expansion (~1700x volume) temporarily displaces oxygen in the compartment
+    if (floorO2 && f >= 0 && f < floorO2.length) {
+      floorO2[f] = Math.max(0.06, floorO2[f] - Math.min(0.025, steamKg * 0.022));
+    }
+  }
+  return { steamKg, tempDrop };
+}
 
 /**
  * Cools a compartment's hot upper gas layer directly when water spray vaporizes into steam.
@@ -31,6 +119,9 @@ export function stepThermalCompartments({
   floorTemps,
   floorSoot,
   floorO2 = [AMBIENT_O2, AMBIENT_O2, AMBIENT_O2],
+  layerHeights = null,
+  upperLayerTemps = null,
+  floorHeight = 2.8,
   windows,
   breachedCeiling = null,
   wallVentFactor = null,
@@ -53,7 +144,7 @@ export function stepThermalCompartments({
   if (!isActive) {
     for (let i = 0; i < flammables.length; i++) {
       const it = flammables[i];
-      if (it.burning || it.temp > AMBIENT_TEMP + 0.2) {
+      if (it.burning || it.temp > AMBIENT_TEMP + 0.2 || (it.emberCore ?? 0) > 0.05) {
         isActive = true;
         break;
       }
@@ -61,7 +152,7 @@ export function stepThermalCompartments({
   }
   if (!isActive) return fireCounts;
 
-  const RADIATIVE_RANGE = 2.65;
+  const RADIATIVE_RANGE = 2.75;
   const RADIATIVE_RANGE_SQ = RADIATIVE_RANGE * RADIATIVE_RANGE;
   const BLEVE_RANGE = 2.9;
   const BLEVE_RANGE_SQ = BLEVE_RANGE * BLEVE_RANGE;
@@ -121,17 +212,20 @@ export function stepThermalCompartments({
 
     if (item.burning && item.fuel > 0) {
       fireCounts[f]++;
-      const heatOutput = (1.0 - item.wetness * 0.55) * o2Factor * heatYieldMult;
-      item.fuel = Math.max(0, item.fuel - dt * 0.024 * burnRateMult * (1.0 - item.wetness * 0.55) * o2Factor);
-      item.temp = Math.min(890, item.temp + dt * 60 * heatOutput);
+      item.burnTime = (item.burnTime ?? 0) + dt;
+      const curveMult = computeBurnCurveMultiplier(item);
+      const heatOutput = (1.0 - item.wetness * 0.55) * o2Factor * heatYieldMult * curveMult;
+      item.fuel = Math.max(0, item.fuel - dt * 0.024 * burnRateMult * Math.min(1.0, curveMult) * (1.0 - item.wetness * 0.55) * o2Factor);
+      item.temp = Math.min(890, item.temp + dt * 62 * heatOutput);
+      item.emberCore = Math.min(1.0, (item.emberCore ?? 0) + dt * 0.08 * o2Factor);
       floorTemps[f] = Math.min(820, floorTemps[f] + dt * 24 * heatOutput);
-      floorSoot[f] = Math.min(1.0, floorSoot[f] + dt * 0.045 * sootYieldMult);
+      floorSoot[f] = Math.min(1.0, floorSoot[f] + dt * 0.045 * sootYieldMult * curveMult);
       floorO2[f] = Math.max(0.06, o2 - dt * 0.0085 * heatOutput);
 
-      // Emitter-temperature-aware radiative + convective heat transfer to nearby dry combustibles
+      // Stefan-Boltzmann (T^4 / d^2) radiative + convective heat transfer to nearby dry combustibles
       const posA = getPos(item);
-      const emitterTempFactor = Math.max(0.68, Math.min(1.22, (item.temp - 80) / 480));
-      const yieldScale = Math.min(1.35, 0.75 + 0.25 * heatYieldMult) * emitterTempFactor;
+      const radPower = Math.max(0.25, Math.min(3.2, computeRadiativePower(item.temp)));
+      const yieldScale = Math.min(1.4, 0.72 + 0.28 * heatYieldMult) * radPower * curveMult;
 
       for (let j = 0; j < flammables.length; j++) {
         if (i === j) continue;
@@ -148,11 +242,11 @@ export function stepThermalCompartments({
         const dz = posA.z - posB.z;
         const distSq = dx * dx + dy * dy + dz * dz;
         if (distSq < RADIATIVE_RANGE_SQ) {
-          const dist = Math.sqrt(distSq);
           const dryFactor = 1.0 - other.wetness;
-          const upwardBoost = posB.y > posA.y + 0.25 ? 1.38 : 1.0;
-          const flux = (46 / Math.max(0.55, dist)) * yieldScale;
-          other.temp += dt * flux * dryFactor * upwardBoost * o2Factor;
+          const upwardBoost = posB.y > posA.y + 0.25 ? 1.42 : 1.0;
+          const invInertia = 1.0 / getItemThermalInertia(other);
+          const flux = (52 / (0.38 + distSq * 0.62)) * yieldScale;
+          other.temp += dt * flux * dryFactor * upwardBoost * o2Factor * invInertia;
           if (other.temp >= (other.ignitionTemp ?? 260)) {
             other.burning = true;
             if (onIgnite) onIgnite(other);
@@ -162,11 +256,38 @@ export function stepThermalCompartments({
 
       if (item.fuel <= 0) item.burning = false;
     } else if (!item.burning) {
-      // Ambient cooling + upper-layer radiant preheating (flashover above FLASHOVER_TEMP)
+      // Ember rekindling: hot charred fuel that dries out with enough O2 can flare back into flame
+      if ((item.emberCore ?? 0) > 0.25 && item.fuel > 0.08 && (item.wetness ?? 0) < 0.12 && o2 > 0.14) {
+        item.temp += dt * (22 + 28 * item.emberCore) * o2Factor;
+        item.emberCore = Math.max(0, item.emberCore - dt * 0.015);
+        if (item.temp >= ignitionTemp) {
+          item.burning = true;
+          if (onIgnite) onIgnite(item);
+        }
+      }
+
+      // Two-zone upper smoke-layer heating: tall/elevated items immersed in the hot smoke layer heat first
       const roomTemp = floorTemps[f];
-      if (roomTemp > FLASHOVER_TEMP && item.fuel > 0.1 && item.wetness < 0.35) {
-        const excess = roomTemp - FLASHOVER_TEMP;
-        item.temp += dt * (0.28 * excess) * (1.0 - item.wetness);
+      const upperTemp = upperLayerTemps ? (upperLayerTemps[f] ?? roomTemp * 1.2) : roomTemp;
+      const layerH = layerHeights ? (layerHeights[f] ?? floorHeight) : floorHeight;
+      const itemPos = getPos(item);
+      const localTopY = Math.max(0, (itemPos.y - f * floorHeight)) + (item.height ?? item.boundsSize?.y ?? 0.65);
+      const inHotLayer = layerHeights != null && localTopY >= layerH;
+      const flashThreshold = upperLayerTemps ? UPPER_LAYER_FLASHOVER_TEMP : FLASHOVER_TEMP;
+      const effectiveRoomTemp = inHotLayer ? Math.max(roomTemp, upperTemp) : roomTemp;
+
+      if ((effectiveRoomTemp > flashThreshold || roomTemp > FLASHOVER_TEMP) && item.fuel > 0.1 && item.wetness < 0.35) {
+        const excess = Math.max(roomTemp - FLASHOVER_TEMP, effectiveRoomTemp - flashThreshold);
+        const layerBoost = inHotLayer ? 1.45 : 1.0;
+        const invInertia = 1.0 / getItemThermalInertia(item);
+        item.temp += dt * (0.28 * excess) * layerBoost * invInertia * (1.0 - item.wetness);
+        if (item.temp >= ignitionTemp) {
+          item.burning = true;
+          if (onIgnite) onIgnite(item);
+        }
+      } else if (inHotLayer && upperTemp > 140 && item.fuel > 0.1 && item.wetness < 0.45) {
+        const invInertia = 1.0 / getItemThermalInertia(item);
+        item.temp += dt * ((upperTemp - 110) * 0.095) * invInertia * (1.0 - item.wetness);
         if (item.temp >= ignitionTemp) {
           item.burning = true;
           if (onIgnite) onIgnite(item);
@@ -175,6 +296,9 @@ export function stepThermalCompartments({
         const coolTarget = Math.max(AMBIENT_TEMP, roomTemp * 0.25 + AMBIENT_TEMP * 0.75);
         if (item.temp > coolTarget) {
           item.temp = Math.max(coolTarget, item.temp - dt * 14);
+        }
+        if ((item.emberCore ?? 0) > 0 && item.temp < 150) {
+          item.emberCore = Math.max(0, item.emberCore - dt * 0.08);
         }
       }
     }
@@ -246,6 +370,21 @@ export function stepThermalCompartments({
     if (isOpen && fireCounts[f] > 0 && floorTemps[f] > 320 && floorO2[f] < 0.16) {
       const o2Deficit = (0.16 - floorO2[f]) / 0.10;
       floorTemps[f] = Math.min(840, floorTemps[f] + (14 + 16 * o2Deficit) * dt);
+    }
+
+    // Update two-zone hot smoke layer height & upper-layer temperature
+    if (layerHeights && f < layerHeights.length) {
+      const targetDrop = Math.min(floorHeight - 0.55, floorSoot[f] * (floorHeight * 0.68) + (fireCounts[f] > 0 ? 0.25 : 0));
+      const targetHeight = Math.max(0.55, floorHeight - targetDrop);
+      const currH = layerHeights[f] ?? floorHeight;
+      const rate = targetHeight < currH ? 0.55 : (isOpen ? 0.45 : 0.15);
+      layerHeights[f] = currH + (targetHeight - currH) * Math.min(1.0, rate * dt);
+    }
+    if (upperLayerTemps && f < upperLayerTemps.length) {
+      const boost = fireCounts[f] > 0 ? 1.24 : 1.08;
+      const targetUpper = Math.min(920, AMBIENT_TEMP + (floorTemps[f] - AMBIENT_TEMP) * boost);
+      const currU = upperLayerTemps[f] ?? floorTemps[f];
+      upperLayerTemps[f] = currU + (targetUpper - currU) * Math.min(1.0, 2.2 * dt);
     }
   }
 

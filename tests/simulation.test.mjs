@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
-import { stepThermalCompartments, coolCompartmentGas, FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
+import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
 import { CharField } from '../char-field.js';
-import { damageBlock, applyCollapseImpactDamage, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
+import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
 import {
   WATER_DENSITY,
   GRAVITY,
@@ -996,7 +996,7 @@ test('porous waterlogging raises effective density while keeping buoyant items b
   assert.ok(MATERIAL_PHYSICS.masonry.linearDamping < 0.1, 'Air damping for masonry should be crisp and non-floaty');
 });
 
-test('prolonged extreme fire weakens walls, slabs, and roof without destroying them or toppling any floor', () => {
+test('prolonged extreme fire burns through timber slabs while masonry walls and concrete roof hold', () => {
   const blocks = [
     { id: 0, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: -3.075, y: 1.4, z: -2.85 } },
     { id: 1, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 1.0, destroyed: false, origPos: { x: -1.025, y: 1.4, z: -2.85 } },
@@ -1012,35 +1012,33 @@ test('prolonged extreme fire weakens walls, slabs, and roof without destroying t
     [4, 890]
   ]);
   const destroyedEvents = [];
-  const collapseEvents = [];
 
   // Simulate 120 seconds of full 820°C flashover across all 3 floors + direct 890°C flame contact
   for (let i = 0; i < 1200; i++) {
-    const collapsed = stepStructuralIntegrity({
+    stepStructuralIntegrity({
       dt: 0.1,
       blocks,
       floorTemps: [820, 820, 820],
       numFloors: 3,
       stagedCollapse: true,
       blockHeatExposure,
-      onBlockDestroyed: (b, reason) => destroyedEvents.push({ id: b.id, reason }),
-      onFloorCollapse: (f, isFull) => collapseEvents.push({ f, isFull })
+      onBlockDestroyed: (b, reason) => destroyedEvents.push({ id: b.id, reason })
     });
-    assert.deepEqual(collapsed, [false, false, false], 'Fire alone must never collapse any floor');
   }
 
-  assert.equal(destroyedEvents.length, 0, 'Fire alone must not destroy any structural wall, slab, or roof');
-  assert.equal(collapseEvents.length, 0, 'Fire alone must not trigger onFloorCollapse');
+  // Timber slab burns all the way through under prolonged extreme fire (option b)
+  assert.equal(blocks[4].destroyed, true, 'Prolonged extreme fire should burn through timber floor slab');
+  assert.ok(destroyedEvents.some((e) => e.id === 4 && e.reason === 'thermal'), 'Timber slab should fail with thermal reason');
 
-  // Verify fire still visibly weakens supports down to their residual core
+  // Masonry walls and concrete roof still hold down to their residual structural core
+  assert.equal(blocks[0].destroyed, false, 'Masonry wall must not be destroyed by fire alone');
+  assert.equal(blocks[6].destroyed, false, 'Concrete roof must not be destroyed by fire alone');
   assert.ok(Math.abs(blocks[0].integrity - MIN_THERMAL_INTEGRITY.plaster_masonry) < 1e-6,
     `Masonry wall should weaken down to residual core ${MIN_THERMAL_INTEGRITY.plaster_masonry}, got ${blocks[0].integrity}`);
-  assert.ok(Math.abs(blocks[4].integrity - MIN_THERMAL_INTEGRITY.timber_slab) < 1e-6,
-    `Timber slab should weaken down to residual core ${MIN_THERMAL_INTEGRITY.timber_slab}, got ${blocks[4].integrity}`);
   assert.ok(Math.abs(blocks[6].integrity - MIN_THERMAL_INTEGRITY.concrete_roof) < 1e-6,
     `Concrete roof should weaken down to residual core ${MIN_THERMAL_INTEGRITY.concrete_roof}, got ${blocks[6].integrity}`);
 
-  // Even a partially breached wall below the thermal floor must not be finished off by fire alone
+  // Even a partially breached masonry wall below the thermal floor must not be finished off by fire alone
   damageBlock(blocks[1], 0.35); // 0.50 -> 0.15
   assert.equal(blocks[1].destroyed, false);
   for (let i = 0; i < 200; i++) {
@@ -1049,13 +1047,10 @@ test('prolonged extreme fire weakens walls, slabs, and roof without destroying t
       blocks,
       floorTemps: [820, 820, 820],
       numFloors: 3,
-      blockHeatExposure,
-      onBlockDestroyed: (b, reason) => destroyedEvents.push({ id: b.id, reason }),
-      onFloorCollapse: (f, isFull) => collapseEvents.push({ f, isFull })
+      blockHeatExposure
     });
   }
-  assert.equal(blocks[1].destroyed, false, 'Fire alone must not finish off a partially breached wall');
-  assert.equal(collapseEvents.length, 0, 'Partial breach + fire must still not collapse floor');
+  assert.equal(blocks[1].destroyed, false, 'Fire alone must not finish off a partially breached masonry wall');
 });
 
 test('neighborhood defines 4 distinct non-overlapping houses with accurate spatial lookup', () => {
@@ -3142,6 +3137,138 @@ test('Filipino street props have realistic rigid-body physics profiles, dynamic 
   assert.ok(Math.abs(jeep.x - (-16.5 + 4.5)) < 1e-4);
   assert.ok(jeep.minX < jeep.x && jeep.maxX > jeep.x);
   assert.ok(jeep.minZ < jeep.z && jeep.maxZ > jeep.z);
+});
+
+test('destruction realism: span-based slab support, physical m*g*h impact, lateral flood pressure, and blast loads', () => {
+  const slab = { id: 10, floor: 1, isSlab: true, width: 6.2, depth: 5.8, integrity: 1.0, destroyed: false, origPos: { x: 0, y: 2.71, z: 0 } };
+  const spanningWalls = [{ x: -3.0, y: 1.4, z: 0 }, { x: 3.0, y: 1.4, z: 0 }];
+  const oneSideWall = [{ x: -3.0, y: 1.4, z: 0 }];
+
+  const spanRes = evaluateSlabSupport(slab, spanningWalls);
+  assert.equal(spanRes.supported, true);
+  assert.equal(spanRes.mode, 'spanning');
+
+  const cantiRes = evaluateSlabSupport(slab, oneSideWall);
+  assert.equal(cantiRes.mode, 'cantilever');
+
+  const noWallRes = evaluateSlabSupport(slab, [{ x: 6.5, y: 1.4, z: 0 }]);
+  assert.equal(noWallRes.supported, false);
+
+  // Physical E = m*g*h: heavy roof drop does much more damage than light plaster chunk
+  const slabLight = { id: 20, floor: 1, isSlab: true, width: 4.0, depth: 4.0, integrity: 1.0, destroyed: false, origPos: { x: 0, y: 2.7, z: 0 } };
+  const slabHeavy = { id: 21, floor: 1, isSlab: true, width: 4.0, depth: 4.0, integrity: 1.0, destroyed: false, origPos: { x: 0, y: 2.7, z: 0 } };
+  applyCollapseImpactDamage({ blocks: [slabLight], targetFloor: 1, impactPos: { x: 0, y: 2.7, z: 0 }, fallingMass: 60, dropHeight: 2.8 });
+  applyCollapseImpactDamage({ blocks: [slabHeavy], targetFloor: 1, impactPos: { x: 0, y: 2.7, z: 0 }, fallingMass: 700, dropHeight: 5.6 });
+  assert.ok(slabHeavy.integrity < slabLight.integrity, 'Heavy high drop should deal significantly more pancake impact damage');
+
+  // Lateral hydrostatic flood pressure weakens & breaks soaked load-bearing wall
+  const floodWall = { id: 30, floor: 0, isLoadBearing: true, isSlab: false, materialType: 'plaster_masonry', integrity: 0.55, destroyed: false };
+  const reasons = [];
+  for (let i = 0; i < 200; i++) {
+    stepStructuralIntegrity({
+      dt: 0.1,
+      blocks: [floodWall],
+      floorTemps: [22, 22, 22],
+      numFloors: 3,
+      floorWaterVolumes: [280, 0, 0],
+      onBlockDestroyed: (_b, reason) => reasons.push(reason)
+    });
+  }
+  assert.equal(floodWall.destroyed, true, 'Deep floodwater lateral pressure should eventually break a weakened masonry wall');
+  assert.ok(reasons.includes('hydrostatic'), 'Failure reason should be hydrostatic');
+
+  // Blast load damages & fractures nearby wall
+  const blastWall = { id: 31, floor: 0, isLoadBearing: true, isSlab: false, integrity: 0.4, destroyed: false, origPos: { x: 0.8, y: 1.4, z: 0 } };
+  const broken = applyBlastLoadToBlocks({ blocks: [blastWall], origin: { x: 0, y: 1.4, z: 0 }, radius: 3.0, peakPressure: 0.85, floor: 0 });
+  assert.equal(broken.length, 1);
+  assert.equal(blastWall.destroyed, true);
+});
+
+test('fire realism: Stefan-Boltzmann T^4 radiation, two-zone smoke layer, burn curve, latent-heat suppression, and rekindling', () => {
+  assert.ok(computeRadiativePower(800) > computeRadiativePower(400) * 4, 'Stefan-Boltzmann T^4 should scale super-linearly with temperature');
+
+  const earlyCurve = computeBurnCurveMultiplier({ fuel: 0.98, burnTime: 0.5 });
+  const peakCurve = computeBurnCurveMultiplier({ fuel: 0.65, burnTime: 10.0 });
+  const decayCurve = computeBurnCurveMultiplier({ fuel: 0.08, burnTime: 30.0 });
+  assert.ok(peakCurve > earlyCurve && peakCurve > decayCurve, 'Burn curve should follow growth -> peak -> decay');
+
+  // Two-zone smoke layer descends and heats tall/elevated items faster than low items
+  const flammables = [
+    { name: 'Sofa', floor: 0, burning: true, temp: 650, ignitionTemp: 260, fuel: 1.0, wetness: 0, pos: { x: -2.0, y: 0, z: 0 } },
+    { name: 'Tall Shelf', floor: 0, burning: false, temp: 22, ignitionTemp: 260, fuel: 1.0, wetness: 0, height: 2.2, pos: { x: 2.5, y: 0, z: 0 } },
+    { name: 'Low Mat', floor: 0, burning: false, temp: 22, ignitionTemp: 260, fuel: 1.0, wetness: 0, height: 0.05, pos: { x: 2.5, y: 0, z: 0 } }
+  ];
+  const floorTemps = [220, 22, 22];
+  const floorSoot = [0.65, 0, 0];
+  const layerHeights = [2.8, 2.8, 2.8];
+  const upperLayerTemps = [220, 22, 22];
+  for (let i = 0; i < 60; i++) {
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables,
+      floorTemps,
+      floorSoot,
+      layerHeights,
+      upperLayerTemps,
+      windows: [{ broken: false }, { broken: false }, { broken: false }],
+      getPos: (item) => item.pos
+    });
+  }
+  assert.ok(layerHeights[0] < 2.2, `Smoke layer should descend below ceiling, got ${layerHeights[0]}`);
+  assert.ok(flammables[1].temp > flammables[2].temp, 'Tall item immersed in upper smoke layer should heat faster than low item');
+
+  // Latent-heat water suppression cools item, displaces O2 with steam, and allows ember rekindling if dried out
+  const burningCouch = { name: 'Sofa', floor: 0, burning: true, temp: 520, ignitionTemp: 260, fuel: 0.7, wetness: 0, pos: { x: 0, y: 0, z: 0 } };
+  const suppTemps = [420, 22, 22];
+  const suppO2 = [0.20, 0.21, 0.21];
+  const res = suppressItemWithWater({ item: burningCouch, waterKg: 0.8, floorTemps: suppTemps, floorO2: suppO2 });
+  assert.ok(res.steamKg > 0.3 && res.tempDrop > 100, 'Water vaporization should absorb large latent heat');
+  assert.ok(suppO2[0] < 0.20, 'Generated steam should temporarily displace compartment O2');
+  assert.ok((burningCouch.emberCore ?? 0) > 0.25, 'Suppressed hot fuel should retain emberCore');
+
+  // If wetness dries out while emberCore is still hot, item can rekindle
+  burningCouch.burning = false;
+  burningCouch.wetness = 0.05;
+  burningCouch.temp = 210;
+  for (let i = 0; i < 80; i++) {
+    stepThermalCompartments({
+      dt: 0.05,
+      flammables: [burningCouch],
+      floorTemps: [120, 22, 22],
+      floorSoot: [0.1, 0, 0],
+      floorO2: [0.20, 0.21, 0.21],
+      windows: [{ broken: false }, { broken: false }, { broken: false }],
+      getPos: (item) => item.pos
+    });
+  }
+  assert.equal(burningCouch.burning, true, 'Dry item with active emberCore should rekindle');
+});
+
+test('water realism: door threshold sill seepage, porous absorption, and dam-break surge', () => {
+  // Threshold sill throttles shallow water flow compared to open floor
+  const openGrid = new WaterGrid();
+  const sillGrid = new WaterGrid();
+  sillGrid.setThresholdRect(-0.2, 0.2, -2.8, 2.8, 0.18);
+  openGrid.addWaterAt(-0.55, 0, 0.35);
+  sillGrid.addWaterAt(-0.55, 0, 0.35);
+  for (let i = 0; i < 60; i++) {
+    openGrid.step(0.02, null, 22);
+    sillGrid.step(0.02, null, 22);
+  }
+  assert.ok(sillGrid.getDepthAt(0.35, 0) < openGrid.getDepthAt(0.35, 0), 'Door threshold sill should restrict shallow flow across doorway');
+
+  // Porous absorption draws standing water out of the grid
+  const beforeAbsorb = openGrid.getTotalVolume();
+  const absorbed = openGrid.absorbAt(-0.45, 0, 1.0, 0.05);
+  assert.ok(absorbed > 0, 'Porous material should absorb standing water');
+  assert.ok(openGrid.getTotalVolume() < beforeAbsorb, 'Grid volume should decrease by absorbed amount');
+
+  // Dam-break surge injects directional flow and foam
+  openGrid.triggerDamBreak(-0.45, 0, 1, 0, 1.5, 1.8);
+  openGrid.step(0.02, null, 22);
+  let maxFoam = 0;
+  for (let i = 0; i < openGrid.foam.length; i++) if (openGrid.foam[i] > maxFoam) maxFoam = openGrid.foam[i];
+  assert.ok(maxFoam > 0.3, `Dam-break surge should generate strong foam burst, got ${maxFoam}`);
 });
 
 

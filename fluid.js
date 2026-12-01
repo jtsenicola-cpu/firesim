@@ -513,6 +513,28 @@ export class FloorWaterSystem {
     return this.grid.getDepthAt(worldX - this.offsetX, worldZ - this.offsetZ);
   }
 
+  clearThresholds() {
+    this.grid.clearThresholds();
+  }
+
+  setThresholdRect(minX, maxX, minZ, maxZ, sillHeight = 0.04) {
+    this.grid.setThresholdRect(
+      minX - this.offsetX,
+      maxX - this.offsetX,
+      minZ - this.offsetZ,
+      maxZ - this.offsetZ,
+      sillHeight
+    );
+  }
+
+  absorbAt(worldX, worldZ, radius = 0.5, maxAmount = 0.01) {
+    return this.grid.absorbAt(worldX - this.offsetX, worldZ - this.offsetZ, radius, maxAmount);
+  }
+
+  triggerDamBreak(worldX, worldZ, dirX, dirZ, radius = 1.4, strength = 1.6) {
+    this.grid.triggerDamBreak(worldX - this.offsetX, worldZ - this.offsetZ, dirX, dirZ, radius, strength);
+  }
+
   getVelocityAt(worldX, worldZ) {
     return this.grid.getVelocityAt(worldX - this.offsetX, worldZ - this.offsetZ);
   }
