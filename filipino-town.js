@@ -9,6 +9,14 @@ import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 
 export const TOWN_NAME = 'Barangay San Isidro';
 
+export const WATCHTOWER_PERCH = Object.freeze({
+  id: 'town_sniper_watchtower',
+  x: 15.0,
+  y: 5.2,
+  z: -16.8,
+  radius: 1.55
+});
+
 /**
  * Distinct Filipino town buildings placed across the 4x enlarged map without
  * overlapping the 4 core destructible houses, street lanes, or fighter spawns.
@@ -224,6 +232,23 @@ export const FILIPINO_BUILDINGS = Object.freeze([
     wallColor: 0xfacc15,
     roofColor: 0x1d4ed8,
     accentColor: 0xef4444
+  }),
+  Object.freeze({
+    id: 'sniper_watchtower',
+    kind: 'watchtower',
+    name: 'Barangay Sniper Watchtower',
+    tag: 'WATCHTOWER',
+    x: 15.0,
+    z: -16.8,
+    w: 3.4,
+    d: 3.4,
+    h: 7.4,
+    platformY: 5.2,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0x8b5a2b,
+    roofColor: 0x475569,
+    accentColor: 0xf59e0b
   })
 ]);
 
@@ -893,6 +918,24 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
     floodVulnerability: 0.75,
     quakeVulnerability: 1.12
   }),
+  watchtower: Object.freeze({
+    maxHp: 2.4,
+    materialType: 'wood',
+    physicsMode: 'building',
+    density: 0.78,
+    absorbency: 0.14,
+    flammable: true,
+    fireDestroyable: true,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    supportThreshold: 0.55, // 4 corner joints: losing 2+ joints (<55%) tumbles the watchtower!
+    glassCount: 0,
+    rubbleCount: 10,
+    timberCount: 16,
+    windVulnerability: 1.35,
+    floodVulnerability: 0.95,
+    quakeVulnerability: 1.45
+  }),
   palengke: Object.freeze({
     maxHp: 2.2,
     materialType: 'metal',
@@ -1447,6 +1490,17 @@ function buildTownObjectParts(obj) {
     add({ partKey: 'wall_back', px: x, py: gy + 1.15, pz: z + d * 0.5 - 0.18, pw: w, ph: 2.1, pd: 0.42, maxHp: 0.8 });
     add({ partKey: 'front_posts', px: x, py: gy + 1.25, pz: z - d * 0.42, pw: w * 0.9, ph: 2.35, pd: 0.24, maxHp: 0.62, materialType: 'metal' });
     add({ partKey: 'roof_canopy', tier: 'roof', px: x, py: gy + 2.48, pz: z - 0.05, pw: w + 0.45, ph: 0.2, pd: d + 0.55, maxHp: 0.52, materialType: 'metal' });
+  } else if (obj.kind === 'watchtower') {
+    const legH = 5.2;
+    const ox = w * 0.38;
+    const oz = d * 0.38;
+    // 4 destructible load-bearing corner support joints; destroying 2+ tumbles the sniper tower
+    add({ partKey: 'joint_nw', px: x - ox, py: gy + legH * 0.5, pz: z - oz, pw: 0.48, ph: legH, pd: 0.48, maxHp: 0.62, materialType: 'wood', detachAsDynamic: true, colorHex: 0x7c4a24 });
+    add({ partKey: 'joint_ne', px: x + ox, py: gy + legH * 0.5, pz: z - oz, pw: 0.48, ph: legH, pd: 0.48, maxHp: 0.62, materialType: 'wood', detachAsDynamic: true, colorHex: 0x7c4a24 });
+    add({ partKey: 'joint_sw', px: x - ox, py: gy + legH * 0.5, pz: z + oz, pw: 0.48, ph: legH, pd: 0.48, maxHp: 0.62, materialType: 'wood', detachAsDynamic: true, colorHex: 0x7c4a24 });
+    add({ partKey: 'joint_se', px: x + ox, py: gy + legH * 0.5, pz: z + oz, pw: 0.48, ph: legH, pd: 0.48, maxHp: 0.62, materialType: 'wood', detachAsDynamic: true, colorHex: 0x7c4a24 });
+    add({ partKey: 'upper_deck', tier: 'upper', px: x, py: gy + legH + 0.58, pz: z, pw: w + 0.2, ph: 1.15, pd: d + 0.2, maxHp: 0.72, materialType: 'wood', detachAsDynamic: true, colorHex: 0x926032, supportKeys: ['joint_nw', 'joint_ne', 'joint_sw', 'joint_se'] });
+    add({ partKey: 'roof_canopy', tier: 'roof', px: x, py: gy + obj.h + 0.15, pz: z, pw: w + 0.65, ph: 0.42, pd: d + 0.65, maxHp: 0.52, materialType: 'metal', detachAsDynamic: true, colorHex: 0x475569, supportKeys: ['upper_deck'] });
   } else if (obj.kind === 'chb_wall' || obj.kind === 'bleachers') {
     const bays = 3;
     const alongX = w >= d;
@@ -1540,6 +1594,7 @@ export function createFilipinoTownState() {
       electrical: entry.electrical ?? Boolean(spec.electrical),
       hasRoofTier: entry.hasRoofTier ?? Boolean(spec.hasRoofTier),
       hasUpperTier: entry.hasUpperTier ?? Boolean(spec.hasUpperTier),
+      supportThreshold: entry.supportThreshold ?? spec.supportThreshold ?? TOWN_SUPPORT_RATIO_THRESHOLD,
       glassCount: spec.glassCount ?? 0,
       rubbleCount: spec.rubbleCount ?? 6,
       timberCount: spec.timberCount ?? 0,
@@ -1963,14 +2018,15 @@ export function damageTownPart(townState, idOrObj, partKeyOrId, amount, opts = {
   let waterReleased = false;
   let electricalArc = false;
 
-  // If all load-bearing supports fail (or < 42% support remains and immediate collapse requested), collapse the building/barrier!
-  if ((totalSupport > 0 && intactSupport === 0) || (!opts.stagedCollapse && totalSupport > 0 && supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) || obj.integrity <= 0.01) {
+  const supportThreshold = obj.supportThreshold ?? TOWN_SUPPORT_RATIO_THRESHOLD;
+  // If all load-bearing supports fail (or support drops below threshold), collapse/tumble the structure!
+  if ((totalSupport > 0 && intactSupport === 0) || (!opts.stagedCollapse && totalSupport > 0 && supportRatio < supportThreshold) || obj.integrity <= 0.01) {
     finalizeTownObjectCollapse(townState, obj, reason === 'breach' ? 'collapse' : reason, detachedParts, cascaded);
     destroyed = true;
     explosiveTriggered = Boolean(obj.explosive);
     waterReleased = Boolean(obj.waterDrum);
     electricalArc = Boolean(obj.electrical);
-  } else if (opts.stagedCollapse && totalSupport > 0 && supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) {
+  } else if (opts.stagedCollapse && totalSupport > 0 && supportRatio < supportThreshold) {
     // Trigger Red Faction staged collapse across remaining upper/roof & overloaded parts!
     let delayIdx = 0;
     for (let i = 0; i < obj.parts.length; i++) {
@@ -2094,7 +2150,8 @@ export function stepTownStructuralIntegrity(townState, dt, opts = {}) {
 
     // Re-check support ratio after staged delays finished
     const post = recomputeParentFromParts(obj);
-    if (post.totalSupport > 0 && post.supportRatio < TOWN_SUPPORT_RATIO_THRESHOLD) {
+    const supportThreshold = obj.supportThreshold ?? TOWN_SUPPORT_RATIO_THRESHOLD;
+    if (post.totalSupport > 0 && post.supportRatio < supportThreshold) {
       let triggeredAny = false;
       for (let i = 0; i < obj.parts.length; i++) {
         const p = obj.parts[i];

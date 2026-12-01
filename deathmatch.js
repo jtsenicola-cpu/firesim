@@ -8,7 +8,7 @@
 import { computeTornadoBodyForce } from './tornado.js';
 import { computeFloodBodyForce } from './disasters.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
-import { isInsideTownObstacle, isInsideAnyStructure } from './filipino-town.js';
+import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH } from './filipino-town.js';
 
 export const GAME_MODES = Object.freeze({
   SANDBOX: 'sandbox',
@@ -4793,6 +4793,50 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.stunTimer = Math.max(0, f.stunTimer - dt);
     f.underFireTimer = Math.max(0, (f.underFireTimer || 0) - dt);
     f.recentDamageTaken = (f.recentDamageTaken || 0) * Math.exp(-0.9 * dt);
+
+    // Barangay Sniper Watchtower perch: snipers can climb onto the elevated crow's nest to scope targets,
+    // and tumble down if 2+ of the watchtower's 4 corner support joints fail!
+    const wtObj = env.townState?.byId?.get(WATCHTOWER_PERCH.id) ?? null;
+    const wtIntact = wtObj ? (!wtObj.destroyed && !wtObj.upperDestroyed) : !env.watchtowerDestroyed;
+    const distToTower = Math.hypot(f.x - WATCHTOWER_PERCH.x, f.z - WATCHTOWER_PERCH.z);
+    if (f.onWatchtower) {
+      if (!wtIntact) {
+        f.onWatchtower = false;
+        f.grounded = false;
+        f.vy = -1.8;
+        f.vx += (Math.random() - 0.5) * 3.2;
+        f.vz += (Math.random() - 0.5) * 3.2;
+        f.stunTimer = Math.max(f.stunTimer, 0.9);
+        f.hp = Math.max(1, f.hp - 14);
+        f.actionLabel = '💥 TOWER COLLAPSE!';
+      } else if (distToTower > WATCHTOWER_PERCH.radius + 0.45) {
+        f.onWatchtower = false;
+        f.grounded = false;
+      } else {
+        f.y = WATCHTOWER_PERCH.y;
+        f.vy = 0;
+        f.grounded = true;
+        if (f.weapon?.type === WEAPON_TYPES.SNIPER_RIFLE) {
+          f.aimingLaser = true;
+          f.actionLabel = '🔭 WATCHTOWER';
+        }
+      }
+    } else if (wtIntact && distToTower < 3.4) {
+      const wantsClimb = f.isPlayer
+        ? Boolean(match.playerInput?.jump && distToTower < 2.5)
+        : (f.weapon?.type === WEAPON_TYPES.SNIPER_RIFLE && f.stunTimer <= 0);
+      if (wantsClimb) {
+        f.x = WATCHTOWER_PERCH.x;
+        f.z = WATCHTOWER_PERCH.z;
+        f.y = WATCHTOWER_PERCH.y;
+        f.vx = 0;
+        f.vy = 0;
+        f.vz = 0;
+        f.grounded = true;
+        f.onWatchtower = true;
+        f.actionLabel = '🔭 WATCHTOWER';
+      }
+    }
     f.repositionCooldown = Math.max(0, (f.repositionCooldown || 0) - dt);
     f.inCover = false;
     f.crouching = false;

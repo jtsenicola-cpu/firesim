@@ -85,6 +85,7 @@ import {
 } from '../deathmatch.js';
 import {
   TOWN_NAME,
+  WATCHTOWER_PERCH,
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
   WELCOME_ARCHES,
@@ -3293,6 +3294,41 @@ test('Geo-Mod localized wall hole-punching carves jambs, upper lintel arch, and 
   const solidArea = res.boxes.reduce((sum, b) => sum + b.w * b.h, 0);
   const holeArea = res.holeW * res.holeH;
   assert.ok(Math.abs((solidArea + holeArea) - (2.05 * 2.8)) < 1e-4, 'Sub-boxes plus carved hole must partition wall face exactly');
+});
+
+test('Barangay Sniper Watchtower has 4 destructible joints, tumbles when 2+ joints fail, and drops perched snipers', () => {
+  const town = createFilipinoTownState();
+  const tower = town.byId.get(WATCHTOWER_PERCH.id);
+  assert.ok(tower, 'Watchtower should exist in Filipino town state');
+  const joints = tower.parts.filter((p) => p.partKey.startsWith('joint_'));
+  assert.equal(joints.length, 4, 'Watchtower must have exactly 4 destructible load-bearing corner joints');
+  assert.ok(joints.every((j) => j.isLoadBearing), 'All 4 watchtower joints must be load-bearing');
+
+  // Sniper rifle fighter climbs up onto intact Watchtower perch to scope targets
+  const match = createDeathmatchState();
+  const sniper = match.fighters[0];
+  sniper.x = WATCHTOWER_PERCH.x;
+  sniper.z = WATCHTOWER_PERCH.z + 2.0;
+  sniper.weapon = { id: 99, type: WEAPON_TYPES.SNIPER_RIFLE, ammo: 6 };
+  stepDeathmatch(match, 0.05, { townState: town });
+  assert.equal(sniper.onWatchtower, true, 'Sniper rifle fighter near watchtower should climb onto perch');
+  assert.ok(Math.abs(sniper.y - WATCHTOWER_PERCH.y) < 0.12, `Perched sniper should stand at elevated watchtower deck height, got ${sniper.y}`);
+
+  // Destroying 1 corner joint keeps watchtower standing (3/4 = 75% > 55% threshold)
+  const hit1 = damageTownPart(town, tower, 'joint_nw', 1.5, { reason: 'breach', stagedCollapse: false });
+  assert.equal(hit1.part.destroyed, true);
+  assert.equal(tower.destroyed, false, 'Watchtower should stay standing with 3 of 4 corner joints intact');
+
+  // Destroying a 2nd corner joint drops support to 50% (< 55%) and tumbles the watchtower!
+  const hit2 = damageTownPart(town, tower, 'joint_ne', 1.5, { reason: 'breach', stagedCollapse: false });
+  assert.equal(hit2.destroyed, true, 'Watchtower should tumble when 2 of 4 corner joints fail');
+  assert.equal(tower.destroyed, true);
+
+  // Perched sniper tumbles off the collapsed watchtower with stun and fall damage
+  const hpBefore = sniper.hp;
+  stepDeathmatch(match, 0.05, { townState: town });
+  assert.equal(sniper.onWatchtower, false, 'Sniper should fall off watchtower when it tumbles');
+  assert.ok(sniper.hp < hpBefore, 'Collapsing watchtower should deal fall/collapse damage to perched sniper');
 });
 
 

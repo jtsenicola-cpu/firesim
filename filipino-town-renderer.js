@@ -1106,6 +1106,123 @@ function buildWaitingShed(b, mats) {
   return g;
 }
 
+function buildWatchtower(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const legH = b.platformY ?? 5.2;
+  const ox = b.w * 0.38;
+  const oz = b.d * 0.38;
+  const timberMat = new THREE.MeshStandardMaterial({ color: b.wallColor ?? 0x8b5a2b, roughness: 0.85 });
+  const plankMat = new THREE.MeshStandardMaterial({ color: 0xa16b3a, roughness: 0.82 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: b.roofColor ?? 0x475569, roughness: 0.48, metalness: 0.42 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: b.accentColor ?? 0xf59e0b, roughness: 0.55 });
+  const jointSteelMat = mats.darkSteel;
+
+  // 4 concrete footing pads (foundation)
+  const joints = [
+    { key: 'joint_nw', sx: -1, sz: -1 },
+    { key: 'joint_ne', sx: 1, sz: -1 },
+    { key: 'joint_sw', sx: -1, sz: 1 },
+    { key: 'joint_se', sx: 1, sz: 1 }
+  ];
+
+  for (let i = 0; i < joints.length; i++) {
+    const j = joints[i];
+    const px = j.sx * ox;
+    const pz = j.sz * oz;
+
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.56), mats.stonePad);
+    foot.position.set(px, 0.09, pz);
+    foot.receiveShadow = true;
+    tagTier('foundation', foot);
+    g.add(foot);
+
+    // Tall corner timber leg post (individually destructible joint!)
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, legH, 0.26), timberMat);
+    post.position.set(px, legH * 0.5, pz);
+    post.castShadow = true;
+    post.receiveShadow = true;
+
+    // Steel joint collar brackets at base, mid-height, and top so each joint reads clearly as a targetable structural joint
+    const baseCollar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), jointSteelMat);
+    baseCollar.position.set(px, 0.32, pz);
+    const midCollar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.36), accentMat);
+    midCollar.position.set(px, legH * 0.5, pz);
+    const topCollar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), jointSteelMat);
+    topCollar.position.set(px, legH - 0.18, pz);
+
+    // Diagonal structural X-brace struts anchored to this leg joint
+    const braceX = new THREE.Mesh(new THREE.BoxGeometry(ox * 1.15, 0.1, 0.1), timberMat);
+    braceX.position.set(px * 0.45, legH * 0.48, pz);
+    braceX.rotation.z = j.sx * 0.68;
+    braceX.castShadow = true;
+
+    const braceZ = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, oz * 1.15), timberMat);
+    braceZ.position.set(px, legH * 0.48, pz * 0.45);
+    braceZ.rotation.x = -j.sz * 0.68;
+    braceZ.castShadow = true;
+
+    tagPart(j.key, 'core', post, baseCollar, midCollar, topCollar, braceX, braceZ);
+    g.add(post, baseCollar, midCollar, topCollar, braceX, braceZ);
+  }
+
+  // South access ladder rungs (attached to joint_sw so snipers have a visible climb up)
+  const ladderRailL = new THREE.Mesh(new THREE.BoxGeometry(0.07, legH, 0.07), timberMat);
+  ladderRailL.position.set(-0.32, legH * 0.5, oz + 0.16);
+  const ladderRailR = new THREE.Mesh(new THREE.BoxGeometry(0.07, legH, 0.07), timberMat);
+  ladderRailR.position.set(0.32, legH * 0.5, oz + 0.16);
+  tagPart('joint_sw', 'core', ladderRailL, ladderRailR);
+  g.add(ladderRailL, ladderRailR);
+  for (let r = 0; r < 11; r++) {
+    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.05, 0.05), plankMat);
+    rung.position.set(0, 0.4 + r * 0.44, oz + 0.16);
+    tagPart('joint_sw', 'core', rung);
+    g.add(rung);
+  }
+
+  // Elevated sniper crow's nest platform & waist-high protective parapet railings (upper_deck)
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.2, 0.22, b.d + 0.2), plankMat);
+  deck.position.set(0, legH + 0.11, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  tagPart('upper_deck', 'upper', deck);
+  g.add(deck);
+
+  const railH = 0.92;
+  const railN = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.12, railH, 0.12), timberMat);
+  railN.position.set(0, legH + 0.22 + railH * 0.5, -b.d * 0.5);
+  const railS = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.62, railH, 0.12), timberMat);
+  railS.position.set(b.w * 0.19, legH + 0.22 + railH * 0.5, b.d * 0.5);
+  const railW = new THREE.Mesh(new THREE.BoxGeometry(0.12, railH, b.d + 0.12), timberMat);
+  railW.position.set(-b.w * 0.5, legH + 0.22 + railH * 0.5, 0);
+  const railE = new THREE.Mesh(new THREE.BoxGeometry(0.12, railH, b.d + 0.12), timberMat);
+  railE.position.set(b.w * 0.5, legH + 0.22 + railH * 0.5, 0);
+  const signBand = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.18, 0.22, 0.14), accentMat);
+  signBand.position.set(0, legH + 0.92, b.d * 0.5 + 0.02);
+  railN.castShadow = railS.castShadow = railW.castShadow = railE.castShadow = true;
+  tagPart('upper_deck', 'upper', railN, railS, railW, railE, signBand);
+  g.add(railN, railS, railW, railE, signBand);
+
+  // 4 corner roof posts + corrugated tin pitched shade canopy (roof_canopy)
+  for (let i = 0; i < joints.length; i++) {
+    const j = joints[i];
+    const rPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.0, 0.14), timberMat);
+    rPost.position.set(j.sx * ox, legH + 1.15, j.sz * oz);
+    rPost.castShadow = true;
+    tagPart('roof_canopy', 'roof', rPost);
+    g.add(rPost);
+  }
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(b.w * 0.82, 0.95, 4), roofMat);
+  roof.position.set(0, b.h + 0.35, 0);
+  roof.rotation.y = Math.PI * 0.25;
+  roof.castShadow = true;
+  tagPart('roof_canopy', 'roof', roof);
+  g.add(roof);
+
+  return g;
+}
+
 function buildJeepney(p, mats) {
   const g = new THREE.Group();
   g.position.set(p.x, GROUND_Y, p.z);
@@ -1808,6 +1925,7 @@ export function buildFilipinoTown(scene, townState = null) {
     else if (b.kind === 'kiosko') meshGroup = buildKiosko(b, mats);
     else if (b.kind === 'basketball_court') meshGroup = buildBasketballCourt(b);
     else if (b.kind === 'waiting_shed') meshGroup = buildWaitingShed(b, mats);
+    else if (b.kind === 'watchtower') meshGroup = buildWatchtower(b, mats);
     if (meshGroup) {
       group.add(meshGroup);
       if (b.solidFootprint) {
