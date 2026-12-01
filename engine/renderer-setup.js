@@ -16,8 +16,8 @@ export function createRendererRig({
   isMobileDevice
 }) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x070a10);
-  scene.fog = new THREE.FogExp2(0x070a10, 0.0042);
+  scene.background = new THREE.Color(0x56ccf2);
+  scene.fog = new THREE.FogExp2(0x7be0ff, 0.0028);
 
   const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 420);
 
@@ -28,33 +28,39 @@ export function createRendererRig({
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.14;
   container.appendChild(renderer.domElement);
   setMaxTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
 
-  // Custom moonlit night-sky + warm urban-horizon PBR environment map
+  // Sun-drenched Inkopolis daylight sky + neon-bounce studio PBR environment map
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x0b1220);
+  envScene.background = new THREE.Color(0x47b8ff);
   const envSkyLight = new THREE.Mesh(
     new THREE.SphereGeometry(20, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0x16243d, side: THREE.BackSide })
+    new THREE.MeshBasicMaterial({ color: 0x32a8ff, side: THREE.BackSide })
   );
   envScene.add(envSkyLight);
-  const envMoonPatch = new THREE.Mesh(
-    new THREE.SphereGeometry(2.6, 12, 12),
-    new THREE.MeshBasicMaterial({ color: 0xbfd8ff })
+  const envSunPatch = new THREE.Mesh(
+    new THREE.SphereGeometry(3.4, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff7cc })
   );
-  envMoonPatch.position.set(8, 15, 14);
-  envScene.add(envMoonPatch);
-  const envWarmHorizon = new THREE.Mesh(
-    new THREE.PlaneGeometry(36, 4),
-    new THREE.MeshBasicMaterial({ color: 0x3b2c22, side: THREE.DoubleSide })
+  envSunPatch.position.set(-10, 16, 12);
+  envScene.add(envSunPatch);
+  const envAquaBounce = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 8),
+    new THREE.MeshBasicMaterial({ color: 0x38f2d8, side: THREE.DoubleSide })
   );
-  envWarmHorizon.position.set(0, 1.5, -16);
-  envScene.add(envWarmHorizon);
-  scene.environment = pmremGenerator.fromScene(envScene, 0.06).texture;
-  scene.environmentIntensity = 0.42;
+  envAquaBounce.position.set(0, -2.5, 16);
+  envScene.add(envAquaBounce);
+  const envCoralHorizon = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 6),
+    new THREE.MeshBasicMaterial({ color: 0xff9ec4, side: THREE.DoubleSide })
+  );
+  envCoralHorizon.position.set(0, 1.8, -16);
+  envScene.add(envCoralHorizon);
+  scene.environment = pmremGenerator.fromScene(envScene, 0.04).texture;
+  scene.environmentIntensity = 0.78;
   envScene.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
     if (obj.material) obj.material.dispose();
@@ -79,17 +85,20 @@ export function createRendererRig({
       Math.max(1, Math.floor(window.innerWidth * bloomScale)),
       Math.max(1, Math.floor(window.innerHeight * bloomScale))
     ),
-    0.42,
-    0.55,
-    1.05
+    0.26,
+    0.45,
+    1.15
   );
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
+  // Splatoon Stylized Post-Process: crisp graphic ink-edge contours, subtle Ben-Day shadow halftone,
+  // vibrant pop-art saturation boost, and sunny cool-cobalt shadow / warm-cream highlight grading
   const cinematicPass = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
-      uTime: { value: 0 }
+      uTime: { value: 0 },
+      uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
     },
     vertexShader: `
       varying vec2 vUv;
@@ -101,31 +110,67 @@ export function createRendererRig({
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform float uTime;
+      uniform vec2 uResolution;
       varying vec2 vUv;
+
+      vec3 splatSample(vec2 uv) {
+        return texture2D(tDiffuse, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+      }
+
       void main() {
-        vec2 center = vUv - 0.5;
-        float dist = length(center);
-        vec2 caOffset = center * dist * 0.0036;
-        float r = texture2D(tDiffuse, vUv + caOffset).r;
-        float g = texture2D(tDiffuse, vUv).g;
-        float b = texture2D(tDiffuse, vUv - caOffset).b;
-        vec3 col = vec3(r, g, b);
+        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        vec3 col = splatSample(vUv);
 
+        // 1. Crisp stylized Splatoon ink-line Sobel edge detection (color + luminance)
+        vec3 tl = splatSample(vUv + texel * vec2(-1.0,  1.0));
+        vec3 tc = splatSample(vUv + texel * vec2( 0.0,  1.0));
+        vec3 tr = splatSample(vUv + texel * vec2( 1.0,  1.0));
+        vec3 ml = splatSample(vUv + texel * vec2(-1.0,  0.0));
+        vec3 mr = splatSample(vUv + texel * vec2( 1.0,  0.0));
+        vec3 bl = splatSample(vUv + texel * vec2(-1.0, -1.0));
+        vec3 bc = splatSample(vUv + texel * vec2( 0.0, -1.0));
+        vec3 br = splatSample(vUv + texel * vec2( 1.0, -1.0));
+
+        vec3 gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+        vec3 gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+        float edgeMag = length(gx) + length(gy);
+        // Protect bright sky / glowing neon highlights from noisy outlines while crisply outlining architecture & characters
         float luma = dot(col, vec3(0.299, 0.587, 0.114));
-        col = mix(col * vec3(0.95, 0.98, 1.05), col * vec3(1.03, 1.0, 0.96), smoothstep(0.15, 0.75, luma));
+        float outlineStrength = smoothstep(0.34, 0.92, edgeMag) * (1.0 - smoothstep(0.86, 1.02, luma) * 0.55);
+        vec3 inkLineCol = vec3(0.075, 0.085, 0.165);
+        col = mix(col, inkLineCol, outlineStrength * 0.58);
 
-        float vig = smoothstep(0.96, 0.28, dist);
-        col *= mix(0.72, 1.0, vig);
-        float grain = (fract(sin(dot(vUv * (uTime + 1.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.011;
-        col += grain;
+        // 2. Vibrant Splatoon pop-art saturation & punchy sunlit color grade
+        float postLuma = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(vec3(postLuma), col, 1.24);
+        // Cool cobalt shadow tint + warm sunlit highlight pop (signature Nintendo stylized daylight)
+        vec3 shadowTint = col * vec3(0.93, 0.98, 1.12) + vec3(0.014, 0.022, 0.048);
+        vec3 hiTint = col * vec3(1.04, 1.02, 0.96);
+        col = mix(shadowTint, hiTint, smoothstep(0.18, 0.72, postLuma));
 
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        // 3. Subtle graphic Ben-Day halftone dot accent in mid-dark shadows (iconic Splatoon print vibe)
+        vec2 px = vUv * uResolution;
+        vec2 rotPx = vec2(px.x * 0.866 - px.y * 0.5, px.x * 0.5 + px.y * 0.866) / 6.5;
+        float dotDist = length(fract(rotPx) - 0.5);
+        float shadowBand = (1.0 - smoothstep(0.12, 0.44, postLuma)) * smoothstep(0.02, 0.14, postLuma);
+        float halftone = smoothstep(0.32, 0.18, dotDist) * shadowBand;
+        col = mix(col, col * vec3(0.84, 0.88, 1.06), halftone * 0.24);
+
+        // 4. Clean subtle edge framing (keeps the frame crisp & lively, never dark/moody)
+        float dist = length(vUv - 0.5);
+        float vig = smoothstep(1.08, 0.42, dist);
+        col *= mix(0.90, 1.0, vig);
+
+        // Gentle punchy S-curve contrast
+        col = clamp((col - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+
+        gl_FragColor = vec4(col, 1.0);
       }
     `
   });
   composer.addPass(cinematicPass);
 
-  // Atmospheric Procedural Night Sky Dome
+  // Sun-Drenched Splatoon Stylized Sky Dome
   const skyDomeMat = createSkyDomeMaterial();
   const skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyDomeMat);
   skyDome.position.set(neighborhoodCenterX, 0, neighborhoodCenterZ);
@@ -147,6 +192,7 @@ export function createRendererRig({
     renderer,
     composer,
     bloomPass,
+    bloomScale,
     cinematicPass,
     skyDome,
     skyDomeMat,

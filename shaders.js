@@ -13,6 +13,68 @@ export function updateSharedSurfaceTime(t) {
   SHARED_SURFACE_TIME.value = t;
 }
 
+// Reusable Splatoon 3-band stylized cel-shading + cobalt shadow lift + vinyl specular pop + sunny Fresnel rim
+// Uses only Three.js r160 built-in fragment variables (reflectedLight, diffuseColor, normal, vViewPosition).
+const SPLATOON_CEL_LIGHTS_CHUNK = `#include <lights_fragment_end>
+{
+  float splatAlbedoLuma = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.08);
+  float splatDirLuma = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
+  float splatLit = clamp(splatDirLuma / splatAlbedoLuma, 0.0, 2.5);
+  float splatBandMid = smoothstep(0.11, 0.22, splatLit);
+  float splatBandHi = smoothstep(0.46, 0.60, splatLit);
+  float splatTarget = mix(0.10, mix(0.58, 1.12, splatBandHi), splatBandMid);
+  float splatRatio = splatLit > 0.002 ? clamp(splatTarget / splatLit, 0.50, 1.50) : 1.0;
+  reflectedLight.directDiffuse = mix(reflectedLight.directDiffuse, reflectedLight.directDiffuse * splatRatio, 0.68);
+
+  // Sunny Inkopolis cobalt/periwinkle shadow fill so shaded faces stay colorful & crisp
+  float splatShadowMask = 1.0 - smoothstep(0.05, 0.34, splatLit);
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.10, 0.18, 0.34) * splatShadowMask * 0.52;
+
+  // Glossy vinyl/toy-plastic specular highlight pop
+  float splatSpecLuma = dot(reflectedLight.directSpecular, vec3(0.299, 0.587, 0.114));
+  reflectedLight.directSpecular += reflectedLight.directSpecular * smoothstep(0.10, 0.34, splatSpecLuma) * 0.52;
+
+  // Crisp stylized Splatoon rim highlight along silhouettes
+  vec3 splatViewDir = normalize(vViewPosition);
+  float splatNdotV = clamp(dot(normalize(normal), splatViewDir), 0.0, 1.0);
+  float splatRim = smoothstep(0.56, 0.88, 1.0 - splatNdotV) * (0.28 + 0.72 * smoothstep(0.06, 0.48, splatLit));
+  vec3 splatRimCol = mix(vec3(0.38, 0.90, 1.0), vec3(1.0, 0.97, 0.78), smoothstep(0.18, 0.56, splatLit));
+  reflectedLight.indirectSpecular += splatRimCol * splatRim * 0.22;
+}`;
+
+export function applySplatoonToonShader(material) {
+  if (!material || !material.isMeshStandardMaterial || material.isMeshPhysicalMaterial || material.transparent) {
+    return material;
+  }
+  if (material.userData?.splatoonStyled || material.userData?.physicsUniforms) return material;
+  if (material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return material;
+  material.userData = material.userData || {};
+  material.userData.splatoonStyled = true;
+  material.customProgramCacheKey = () => 'splatoon-toon-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      SPLATOON_CEL_LIGHTS_CHUNK
+    );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
+export function applySplatoonStyleToObject(root) {
+  if (!root || typeof root.traverse !== 'function') return;
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    if (Array.isArray(obj.material)) {
+      for (let i = 0; i < obj.material.length; i++) {
+        applySplatoonToonShader(obj.material[i]);
+      }
+    } else {
+      applySplatoonToonShader(obj.material);
+    }
+  });
+}
+
 export function applySurfacePhysicsShader(material, options = {}) {
   const isFurniture = Boolean(options.isFurniture);
   const uniforms = options.sharedUniforms ?? {
@@ -357,11 +419,12 @@ export function applySurfacePhysicsShader(material, options = {}) {
            diffuseColor.rgb = mix(diffuseColor.rgb, ashCol, surfAshMask * 0.62);
          }
 
-         // Localized porous wetness darkening (damp wood/plaster & wet charcoal darken richly; metals less porous)
+         // Localized porous wetness darkening + glossy vibrant Splatoon aqua-ink sheen
          if (surfWet > 0.004) {
-           float porosity = mix(0.58, 0.18, metalness);
-           porosity = mix(porosity, 0.46, surfChar);
+           float porosity = mix(0.38, 0.12, metalness);
+           porosity = mix(porosity, 0.36, surfChar);
            diffuseColor.rgb *= (1.0 - porosity * surfWet);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.74, 0.96), surfWet * (1.0 - surfChar * 0.55) * 0.32);
          }
 
          // Progressive structural fracture cracks & plaster/masonry spalling
@@ -437,6 +500,10 @@ export function applySurfacePhysicsShader(material, options = {}) {
 
            totalEmissiveRadiance += emberCol;
          }`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        SPLATOON_CEL_LIGHTS_CHUNK
       );
   };
 
@@ -499,47 +566,55 @@ export function createSkyDomeMaterial() {
         vec3 d = normalize(vDir);
         float elev = clamp(d.y, 0.0, 1.0);
 
-        // Deep moonlit twilight zenith -> cool indigo mid-sky -> faint urban horizon glow
-        vec3 zenithCol = vec3(0.018, 0.028, 0.058);
-        vec3 midCol = vec3(0.042, 0.068, 0.125);
-        vec3 horizonCol = vec3(0.095, 0.125, 0.195);
+        // Iconic sun-drenched Splatoon Inkopolis summer sky: electric azure zenith -> turquoise mid-sky -> sunny aqua-cream horizon
+        vec3 zenithDay = vec3(0.06, 0.48, 0.96);
+        vec3 midDay = vec3(0.18, 0.78, 0.99);
+        vec3 horizonDay = vec3(0.76, 0.96, 1.0);
+
+        // Dramatic Splatfest-style electric violet/indigo storm sky during disasters
+        vec3 zenithStorm = vec3(0.12, 0.10, 0.34);
+        vec3 midStorm = vec3(0.22, 0.16, 0.46);
+        vec3 horizonStorm = vec3(0.32, 0.28, 0.56);
+
+        vec3 zenithCol = mix(zenithDay, zenithStorm, uStormDarken);
+        vec3 midCol = mix(midDay, midStorm, uStormDarken);
+        vec3 horizonCol = mix(horizonDay, horizonStorm, uStormDarken);
 
         vec3 sky = mix(horizonCol, midCol, smoothstep(0.0, 0.28, elev));
         sky = mix(sky, zenithCol, smoothstep(0.24, 0.85, elev));
 
-        // Subtle high-altitude night clouds illuminated by moonlight & neighborhood fire bounce
-        if (d.y > 0.02) {
-          vec2 cloudUv = d.xz / (d.y + 0.18) * 1.45 + vec2(uTime * 0.012, -uTime * 0.006);
+        // Stylized chunky cel-shaded cumulus clouds (crisp sunlit cream tops + periwinkle shadow bases)
+        if (d.y > 0.015) {
+          vec2 cloudUv = d.xz / (d.y + 0.24) * 1.15 + vec2(uTime * 0.014, -uTime * 0.007);
           float cl = fbm2D(cloudUv);
-          float cloudMask = smoothstep(0.46, 0.78, cl) * smoothstep(0.02, 0.22, d.y) * (1.0 - smoothstep(0.7, 1.0, d.y));
-          vec3 cloudCol = mix(vec3(0.08, 0.11, 0.17), vec3(0.04, 0.055, 0.08), uStormDarken);
-          cloudCol += vec3(0.55, 0.18, 0.04) * uFireHaze * 0.65;
-          cloudCol += vec3(0.5, 0.65, 0.88) * uLightning * 0.55;
-          sky = mix(sky, cloudCol, cloudMask * (0.35 + 0.4 * uStormDarken));
+          float clDetail = noise2D(cloudUv * 2.4 + vec2(3.1, -1.7));
+          float cloudVal = cl * 0.72 + clDetail * 0.28;
+          // Crisp graphic cel-stepped cloud silhouettes
+          float cloudMask = smoothstep(0.49, 0.57, cloudVal) * smoothstep(0.015, 0.14, d.y) * (1.0 - smoothstep(0.68, 0.96, d.y));
+          float cloudLitBand = smoothstep(0.55, 0.68, cloudVal + d.y * 0.12);
+          vec3 cloudShadowDay = vec3(0.64, 0.84, 0.98);
+          vec3 cloudTopDay = vec3(1.0, 0.99, 0.95);
+          vec3 cloudDayCol = mix(cloudShadowDay, cloudTopDay, cloudLitBand);
+          vec3 cloudStormCol = mix(vec3(0.20, 0.18, 0.38), vec3(0.42, 0.34, 0.62), cloudLitBand);
+          vec3 cloudCol = mix(cloudDayCol, cloudStormCol, uStormDarken);
+          cloudCol += vec3(0.85, 0.34, 0.10) * uFireHaze * 0.45;
+          cloudCol += vec3(0.45, 0.92, 1.0) * uLightning * 0.65;
+          sky = mix(sky, cloudCol, cloudMask * 0.92);
         }
 
-        // Moon disc & atmospheric halo aligned with scene keyLight direction
-        vec3 moonDir = normalize(vec3(0.32, 0.68, 0.66));
-        float mDot = max(dot(d, moonDir), 0.0);
-        float moonHalo = pow(mDot, 12.0) * 0.24 + pow(mDot, 96.0) * 0.55;
-        float moonDisc = smoothstep(0.9985, 0.9994, mDot) * 1.65;
-        sky += vec3(0.68, 0.80, 0.98) * (moonHalo + moonDisc) * (1.0 - uStormDarken * 0.75);
+        // Blazing stylized cartoon sun disc + crisp ring halo aligned with scene keyLight
+        vec3 sunDir = normalize(vec3(-0.36, 0.74, 0.56));
+        float sDot = max(dot(d, sunDir), 0.0);
+        float sunOuterGlow = pow(sDot, 8.0) * 0.22;
+        float sunRing = smoothstep(0.986, 0.991, sDot) * (1.0 - smoothstep(0.993, 0.996, sDot)) * 0.42;
+        float sunDisc = smoothstep(0.9945, 0.9968, sDot) * 1.45;
+        sky += vec3(1.0, 0.95, 0.72) * (sunOuterGlow + sunRing + sunDisc) * (1.0 - uStormDarken * 0.85);
 
-        // Crisp procedural stars in clear upper sky
-        if (d.y > 0.12 && uStormDarken < 0.85) {
-          vec2 starCell = floor(d.xz / (d.y + 0.35) * 160.0);
-          float sh = hash21(starCell);
-          if (sh > 0.992) {
-            float twinkle = 0.65 + 0.35 * sin(uTime * 2.5 + sh * 250.0);
-            sky += vec3(0.75, 0.84, 1.0) * twinkle * smoothstep(0.12, 0.45, d.y) * (1.0 - uStormDarken) * 0.65;
-          }
-        }
-
-        // Dynamic warm horizon glow from active neighborhood fires + storm darkening
-        float horizonGlow = exp(-elev * 5.2);
-        sky = mix(sky, sky * 0.42, uStormDarken * 0.65);
-        sky += vec3(0.55, 0.18, 0.03) * horizonGlow * uFireHaze * 0.75;
-        sky += vec3(0.28, 0.38, 0.55) * uLightning * 0.4;
+        // Warm sunset-peach bounce along the horizon + active fire coral glow + neon cyan lightning
+        float horizonBand = exp(-elev * 5.8);
+        sky += vec3(0.16, 0.08, 0.06) * horizonBand * (1.0 - uStormDarken * 0.7);
+        sky += vec3(0.85, 0.28, 0.12) * horizonBand * uFireHaze * 0.55;
+        sky += vec3(0.32, 0.88, 1.0) * uLightning * 0.45;
 
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -591,17 +666,20 @@ export function createHoseStreamMaterial() {
         vec3 V = normalize(vViewPos);
         float rim = pow(1.0 - abs(dot(N, V)), 2.2);
 
-        // Directional key-light specular glint on pressurized liquid jet
-        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
-        float spec = pow(max(dot(normalize(vWorldNormal), normalize(L + vec3(0.0, 0.25, 0.95))), 0.0), 24.0);
+        // Stylized Splatoon glossy electric-cyan ink jet with chunky specular ribbons
+        vec3 L = normalize(vec3(-0.36, 0.74, 0.56));
+        float spec = smoothstep(0.55, 0.85, pow(max(dot(normalize(vWorldNormal), normalize(L + vec3(0.0, 0.25, 0.95))), 0.0), 16.0));
+        float celStreak = smoothstep(0.36, 0.62, streak);
 
-        float aerate = smoothstep(0.18, 0.92, t) * (0.5 + 0.5 * streak);
-        vec3 coreCol = mix(vec3(0.42, 0.80, 0.96), vec3(0.92, 0.98, 1.0), clamp(aerate + rim * 0.65, 0.0, 1.0));
-        coreCol += vec3(0.28, 0.38, 0.46) * smoothstep(0.62, 0.92, streak) + vec3(0.75, 0.9, 1.0) * spec * 0.65;
+        float aerate = smoothstep(0.18, 0.92, t) * (0.45 + 0.55 * celStreak);
+        vec3 inkDeep = vec3(0.0, 0.66, 1.0);
+        vec3 inkBright = vec3(0.20, 0.96, 1.0);
+        vec3 coreCol = mix(inkDeep, inkBright, clamp(celStreak * 0.7 + aerate * 0.4, 0.0, 1.0));
+        coreCol = mix(coreCol, vec3(0.95, 1.0, 1.0), clamp(spec * 0.82 + rim * 0.55, 0.0, 1.0));
 
         float ends = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.84, t);
-        float density = mix(0.88, 0.52, t) * (0.68 + 0.48 * streak);
-        float alpha = clamp(ends * (density + rim * 0.35), 0.0, 0.94);
+        float density = mix(0.96, 0.68, t) * (0.76 + 0.36 * celStreak);
+        float alpha = clamp(ends * (density + rim * 0.3), 0.0, 0.98);
         if (alpha < 0.01) discard;
 
         gl_FragColor = vec4(coreCol, alpha);
@@ -656,16 +734,17 @@ export function createWaterfallMaterial(seed = 0.0) {
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 N = normalize(vWorldNormal);
-        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
-        float spec = pow(max(abs(dot(N, normalize(L + V))), 0.0), 28.0) * (1.0 - foam * 0.5);
+        vec3 L = normalize(vec3(-0.36, 0.74, 0.56));
+        float spec = smoothstep(0.42, 0.76, pow(max(abs(dot(N, normalize(L + V))), 0.0), 18.0)) * (1.0 - foam * 0.4);
+        float celFoam = smoothstep(0.32, 0.58, foam);
 
-        vec3 waterCol = mix(vec3(0.24, 0.64, 0.84), vec3(0.92, 0.97, 1.0), foam);
-        waterCol += vec3(0.65, 0.85, 1.0) * spec * 0.55;
+        vec3 waterCol = mix(vec3(0.02, 0.74, 1.0), vec3(0.92, 0.99, 1.0), celFoam);
+        waterCol += vec3(0.65, 0.96, 1.0) * spec * 0.65;
         float vertFade = smoothstep(1.0, 0.90, vUv.y) * smoothstep(0.0, 0.08, vUv.y);
-        float alpha = horiz * vertFade * (0.34 + 0.56 * streaks + bottomFoam * 0.25) * clamp(uIntensity, 0.0, 1.0);
+        float alpha = horiz * vertFade * (0.52 + 0.46 * streaks + bottomFoam * 0.25) * clamp(uIntensity, 0.0, 1.0);
         if (alpha < 0.01) discard;
 
-        gl_FragColor = vec4(waterCol, clamp(alpha, 0.0, 0.88));
+        gl_FragColor = vec4(waterCol, clamp(alpha, 0.0, 0.94));
       }
     `,
     transparent: true,
@@ -715,20 +794,23 @@ export function createInstancedFlameMaterial() {
         float n2 = fbm2D(vec2(uv.x * 6.5 - vSeed, y * 5.2 - flow * 1.45));
         float turb = (n1 * 0.65 + n2 * 0.35) - 0.48;
 
-        float taper = mix(0.86, 0.12, pow(y, 0.72));
+        float taper = mix(0.88, 0.14, pow(y, 0.72));
         float dist = abs(x + turb * (0.35 + y * 0.88)) / max(0.08, taper);
-        float shape = smoothstep(1.0, 0.16, dist) * smoothstep(0.0, 0.14, y) * smoothstep(1.0, 0.58, y + n2 * 0.28);
+        // Crisp stylized graphic flame silhouette (Splatoon comic VFX)
+        float shape = smoothstep(0.96, 0.52, dist) * smoothstep(0.0, 0.12, y) * smoothstep(0.98, 0.66, y + n2 * 0.26);
 
-        // Blackbody thermal ramp with realistic subtle blue oxygen-rich combustion core at base
-        float heat = clamp((1.0 - y * 0.72) * (0.75 + 0.52 * n1) * vLife * vIntensity, 0.0, 1.35);
-        vec3 col = mix(vec3(0.68, 0.06, 0.01), vec3(1.0, 0.38, 0.03), smoothstep(0.08, 0.50, heat));
-        col = mix(col, vec3(1.0, 0.94, 0.72), smoothstep(0.54, 1.05, heat));
-        float blueBase = smoothstep(0.24, 0.05, y) * smoothstep(0.55, 0.08, dist) * smoothstep(0.45, 0.9, vIntensity);
-        col = mix(col, vec3(0.22, 0.52, 1.15), blueBase * 0.38);
+        // Stepped cel-band neon fire palette: hot coral-magenta rim -> electric neon orange -> blazing lemon core
+        float heat = clamp((1.0 - y * 0.68) * (0.76 + 0.50 * n1) * vLife * vIntensity, 0.0, 1.35);
+        float band1 = smoothstep(0.18, 0.30, heat);
+        float band2 = smoothstep(0.56, 0.70, heat);
+        vec3 col = mix(vec3(1.0, 0.10, 0.36), vec3(1.0, 0.42, 0.02), band1);
+        col = mix(col, vec3(1.0, 0.96, 0.36), band2);
+        float cyanBase = smoothstep(0.22, 0.05, y) * smoothstep(0.52, 0.12, dist) * smoothstep(0.45, 0.9, vIntensity);
+        col = mix(col, vec3(0.12, 0.88, 1.0), cyanBase * 0.42);
 
-        float alpha = shape * smoothstep(0.0, 0.24, vLife) * 0.86;
+        float alpha = shape * smoothstep(0.0, 0.20, vLife) * 0.92;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col * (1.05 + heat * 0.48), alpha);
+        gl_FragColor = vec4(col * (1.02 + heat * 0.36), alpha);
       }
     `,
     transparent: true,
@@ -774,20 +856,21 @@ export function createInstancedSmokeMaterial(isSteam = false) {
         vec2 p = (vUv - 0.5) * 2.0;
         float r = length(p);
         float n = fbm2D(vUv * 3.4 + vec2(vSeed, -uTime * 0.72));
-        float mask = smoothstep(1.0, 0.14, r + (n - 0.5) * 0.56);
+        float mask = smoothstep(0.96, 0.54, r + (n - 0.5) * 0.48);
         float alpha = mask * smoothstep(0.0, 0.20, vLife) * smoothstep(1.0, 0.85, vLife) * vOpacity;
         if (alpha < 0.01) discard;
 
-        // Pseudo-3D spherical billow shading: moonlit key from upper-right + warm firelight under-scatter
-        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.65, p.y + (n - 0.5) * 0.55, sqrt(max(0.05, 1.0 - r * r))));
-        float keyLit = clamp(dot(billowN, normalize(vec3(0.38, 0.76, 0.52))) * 0.5 + 0.5, 0.0, 1.0);
-        float underLit = clamp(dot(billowN, vec3(0.0, -0.88, 0.45)), 0.0, 1.0);
+        // Stylized Splatoon cel-stepped puff shading (sunny top crown + vibrant ink-indigo shadow base)
+        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.55, p.y + (n - 0.5) * 0.45, sqrt(max(0.05, 1.0 - r * r))));
+        float keyLit = smoothstep(0.36, 0.62, dot(billowN, normalize(vec3(-0.36, 0.76, 0.52))) * 0.5 + 0.5);
+        float underLit = smoothstep(0.25, 0.68, dot(billowN, vec3(0.0, -0.88, 0.45)));
 
-        vec3 baseCol = ${isSteam ? 'vec3(0.84, 0.91, 0.97)' : 'vec3(0.075, 0.080, 0.098)'};
-        vec3 col = baseCol * (0.62 + 0.58 * keyLit) * (0.78 + 0.36 * n);
+        vec3 shadowCol = ${isSteam ? 'vec3(0.68, 0.90, 0.98)' : 'vec3(0.14, 0.14, 0.26)'};
+        vec3 litCol = ${isSteam ? 'vec3(0.97, 1.0, 1.0)' : 'vec3(0.32, 0.34, 0.48)'};
+        vec3 col = mix(shadowCol, litCol, keyLit);
         ${isSteam
-          ? 'col += vec3(0.28, 0.14, 0.04) * underLit * uFireGlow * 0.35;'
-          : 'col += vec3(0.85, 0.28, 0.04) * underLit * uFireGlow * (0.35 + 0.45 * n) * smoothstep(0.2, 0.95, vLife);'}
+          ? 'col += vec3(0.22, 0.88, 1.0) * underLit * 0.16;'
+          : 'col += vec3(1.0, 0.34, 0.10) * underLit * uFireGlow * (0.45 + 0.45 * n) * smoothstep(0.2, 0.95, vLife);'}
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -834,14 +917,14 @@ export function createInstancedDustMaterial() {
         float r = length(p);
         float n = fbm2D(vUv * 3.8 + vec2(vSeed, -uTime * 0.35));
         float fine = noise2D(vUv * 9.5 - vec2(vSeed * 2.0, uTime * 0.25));
-        float mask = smoothstep(1.0, 0.12, r + (n - 0.5) * 0.62);
-        float alpha = mask * smoothstep(0.0, 0.26, vLife) * smoothstep(1.0, 0.88, vLife) * vOpacity;
+        float mask = smoothstep(0.95, 0.50, r + (n - 0.5) * 0.54);
+        float alpha = mask * smoothstep(0.0, 0.24, vLife) * smoothstep(1.0, 0.88, vLife) * vOpacity;
         if (alpha < 0.01) discard;
 
-        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.5, p.y, sqrt(max(0.05, 1.0 - r * r))));
-        float keyLit = clamp(dot(billowN, normalize(vec3(0.38, 0.76, 0.52))) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 dustCol = mix(vec3(0.38, 0.36, 0.34), vec3(0.76, 0.73, 0.69), n * 0.72 + fine * 0.28) * (0.65 + 0.45 * keyLit);
-        dustCol += vec3(0.45, 0.16, 0.04) * clamp(-billowN.y, 0.0, 1.0) * uFireGlow * 0.35;
+        vec3 billowN = normalize(vec3(p.x + (n - 0.5) * 0.45, p.y, sqrt(max(0.05, 1.0 - r * r))));
+        float keyLit = smoothstep(0.35, 0.65, dot(billowN, normalize(vec3(-0.36, 0.76, 0.52))) * 0.5 + 0.5);
+        vec3 dustCol = mix(vec3(0.66, 0.68, 0.78), vec3(0.98, 0.95, 0.86), keyLit);
+        dustCol += vec3(0.95, 0.32, 0.12) * clamp(-billowN.y, 0.0, 1.0) * uFireGlow * 0.35;
         gl_FragColor = vec4(dustCol, alpha);
       }
     `,
@@ -880,13 +963,15 @@ export function createInstancedWaterDropletMaterial() {
         float taper = mix(0.85, 1.15, vUv.y);
         vec2 q = vec2(p.x / taper, p.y);
         float r = length(q);
-        float body = smoothstep(1.0, 0.24, r);
+        float body = smoothstep(0.96, 0.68, r);
         if (body < 0.01) discard;
 
-        float glint = smoothstep(0.42, 0.05, length(p - vec2(-0.24, 0.28)));
-        float rim = smoothstep(0.45, 0.92, r) * body;
-        vec3 col = mix(vec3(0.45, 0.80, 0.96), vec3(0.95, 0.99, 1.0), clamp(glint * 0.9 + rim * 0.45, 0.0, 1.0));
-        float alpha = body * smoothstep(0.0, 0.22, vLife) * 0.86;
+        // Chunky glossy Splatoon ink-splat droplet with crisp white comic glint & vibrant cyan rim
+        float glint = smoothstep(0.32, 0.14, length(p - vec2(-0.26, 0.28)));
+        float rim = smoothstep(0.55, 0.92, r) * body;
+        vec3 col = mix(vec3(0.0, 0.76, 1.0), vec3(0.25, 0.98, 1.0), rim * 0.65);
+        col = mix(col, vec3(1.0, 1.0, 1.0), glint * 0.95);
+        float alpha = body * smoothstep(0.0, 0.18, vLife) * 0.96;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -919,12 +1004,13 @@ export function createInstancedRippleMaterial() {
         float progress = 1.0 - vLife;
         float r1 = mix(0.18, 0.92, progress);
         float r2 = mix(0.05, 0.68, progress);
-        float ring1 = exp(-pow((r - r1) * 14.0, 2.0));
-        float ring2 = exp(-pow((r - r2) * 16.0, 2.0)) * 0.65;
-        float mask = (ring1 + ring2) * smoothstep(1.0, 0.78, r);
-        float alpha = mask * vLife * smoothstep(0.0, 0.12, progress) * 0.72;
+        float ring1 = smoothstep(0.11, 0.03, abs(r - r1));
+        float ring2 = smoothstep(0.09, 0.025, abs(r - r2)) * 0.75;
+        float mask = clamp(ring1 + ring2, 0.0, 1.0) * smoothstep(1.0, 0.82, r);
+        float alpha = mask * vLife * smoothstep(0.0, 0.10, progress) * 0.88;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(vec3(0.84, 0.95, 1.0), alpha);
+        vec3 col = mix(vec3(0.18, 0.94, 1.0), vec3(1.0, 1.0, 1.0), ring1 * 0.65);
+        gl_FragColor = vec4(col, alpha);
       }
     `,
     transparent: true,
@@ -963,10 +1049,11 @@ export function createInstancedSparkMaterial() {
         float r = length((vUv - 0.5) * 2.0);
         float core = exp(-r * r * 5.2);
         if (core < 0.02) discard;
-        float flicker = 0.78 + 0.22 * sin(uTime * 22.0 + vSeed * 8.0);
-        vec3 col = mix(vec3(1.0, 0.35, 0.02), vec3(1.0, 0.95, 0.72), smoothstep(0.25, 0.85, core));
-        float alpha = core * smoothstep(0.0, 0.18, vLife) * 0.95;
-        gl_FragColor = vec4(col * (1.85 * flicker), alpha);
+        float flicker = 0.82 + 0.18 * sin(uTime * 22.0 + vSeed * 8.0);
+        vec3 outerSpark = fract(vSeed * 7.3) > 0.5 ? vec3(1.0, 0.18, 0.62) : vec3(1.0, 0.45, 0.02);
+        vec3 col = mix(outerSpark, vec3(1.0, 0.98, 0.45), smoothstep(0.28, 0.78, core));
+        float alpha = smoothstep(0.08, 0.42, core) * smoothstep(0.0, 0.18, vLife) * 0.95;
+        gl_FragColor = vec4(col * (1.55 * flicker), alpha);
       }
     `,
     transparent: true,
@@ -1087,22 +1174,23 @@ export function createTornadoFunnelMaterial({ isOuter = false, seed = 0.0 } = {}
         float softEdge = smoothstep(0.05, 0.62, ndotv);
         float endFade = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.86, 1.0, h));
 
-        vec3 dustCol = vec3(0.24, 0.21, 0.19);
-        vec3 coreCol = vec3(0.20, 0.25, 0.32);
-        vec3 cloudCol = vec3(0.36, 0.42, 0.50);
+        float celRibbons = smoothstep(0.32, 0.68, ribbons);
+        vec3 dustCol = vec3(0.42, 0.36, 0.66);
+        vec3 coreCol = vec3(0.24, 0.28, 0.62);
+        vec3 cloudCol = vec3(0.38, 0.66, 0.92);
         vec3 col = mix(dustCol, coreCol, smoothstep(0.0, 0.32, h));
         col = mix(col, cloudCol, smoothstep(0.45, 0.95, h));
-        col *= (0.68 + 0.62 * ribbons);
+        col *= (0.76 + 0.56 * celRibbons);
 
-        col = mix(col, vec3(0.56, 0.74, 0.84) * (0.8 + 0.35 * ribbons), clamp(uWaterGlow * 0.55, 0.0, 0.55));
+        col = mix(col, vec3(0.16, 0.88, 1.0) * (0.85 + 0.30 * celRibbons), clamp(uWaterGlow * 0.65, 0.0, 0.65));
 
-        float fireRibbons = smoothstep(0.42, 0.84, ribbons) * (1.0 - h * 0.45) * clamp(uFireGlow, 0.0, 1.0);
-        vec3 fireCol = mix(vec3(1.0, 0.32, 0.04), vec3(1.0, 0.88, 0.45), smoothstep(0.55, 0.92, ribbons));
-        col += fireCol * fireRibbons * 1.65;
+        float fireRibbons = smoothstep(0.42, 0.72, ribbons) * (1.0 - h * 0.45) * clamp(uFireGlow, 0.0, 1.0);
+        vec3 fireCol = mix(vec3(1.0, 0.20, 0.42), vec3(1.0, 0.92, 0.25), smoothstep(0.55, 0.86, ribbons));
+        col += fireCol * fireRibbons * 1.55;
 
-        col += vec3(0.75, 0.86, 1.0) * uLightning * (0.35 + 0.65 * (1.0 - ndotv)) * (0.4 + 0.6 * h);
+        col += vec3(0.45, 0.96, 1.0) * uLightning * (0.35 + 0.65 * (1.0 - ndotv)) * (0.4 + 0.6 * h);
 
-        float alpha = softEdge * endFade * (0.36 + 0.72 * ribbons) * uOpacityScale * uIntensity;
+        float alpha = softEdge * endFade * (0.44 + 0.68 * celRibbons) * uOpacityScale * uIntensity;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.9));
       }
@@ -1287,33 +1375,34 @@ export function createFlashFloodWaveMaterial() {
         float n2 = fbm2D(flowUv * 2.35 - vec2(uTime * 1.8 * uDirection, sin(vWorldPos.x * 0.25)));
         float turb = n1 * 0.6 + n2 * 0.4;
 
-        vec3 deepWater = vec3(0.04, 0.17, 0.24);
-        vec3 murkyTeal = vec3(0.12, 0.33, 0.39);
-        vec3 siltBrown = vec3(0.24, 0.28, 0.25);
-        vec3 foamWhite = vec3(0.84, 0.93, 0.97);
+        // Glossy vibrant Splatoon Turquoise-Cyan Ink Tsunami Wave!
+        vec3 deepWater = vec3(0.0, 0.44, 0.92);
+        vec3 murkyTeal = vec3(0.04, 0.82, 0.98);
+        vec3 neonAqua = vec3(0.24, 0.98, 0.94);
+        vec3 foamWhite = vec3(0.96, 1.0, 1.0);
 
         float depthMix = clamp(1.0 - exp(-vDepth * 0.85), 0.0, 1.0);
         vec3 baseCol = mix(murkyTeal, deepWater, depthMix);
-        baseCol = mix(baseCol, siltBrown, smoothstep(0.35, 0.85, n1) * 0.36);
+        baseCol = mix(baseCol, neonAqua, smoothstep(0.42, 0.74, n1) * 0.42);
 
-        // Scene directional moonlight diffuse + crisp Blinn-Phong water specular + Fresnel
+        // Sunny key-light cel-diffuse + chunky glossy ink specular + bright aqua Fresnel
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 N = normalize(vApproxNormal + vec3((turb - 0.5) * 0.45, 0.0, (n2 - 0.5) * 0.45));
-        vec3 L = normalize(vec3(0.32, 0.68, 0.66));
-        float ndotl = clamp(dot(N, L), 0.0, 1.0);
+        vec3 L = normalize(vec3(-0.36, 0.74, 0.56));
+        float ndotl = smoothstep(0.18, 0.62, clamp(dot(N, L), 0.0, 1.0));
         vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 48.0);
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        float spec = smoothstep(0.35, 0.72, pow(max(dot(N, H), 0.0), 28.0));
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.6);
 
-        baseCol *= (0.65 + 0.55 * ndotl);
-        baseCol += vec3(0.28, 0.44, 0.56) * fresnel * 0.58 + vec3(0.85, 0.94, 1.0) * spec * 0.95;
+        baseCol *= (0.76 + 0.36 * ndotl);
+        baseCol += vec3(0.25, 0.94, 1.0) * fresnel * 0.62 + vec3(1.0, 1.0, 1.0) * spec * 0.85;
 
-        float crestFoam = smoothstep(0.18, 0.72, vCrest + turb * 0.42) * smoothstep(0.1, 0.45, vCrest);
-        float streakFoam = smoothstep(0.68, 0.88, turb) * 0.55;
+        float crestFoam = smoothstep(0.22, 0.54, vCrest + turb * 0.40) * smoothstep(0.1, 0.40, vCrest);
+        float streakFoam = smoothstep(0.62, 0.78, turb) * 0.62;
         float foam = clamp(crestFoam * 1.15 + streakFoam, 0.0, 1.0);
-        vec3 col = mix(baseCol, foamWhite * (0.78 + 0.28 * ndotl), foam);
+        vec3 col = mix(baseCol, foamWhite, foam);
 
-        float alpha = depthMask * mix(0.66, 0.92, clamp(vDepth * 0.55 + foam * 0.35, 0.0, 1.0));
+        float alpha = depthMask * mix(0.84, 0.97, clamp(vDepth * 0.55 + foam * 0.35, 0.0, 1.0));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -1411,11 +1500,11 @@ export function createMeteorCoreMaterial() {
         vec3 V = normalize(vViewPos);
         float rim = pow(1.0 - max(dot(normalize(vNormal), V), 0.0), 1.8);
 
-        vec3 crust = vec3(0.14, 0.07, 0.04);
-        vec3 magma = mix(vec3(1.6, 0.42, 0.04), vec3(2.8, 2.1, 1.1), smoothstep(0.5, 0.92, n));
-        float crackMask = smoothstep(0.36, 0.72, n);
+        vec3 crust = vec3(0.18, 0.10, 0.28);
+        vec3 magma = mix(vec3(1.5, 0.14, 0.52), vec3(2.4, 2.0, 0.35), smoothstep(0.45, 0.82, n));
+        float crackMask = smoothstep(0.38, 0.62, n);
         vec3 col = mix(crust, magma, crackMask);
-        col += vec3(2.4, 1.25, 0.35) * rim * 1.15;
+        col += vec3(2.2, 0.55, 0.95) * rim * 1.05;
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -1458,9 +1547,9 @@ export function createMeteorTrailMaterial() {
         float softEdge = smoothstep(0.04, 0.52, ndotv);
         float tailFade = (1.0 - smoothstep(0.12, 1.0, h)) * smoothstep(0.0, 0.08, h);
 
-        vec3 hotWhite = vec3(2.6, 2.2, 1.4);
-        vec3 plasmaOrange = vec3(1.9, 0.58, 0.08);
-        vec3 emberRed = vec3(0.85, 0.14, 0.03);
+        vec3 hotWhite = vec3(2.2, 2.1, 0.55);
+        vec3 plasmaOrange = vec3(2.0, 0.32, 0.12);
+        vec3 emberRed = vec3(1.3, 0.08, 0.48);
 
         vec3 col = mix(hotWhite, plasmaOrange, smoothstep(0.04, 0.42, h));
         col = mix(col, emberRed, smoothstep(0.45, 0.92, h));

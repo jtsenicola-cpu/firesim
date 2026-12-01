@@ -201,73 +201,102 @@ export function createBrushedMetalBumpMap(repeat = [2, 2]) {
   return createLinearHeightMap('metal', repeat);
 }
 
-export function createModernArtTexture(bgHex = '#f8fafc', accentA = '#0284c7', accentB = '#f97316') {
-  return makeCanvasTexture(`albedo:art:${bgHex}:${accentA}:${accentB}`, 256, 256, (ctx, w, h) => {
+function drawInkSplat(ctx, cx, cy, r, color, seed = 1) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  const lobes = 14;
+  for (let i = 0; i <= lobes; i++) {
+    const a = (i / lobes) * Math.PI * 2;
+    const rad = r * (0.68 + 0.45 * hash2(i, seed, 19));
+    const px = cx + Math.cos(a) * rad;
+    const py = cy + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  for (let d = 0; d < 7; d++) {
+    const a = hash2(d, seed, 29) * Math.PI * 2;
+    const dist = r * (1.05 + 0.58 * hash2(d, seed, 37));
+    const dr = r * (0.09 + 0.14 * hash2(d, seed, 43));
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, dr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function createModernArtTexture(bgHex = '#fffdf5', accentA = '#00d4ff', accentB = '#ff1e8a') {
+  return makeCanvasTexture(`albedo:art:splat:${bgHex}:${accentA}:${accentB}`, 256, 256, (ctx, w, h) => {
     ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle linen canvas grain
-    for (let i = 0; i < 64; i++) {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.03)';
-      ctx.fillRect(0, i * 4, w, 1);
-      ctx.fillRect(i * 4, 0, 1, h);
+    // Subtle diagonal Splatoon street-poster halftone stripes
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.06)';
+    for (let i = -h; i < w + h; i += 18) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + 8, 0);
+      ctx.lineTo(i - h + 8, h);
+      ctx.lineTo(i - h, h);
+      ctx.closePath();
+      ctx.fill();
     }
 
-    // Mid-century geometric abstract blocks
-    ctx.fillStyle = accentA;
-    ctx.beginPath();
-    ctx.arc(w * 0.36, h * 0.44, w * 0.28, 0, Math.PI * 2);
-    ctx.fill();
+    // Bold Splatoon ink splatters + graphic arrow decals
+    drawInkSplat(ctx, w * 0.34, h * 0.42, w * 0.24, accentA, 3);
+    drawInkSplat(ctx, w * 0.68, h * 0.62, w * 0.20, accentB, 7);
+    drawInkSplat(ctx, w * 0.72, h * 0.24, w * 0.10, '#ffe600', 11);
 
-    ctx.fillStyle = accentB;
-    ctx.fillRect(w * 0.48, h * 0.32, w * 0.38, h * 0.46);
-
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 7;
+    // Chunky graphic slash + street-art chevron accents
+    ctx.strokeStyle = '#14151f';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(w * 0.16, h * 0.78);
-    ctx.lineTo(w * 0.84, h * 0.24);
+    ctx.moveTo(w * 0.14, h * 0.80);
+    ctx.lineTo(w * 0.86, h * 0.22);
     ctx.stroke();
 
-    // Inner mat border
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(5, 5, w - 10, h - 10);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.14, h * 0.80);
+    ctx.lineTo(w * 0.86, h * 0.22);
+    ctx.stroke();
+
+    // Bold ink frame border
+    ctx.strokeStyle = '#14151f';
+    ctx.lineWidth = 12;
+    ctx.strokeRect(6, 6, w - 12, h - 12);
   }, [1, 1], true);
 }
 
 export function createFoliageTexture() {
-  return makeCanvasTexture('albedo:foliage', 256, 256, (ctx, w, h) => {
+  return makeCanvasTexture('albedo:foliage:splat', 256, 256, (ctx, w, h) => {
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#2d6a3e');
-    grad.addColorStop(0.5, '#1f5630');
-    grad.addColorStop(1, '#163d22');
+    grad.addColorStop(0, '#5ef56c');
+    grad.addColorStop(0.5, '#22d35e');
+    grad.addColorStop(1, '#0d9458');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Central leaf midrib and lateral veins
-    ctx.strokeStyle = 'rgba(134, 239, 172, 0.35)';
-    ctx.lineWidth = 3;
+    // Crisp cel-style leaf midrib and graphic veins
+    ctx.strokeStyle = 'rgba(217, 255, 168, 0.65)';
+    ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(w * 0.5, 0);
     ctx.lineTo(w * 0.5, h);
     ctx.stroke();
 
-    ctx.lineWidth = 1.6;
-    for (let y = 16; y < h; y += 22) {
+    ctx.lineWidth = 2.4;
+    for (let y = 18; y < h; y += 26) {
       ctx.beginPath();
       ctx.moveTo(w * 0.5, y);
       ctx.lineTo(w * 0.08, y - 16);
       ctx.moveTo(w * 0.5, y);
       ctx.lineTo(w * 0.92, y - 16);
       ctx.stroke();
-    }
-
-    for (let i = 0; i < 400; i++) {
-      const x = hash2(i, 1, 71) * w;
-      const y = hash2(i, 2, 73) * h;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(167, 243, 208, 0.07)' : 'rgba(5, 46, 22, 0.12)';
-      ctx.fillRect(x, y, 4, 4);
     }
   }, [1, 1], true);
 }
@@ -303,35 +332,45 @@ export function createLeatherBumpMap(repeat = [2, 2]) {
 }
 
 export function createAsphaltTextures(repeat = [12, 3]) {
-  const map = makeCanvasTexture('albedo:asphalt', 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#1b202b';
+  const map = makeCanvasTexture('albedo:asphalt:splat', 256, 256, (ctx, w, h) => {
+    // Clean sunlit Inkopolis blue-slate skatepark asphalt with crisp graphic texture & subtle street paint flecks
+    ctx.fillStyle = '#47556b';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 2400; i++) {
+    for (let i = 0; i < 1400; i++) {
       const x = hash2(i, 1, 97) * w;
       const y = hash2(i, 2, 101) * h;
       const b = hash2(i, 3, 103);
-      ctx.fillStyle = b > 0.55
-        ? `rgba(148,163,184,${(0.05 + b * 0.08).toFixed(3)})`
-        : `rgba(5,8,14,${(0.12 + (1 - b) * 0.16).toFixed(3)})`;
-      ctx.fillRect(x, y, 2, 2);
+      ctx.fillStyle = b > 0.52
+        ? `rgba(186, 214, 245, ${(0.06 + b * 0.09).toFixed(3)})`
+        : `rgba(28, 36, 56, ${(0.09 + (1 - b) * 0.12).toFixed(3)})`;
+      ctx.fillRect(x, y, 3, 3);
     }
+    // Playful subtle Splatoon street-art paint drips along asphalt
+    drawInkSplat(ctx, w * 0.24, h * 0.30, 12, 'rgba(255, 30, 138, 0.22)', 5);
+    drawInkSplat(ctx, w * 0.76, h * 0.72, 14, 'rgba(0, 212, 255, 0.22)', 9);
+    drawInkSplat(ctx, w * 0.62, h * 0.22, 9, 'rgba(163, 255, 0, 0.20)', 13);
   }, repeat, true);
   const bumpMap = createLinearHeightMap('asphalt', repeat);
   return { map, bumpMap };
 }
 
 export function createGrassTextures(repeat = [18, 14]) {
-  const map = makeCanvasTexture('albedo:grass', 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#16261c';
+  const map = makeCanvasTexture('albedo:grass:splat', 256, 256, (ctx, w, h) => {
+    // Vibrant sun-drenched Splatoon park turf with clean diagonal mower stripes & painterly grass strokes
+    ctx.fillStyle = '#38c958';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 2200; i++) {
+    ctx.fillStyle = '#4ce06b';
+    for (let y = 0; y < h; y += 64) {
+      ctx.fillRect(0, y, w, 32);
+    }
+    for (let i = 0; i < 1200; i++) {
       const x = hash2(i, 1, 109) * w;
       const y = hash2(i, 2, 113) * h;
       const b = hash2(i, 3, 127);
       ctx.fillStyle = b > 0.5
-        ? `rgba(52, 92, 58, ${(0.12 + b * 0.14).toFixed(3)})`
-        : `rgba(12, 26, 17, ${(0.18 + (1 - b) * 0.18).toFixed(3)})`;
-      ctx.fillRect(x, y, 2, 5);
+        ? `rgba(163, 255, 92, ${(0.16 + b * 0.16).toFixed(3)})`
+        : `rgba(18, 130, 72, ${(0.14 + (1 - b) * 0.16).toFixed(3)})`;
+      ctx.fillRect(x, y, 3, 7);
     }
   }, repeat, true);
   const bumpMap = createLinearHeightMap('plaster', repeat);
@@ -339,19 +378,23 @@ export function createGrassTextures(repeat = [18, 14]) {
 }
 
 export function createConcreteTextures(repeat = [4, 2]) {
-  const map = makeCanvasTexture('albedo:concrete', 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#313a4a';
+  const map = makeCanvasTexture('albedo:concrete:splat', 256, 256, (ctx, w, h) => {
+    // Bright crisp sunlit Inkopolis skatepark concrete tiles with bold panel seams
+    ctx.fillStyle = '#d5dfeb';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 700; i++) {
       const x = hash2(i, 1, 131) * w;
       const y = hash2(i, 2, 137) * h;
       const b = hash2(i, 3, 139);
-      ctx.fillStyle = b > 0.5 ? 'rgba(226,232,240,0.06)' : 'rgba(15,23,42,0.1)';
-      ctx.fillRect(x, y, 3, 3);
+      ctx.fillStyle = b > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(56,74,104,0.08)';
+      ctx.fillRect(x, y, 4, 4);
     }
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+    ctx.strokeStyle = 'rgba(42, 56, 84, 0.34)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, w - 2, h - 2);
+    ctx.strokeRect(6, 6, w - 12, h - 12);
   }, repeat, true);
   const bumpMap = createLinearHeightMap('plaster', repeat);
   return { map, bumpMap };

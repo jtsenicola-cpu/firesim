@@ -6,18 +6,19 @@
  */
 
 import * as THREE from 'three';
+import { applySplatoonStyleToObject } from './shaders.js';
 
 const WEAPON_RING_COLORS = {
-  flamethrower: { outer: 0xf97316, inner: 0xfef08a },
-  rpg: { outer: 0xef4444, inner: 0xfca5a5 },
-  watergun: { outer: 0x38bdf8, inner: 0xe0f2fe },
-  pistol: { outer: 0xcbd5e1, inner: 0xf8fafc },
-  assault_rifle: { outer: 0x22c55e, inner: 0xbbf7d0 },
-  grenade: { outer: 0x84cc16, inner: 0xfef08a },
-  sniper_rifle: { outer: 0xa855f7, inner: 0xf5d0fe }
+  flamethrower: { outer: 0xff5a1f, inner: 0xffe600 },
+  rpg: { outer: 0xff1e8a, inner: 0xff9ec4 },
+  watergun: { outer: 0x00d4ff, inner: 0xcffafe },
+  pistol: { outer: 0xffe600, inner: 0xffffff },
+  assault_rifle: { outer: 0xa3ff00, inner: 0xd9ff80 },
+  grenade: { outer: 0x00f59b, inner: 0xffe600 },
+  sniper_rifle: { outer: 0xd946ef, inner: 0xf5d0fe }
 };
 
-function createLimbMaterial(color, emissive = 0x000000, emissiveIntensity = 0, roughness = 0.42, metalness = 0.35) {
+function createLimbMaterial(color, emissive = 0x000000, emissiveIntensity = 0, roughness = 0.28, metalness = 0.14) {
   return new THREE.MeshStandardMaterial({
     color,
     emissive,
@@ -135,25 +136,27 @@ function createRocketProjectileMesh() {
 
 function createGrenadeProjectileMesh() {
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.48, metalness: 0.35 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.8 });
-  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  // Iconic Splatoon Splat-Bomb tetrahedral glowing ink pouch!
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0xa3ff00,
+    emissive: 0x4d7c0f,
+    emissiveIntensity: 0.35,
+    roughness: 0.18,
+    metalness: 0.08
+  });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.25 });
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff1e8a });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), bodyMat);
-  body.scale.set(0.92, 1.18, 0.92);
+  const body = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.24, 3), bodyMat);
+  body.position.y = 0.01;
   g.add(body);
 
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.07, 8), metalMat);
-  cap.position.y = 0.13;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.052, 0.06, 8), metalMat);
+  cap.position.y = 0.14;
   g.add(cap);
 
-  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.04), metalMat);
-  lever.position.set(0.06, 0.05, 0);
-  lever.rotation.z = -0.25;
-  g.add(lever);
-
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), beaconMat);
-  beacon.position.y = 0.18;
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), beaconMat);
+  beacon.position.y = 0.19;
   beacon.name = 'fuseBeacon';
   g.add(beacon);
 
@@ -161,20 +164,22 @@ function createGrenadeProjectileMesh() {
     c.castShadow = true;
     c.userData.noRaycast = true;
   });
+  applySplatoonStyleToObject(g);
   return g;
 }
 
 export function createWeaponMesh(weaponType, isGroundPickup = false) {
   const g = new THREE.Group();
+  // Vibrant Splatoon toy-tech plastic & sleek ink-black trim materials
   const darkMetal = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.36,
-    metalness: 0.74
+    color: 0x181c2e,
+    roughness: 0.28,
+    metalness: 0.25
   });
   const steelMat = new THREE.MeshStandardMaterial({
-    color: 0x64748b,
-    roughness: 0.28,
-    metalness: 0.82
+    color: 0xf8fafc,
+    roughness: 0.24,
+    metalness: 0.15
   });
 
   if (weaponType === 'flamethrower') {
@@ -262,11 +267,11 @@ export function createWeaponMesh(weaponType, isGroundPickup = false) {
     grip.rotation.x = 0.25;
     g.add(pump, grip);
   } else if (weaponType === 'rpg') {
-    // RPG-7 Rocket Launcher with olive tube, wood heatshield, flared exhaust, and warhead!
-    const tubeMat = new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.45, metalness: 0.55 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.65, metalness: 0.1 });
-    const warheadMat = new THREE.MeshStandardMaterial({ color: 0x365314, roughness: 0.38, metalness: 0.45 });
-    const redStripeMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.45, roughness: 0.3 });
+    // Chunky Splatoon Inkzooka / Blaster Launcher with neon coral tube, sunny yellow sleeve & hot-pink nose!
+    const tubeMat = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.24, metalness: 0.12 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xffe600, roughness: 0.28, metalness: 0.08 });
+    const warheadMat = new THREE.MeshStandardMaterial({ color: 0x00d4ff, roughness: 0.20, metalness: 0.10 });
+    const redStripeMat = new THREE.MeshStandardMaterial({ color: 0xff1e8a, emissive: 0x9d174d, emissiveIntensity: 0.45, roughness: 0.22 });
 
     // Main launch tube
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.96, 12), tubeMat);
@@ -316,9 +321,9 @@ export function createWeaponMesh(weaponType, isGroundPickup = false) {
     sight.position.set(0, 0.115, 0.29);
     g.add(slide, frame, grip, sight);
   } else if (weaponType === 'assault_rifle') {
-    // Tactical Assault Rifle with curved magazine, reflex optic, and olive handguard
-    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.45, metalness: 0.35 });
-    const opticGlow = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    // Splatoon Splattershot-style Assault Blaster with neon lime handguard & glowing optic
+    const oliveMat = new THREE.MeshStandardMaterial({ color: 0xa3ff00, roughness: 0.24, metalness: 0.10 });
+    const opticGlow = new THREE.MeshBasicMaterial({ color: 0x00d4ff });
 
     const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.44), darkMetal);
     receiver.position.set(0, 0.03, 0.08);
@@ -354,9 +359,9 @@ export function createWeaponMesh(weaponType, isGroundPickup = false) {
       g.add(gr);
     }
   } else {
-    // Anti-materiel Sniper Rifle: long fluted barrel, muzzle brake, scope, bipod!
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.38, metalness: 0.55 });
-    const lensMat = new THREE.MeshBasicMaterial({ color: 0xe879f9 });
+    // Splatoon Splat Charger-style Long Sniper Rifle with vivid magenta/white chassis!
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd946ef, roughness: 0.22, metalness: 0.14 });
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0x00f5ff });
 
     const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.50), bodyMat);
     receiver.position.set(0, 0.03, 0.08);
@@ -395,6 +400,7 @@ export function createWeaponMesh(weaponType, isGroundPickup = false) {
     }
     c.userData.noRaycast = true;
   });
+  applySplatoonStyleToObject(g);
   return g;
 }
 
@@ -544,19 +550,35 @@ export function createFighterRig(fighter) {
   const root = new THREE.Group();
   root.userData.noRaycast = true;
 
-  const primaryMat = createLimbMaterial(fighter.colorHex, fighter.colorHex, 0.14, 0.38, 0.42);
-  const darkArmorMat = createLimbMaterial(0x1e293b, 0x0f172a, 0.05, 0.48, 0.52);
-  const accentMat = createLimbMaterial(fighter.accentHex, fighter.accentHex, 0.55, 0.25, 0.5);
+  const primaryMat = createLimbMaterial(fighter.colorHex, fighter.colorHex, 0.18, 0.24, 0.12);
+  const darkArmorMat = createLimbMaterial(0x181c2e, 0x0d1020, 0.04, 0.38, 0.14);
+  const whiteVinylMat = createLimbMaterial(0xf8fafc, 0x000000, 0.0, 0.26, 0.08);
+  const accentMat = createLimbMaterial(fighter.accentHex, fighter.accentHex, 0.45, 0.22, 0.18);
   const visorMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(fighter.visorHex).multiplyScalar(1.6)
+    color: new THREE.Color(fighter.visorHex).multiplyScalar(1.35)
+  });
+  const tankGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.36,
+    roughness: 0.08,
+    metalness: 0.05,
+    depthWrite: false
+  });
+  const inkFillMat = new THREE.MeshStandardMaterial({
+    color: fighter.colorHex,
+    emissive: fighter.colorHex,
+    emissiveIntensity: 0.55,
+    roughness: 0.12,
+    metalness: 0.06
   });
 
-  const ringGeom = new THREE.RingGeometry(0.46, 0.62, 24);
+  const ringGeom = new THREE.RingGeometry(0.46, 0.64, 24);
   ringGeom.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
-    color: fighter.accentHex,
+    color: fighter.colorHex,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.82,
     side: THREE.DoubleSide,
     depthWrite: false
   });
@@ -568,7 +590,7 @@ export function createFighterRig(fighter) {
   bodyPivot.position.y = 0.94;
   root.add(bodyPivot);
 
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.22, 0.26), darkArmorMat);
+  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.22, 0.28), darkArmorMat);
   pelvis.position.y = -0.08;
   bodyPivot.add(pelvis);
 
@@ -576,36 +598,80 @@ export function createFighterRig(fighter) {
   torsoPivot.position.y = 0.02;
   bodyPivot.add(torsoPivot);
 
+  // Chunky Splatoon streetwear hoodie/jersey torso
   const chest = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.32), primaryMat);
   chest.position.y = 0.28;
   torsoPivot.add(chest);
 
+  // Crisp white graphic chest stripe & emblem badge
+  const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.10, 0.335), whiteVinylMat);
+  chestStripe.position.set(0, 0.20, 0.0);
   const core = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.35), accentMat);
-  core.position.set(0, 0.34, 0.01);
-  torsoPivot.add(core);
+  core.position.set(0, 0.37, 0.01);
+  torsoPivot.add(chestStripe, core);
+
+  // Iconic Glowing Cylindrical Splatoon Ink Tank strapped to the back!
+  const inkTankGroup = new THREE.Group();
+  inkTankGroup.position.set(0, 0.32, -0.27);
+  const inkLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.38, 12), inkFillMat);
+  const inkGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.44, 12), tankGlassMat);
+  const tankCapTop = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.128, 0.06, 12), darkArmorMat);
+  tankCapTop.position.y = 0.24;
+  const tankCapBot = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.128, 0.06, 12), darkArmorMat);
+  tankCapBot.position.y = -0.24;
+  const tankNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.09, 8), accentMat);
+  tankNozzle.position.y = 0.30;
+  inkTankGroup.add(inkLiquid, inkGlass, tankCapTop, tankCapBot, tankNozzle);
+  torsoPivot.add(inkTankGroup);
 
   const pauldronGeom = new THREE.BoxGeometry(0.22, 0.16, 0.30);
-  const lPauldron = new THREE.Mesh(pauldronGeom, primaryMat);
-  lPauldron.position.set(-0.34, 0.52, 0);
-  const rPauldron = new THREE.Mesh(pauldronGeom, primaryMat);
-  rPauldron.position.set(0.34, 0.52, 0);
+  const lPauldron = new THREE.Mesh(pauldronGeom, whiteVinylMat);
+  lPauldron.position.set(-0.34, 0.50, 0);
+  const rPauldron = new THREE.Mesh(pauldronGeom, whiteVinylMat);
+  rPauldron.position.set(0.34, 0.50, 0);
   torsoPivot.add(lPauldron, rPauldron);
 
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 0.62, 0);
   torsoPivot.add(headPivot);
 
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.34), darkArmorMat);
-  helmet.position.y = 0.16;
+  // Stylized Inkling streetwear head with glowing goggles, oversized headphones & neon tentacle tufts!
+  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.33, 0.35), darkArmorMat);
+  helmet.position.y = 0.17;
   headPivot.add(helmet);
 
-  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.36), primaryMat);
+  // Vibrant team-colored Inkling swept hair/tentacle crest + side tufts
+  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.13, 0.39), primaryMat);
   crest.position.set(0, 0.34, -0.02);
-  headPivot.add(crest);
+  const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.12), primaryMat);
+  tailL.position.set(-0.11, 0.17, -0.20);
+  tailL.rotation.x = 0.35;
+  const tailR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.12), primaryMat);
+  tailR.position.set(0.11, 0.17, -0.20);
+  tailR.rotation.x = 0.35;
+  headPivot.add(crest, tailL, tailR);
 
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.09, 0.06), visorMat);
-  visor.position.set(0, 0.18, 0.16);
-  headPivot.add(visor);
+  // Oversized Splatoon studio headphones on ears
+  const earGeom = new THREE.CylinderGeometry(0.085, 0.085, 0.07, 10);
+  earGeom.rotateZ(Math.PI * 0.5);
+  const earL = new THREE.Mesh(earGeom, whiteVinylMat);
+  earL.position.set(-0.19, 0.19, 0.0);
+  const earR = new THREE.Mesh(earGeom, whiteVinylMat);
+  earR.position.set(0.19, 0.19, 0.0);
+  const earGlowGeom = new THREE.CylinderGeometry(0.052, 0.052, 0.085, 10);
+  earGlowGeom.rotateZ(Math.PI * 0.5);
+  const earGlowL = new THREE.Mesh(earGlowGeom, accentMat);
+  earGlowL.position.set(-0.195, 0.19, 0.0);
+  const earGlowR = new THREE.Mesh(earGlowGeom, accentMat);
+  earGlowR.position.set(0.195, 0.19, 0.0);
+  headPivot.add(earL, earR, earGlowL, earGlowR);
+
+  // Expressive oversized goggles frame + bright glowing visor
+  const goggleFrame = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.13, 0.07), whiteVinylMat);
+  goggleFrame.position.set(0, 0.19, 0.16);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.085, 0.085), visorMat);
+  visor.position.set(0, 0.19, 0.165);
+  headPivot.add(goggleFrame, visor);
 
   const makeArm = (side) => {
     const shoulder = new THREE.Group();
@@ -624,7 +690,7 @@ export function createFighterRig(fighter) {
     forearm.position.y = -0.15;
     elbow.add(forearm);
 
-    const gauntlet = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.18, 0.19), accentMat);
+    const gauntlet = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.18, 0.19), whiteVinylMat);
     gauntlet.position.y = -0.34;
     elbow.add(gauntlet);
 
@@ -646,13 +712,16 @@ export function createFighterRig(fighter) {
     knee.position.y = -0.40;
     hip.add(knee);
 
-    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.38, 0.17), primaryMat);
-    shin.position.y = -0.18;
+    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, 0.17), darkArmorMat);
+    shin.position.y = -0.16;
     knee.add(shin);
 
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.14, 0.30), darkArmorMat);
-    boot.position.set(0, -0.37, 0.05);
-    knee.add(boot);
+    // Oversized chunky Inkopolis street sneakers (team-color upper + crisp thick white rubber sole!)
+    const bootUpper = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.34), primaryMat);
+    bootUpper.position.set(0, -0.33, 0.06);
+    const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.36), whiteVinylMat);
+    bootSole.position.set(0, -0.41, 0.06);
+    knee.add(bootUpper, bootSole);
 
     return { hip, knee };
   };
@@ -674,6 +743,7 @@ export function createFighterRig(fighter) {
     }
     c.userData.noRaycast = true;
   });
+  applySplatoonStyleToObject(root);
 
   return {
     root,

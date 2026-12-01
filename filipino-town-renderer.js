@@ -92,7 +92,7 @@ function addModularWalls(group, {
   return { wFront, wBack, wLeft, wRight };
 }
 
-function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#facc15', subText = '') {
+function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#ffe600', subText = '') {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;
@@ -100,19 +100,48 @@ function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#facc15', 
   ctx.fillStyle = bgHex;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  ctx.strokeStyle = borderHex;
-  ctx.lineWidth = 10;
-  ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+  // Splatoon-style angled graphic speed-stripes across sign background
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+  for (let x = -128; x < 640; x += 44) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 20, 0);
+    ctx.lineTo(x - 16, 128);
+    ctx.lineTo(x - 36, 128);
+    ctx.closePath();
+    ctx.fill();
+  }
 
-  ctx.fillStyle = fgHex;
+  // Playful corner ink-splat dots
+  ctx.fillStyle = borderHex;
+  for (const [sx, sy, sr] of [[28, 28, 12], [44, 22, 6], [484, 100, 13], [466, 106, 6]]) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Thick graphic ink outer + bright neon inner border
+  ctx.strokeStyle = '#14151f';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+  ctx.strokeStyle = borderHex;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(11, 11, canvas.width - 22, canvas.height - 22);
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = subText ? 'bold 44px sans-serif' : 'bold 52px sans-serif';
+  ctx.font = subText ? '900 44px "Arial Black", Impact, sans-serif' : '900 50px "Arial Black", Impact, sans-serif';
+  // Hard graphic ink drop shadow
+  ctx.fillStyle = '#14151f';
+  ctx.fillText(text, canvas.width / 2 + 4, (subText ? 48 : 66) + 4);
+  ctx.fillStyle = fgHex;
   ctx.fillText(text, canvas.width / 2, subText ? 48 : 66);
 
   if (subText) {
+    ctx.font = '900 25px "Arial Black", sans-serif';
+    ctx.fillStyle = '#14151f';
+    ctx.fillText(subText, canvas.width / 2 + 3, 99);
     ctx.fillStyle = borderHex;
-    ctx.font = 'bold 26px sans-serif';
     ctx.fillText(subText, canvas.width / 2, 96);
   }
 
@@ -122,7 +151,7 @@ function makeSignTexture(text, bgHex, fgHex = '#ffffff', borderHex = '#facc15', 
   return tex;
 }
 
-function makeAwningTexture(colorA = '#dc2626', colorB = '#f8fafc') {
+function makeAwningTexture(colorA = '#ff2a78', colorB = '#fffdf5') {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
@@ -132,6 +161,8 @@ function makeAwningTexture(colorA = '#dc2626', colorB = '#f8fafc') {
   for (let i = 0; i < stripes; i++) {
     ctx.fillStyle = i % 2 === 0 ? colorA : colorB;
     ctx.fillRect(i * sw, 0, sw, canvas.height);
+    ctx.fillStyle = 'rgba(20, 21, 31, 0.22)';
+    ctx.fillRect(i * sw, 0, 2, canvas.height);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -145,23 +176,32 @@ function makeCHBTexture() {
   canvas.width = 256;
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#8b939e';
+  ctx.fillStyle = '#b9c6d6';
   ctx.fillRect(0, 0, 256, 128);
   const rows = 4;
   const cols = 4;
   const rh = 128 / rows;
   const cw = 256 / cols;
-  ctx.strokeStyle = '#5c6470';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 4;
   for (let r = 0; r < rows; r++) {
     const offset = (r % 2) * (cw * 0.5);
     for (let c = -1; c <= cols; c++) {
-      const shade = 128 + ((r * 13 + c * 29) % 24) - 12;
-      ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${shade + 9})`;
+      const shade = 186 + ((r * 13 + c * 29) % 24) - 12;
+      ctx.fillStyle = `rgb(${shade}, ${shade + 6}, ${shade + 14})`;
       ctx.fillRect(c * cw + offset + 2, r * rh + 2, cw - 4, rh - 4);
       ctx.strokeRect(c * cw + offset, r * rh, cw, rh);
     }
   }
+  // Subtle Splatoon graffiti paint splashes along CHB wall
+  ctx.fillStyle = 'rgba(255, 30, 138, 0.35)';
+  ctx.beginPath();
+  ctx.arc(64, 52, 14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(0, 212, 255, 0.35)';
+  ctx.beginPath();
+  ctx.arc(194, 86, 16, 0, Math.PI * 2);
+  ctx.fill();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -176,23 +216,30 @@ function makeCourtTexture() {
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
 
-  // Blue asphalt court base
-  ctx.fillStyle = '#1e40af';
+  // Electric Splatoon Turf-War cobalt-cyan asphalt court base
+  ctx.fillStyle = '#0ea5e9';
   ctx.fillRect(0, 0, 512, 256);
 
-  // Terracotta border apron
-  ctx.strokeStyle = '#c2410c';
+  // Hot coral-orange outer apron
+  ctx.strokeStyle = '#ff5a1f';
   ctx.lineWidth = 22;
   ctx.strokeRect(11, 11, 490, 234);
 
-  // Key / paint rectangles on left & right ends
-  ctx.fillStyle = '#c2410c';
+  // Left paint key in Hot Magenta, right paint key in Acid Lime (Turf War team zones!)
+  ctx.fillStyle = '#ff1e8a';
   ctx.fillRect(22, 82, 92, 92);
+  ctx.fillStyle = '#a3ff00';
   ctx.fillRect(512 - 22 - 92, 82, 92, 92);
 
-  // Crisp white court lines
-  ctx.strokeStyle = '#f8fafc';
-  ctx.lineWidth = 4;
+  // Center ink-splat emblem
+  ctx.fillStyle = '#ffe600';
+  ctx.beginPath();
+  ctx.arc(256, 128, 30, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp bright white graphic court lines
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 5;
   ctx.strokeRect(22, 22, 468, 212);
   ctx.beginPath();
   ctx.moveTo(256, 22);

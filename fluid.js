@@ -168,23 +168,23 @@ function createCutawaySkirtMaterial(waterUniforms) {
         if (depthFade < 0.01) discard;
 
         float subDepth = (1.0 - vRow) * vDepth;
-        vec3 shallowCol = mix(vec3(0.24, 0.64, 0.78), vec3(0.18, 0.24, 0.26), uSoot * 0.65);
-        vec3 deepCol = mix(vec3(0.03, 0.19, 0.34), vec3(0.03, 0.05, 0.07), uSoot * 0.65);
+        vec3 shallowCol = mix(vec3(0.08, 0.90, 1.0), vec3(0.24, 0.28, 0.42), uSoot * 0.55);
+        vec3 deepCol = mix(vec3(0.0, 0.42, 0.90), vec3(0.08, 0.10, 0.20), uSoot * 0.55);
         vec3 col = mix(shallowCol, deepCol, clamp(1.0 - exp(-subDepth * 2.4), 0.0, 1.0));
 
-        float caust = waterCaustics(vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y * 1.4), vec2(0.0), uTime);
-        col += vec3(0.22, 0.55, 0.68) * caust * (0.28 * vRow + 0.1) * (1.0 - uSoot * 0.6);
+        float caust = smoothstep(0.28, 0.58, waterCaustics(vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y * 1.4), vec2(0.0), uTime));
+        col += vec3(0.35, 0.96, 1.0) * caust * (0.34 * vRow + 0.12) * (1.0 - uSoot * 0.5);
 
         if (uHeat > 0.04) {
-          float bub = smoothstep(0.76, 0.94, wNoise2D(vec2((vWorldPos.x + vWorldPos.z) * 9.0, vWorldPos.y * 12.0 - uTime * 3.8)));
-          col = mix(col, vec3(0.86, 0.95, 1.0), bub * uHeat * 0.55);
+          float bub = smoothstep(0.70, 0.86, wNoise2D(vec2((vWorldPos.x + vWorldPos.z) * 9.0, vWorldPos.y * 12.0 - uTime * 3.8)));
+          col = mix(col, vec3(0.95, 1.0, 1.0), bub * uHeat * 0.65);
         }
 
-        float meniscus = smoothstep(0.88, 0.99, vRow);
-        col = mix(col, vec3(0.78, 0.94, 1.0), meniscus * 0.52);
+        float meniscus = smoothstep(0.86, 0.98, vRow);
+        col = mix(col, vec3(0.92, 1.0, 1.0), meniscus * 0.72);
 
-        float alpha = depthFade * mix(0.56, 0.76, clamp(vDepth * 1.4, 0.0, 1.0));
-        alpha = max(alpha, meniscus * depthFade * 0.85);
+        float alpha = depthFade * mix(0.76, 0.92, clamp(vDepth * 1.4, 0.0, 1.0));
+        alpha = max(alpha, meniscus * depthFade * 0.94);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -232,19 +232,19 @@ export class FloorWaterSystem {
       uSoot: { value: 0 }
     };
 
-    // Physically-based reflective water material with deduplicated animated capillary ripples & Fresnel
+    // Glossy thick Splatoon-style Electric-Cyan Ink-Water material with vibrant clearcoat highlights
     this.mat = new THREE.MeshPhysicalMaterial({
-      color: 0x3b8ea5,
-      emissive: 0x041e2e,
-      emissiveIntensity: 0.06,
+      color: 0x08d4ff,
+      emissive: 0x0055aa,
+      emissiveIntensity: 0.16,
       transparent: true,
-      opacity: 0.94,
-      roughness: 0.04,
-      metalness: 0.04,
-      ior: 1.333,
-      reflectivity: 0.92,
+      opacity: 0.97,
+      roughness: 0.03,
+      metalness: 0.02,
+      ior: 1.38,
+      reflectivity: 0.98,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.025,
       depthWrite: false,
       polygonOffset: Boolean(options?.polygonOffset),
       polygonOffsetFactor: options?.polygonOffset ? -1 : 0,
@@ -314,36 +314,41 @@ export class FloorWaterSystem {
            float wFlowSpeed = length(vFlow);
            float caust = waterCaustics(vWaterWorldPos.xz, vFlow, uTime);
 
-           // Beer-Lambert depth absorption with ash/soot turbidity tinting
+           // Thick luminous Splatoon cyan-turquoise liquid ink depth ramp + cel-stepped caustics
            float dClamped = max(0.0, vDepth);
-           vec3 transmittance = exp(-vec3(3.4, 1.35, 0.82) * dClamped * (2.5 + uSoot * 1.8));
-           vec3 shallowCol = mix(vec3(0.32, 0.68, 0.80), vec3(0.20, 0.26, 0.28), uSoot * 0.65);
-           vec3 deepCol = mix(vec3(0.025, 0.16, 0.29), vec3(0.025, 0.04, 0.055), uSoot * 0.7);
+           vec3 transmittance = exp(-vec3(3.0, 1.25, 0.72) * dClamped * (2.4 + uSoot * 1.4));
+           vec3 shallowCol = mix(vec3(0.08, 0.94, 1.0), vec3(0.24, 0.30, 0.44), uSoot * 0.52);
+           vec3 deepCol = mix(vec3(0.0, 0.44, 0.94), vec3(0.08, 0.10, 0.20), uSoot * 0.55);
            vec3 bodyCol = mix(deepCol, shallowCol, clamp(transmittance.g, 0.0, 1.0));
 
-           float caustAtten = smoothstep(0.003, 0.02, dClamped) * exp(-dClamped * 2.2) * (1.0 - uSoot * 0.65);
-           bodyCol += vec3(0.24, 0.56, 0.68) * caust * caustAtten * 0.72;
+           float celCaust = smoothstep(0.26, 0.56, caust);
+           float caustAtten = smoothstep(0.002, 0.018, dClamped) * exp(-dClamped * 1.9) * (1.0 - uSoot * 0.55);
+           bodyCol += vec3(0.45, 0.98, 1.0) * celCaust * caustAtten * 0.78;
 
-           vec3 approxN = normalize(vec3(-wRipple.y * 0.025, 1.0, -wRipple.z * 0.025));
+           vec3 approxN = normalize(vec3(-wRipple.y * 0.028, 1.0, -wRipple.z * 0.028));
            vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
            float ndotv = clamp(dot(approxN, viewDirW), 0.0, 1.0);
-           float fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 4.4);
+           float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.4);
 
-           bodyCol = mix(bodyCol, vec3(0.62, 0.82, 0.95), fresnel * 0.58);
+           // Crisp Splatoon glossy ink highlight sheen on ripple crests
+           vec3 sunDirW = normalize(vec3(-0.36, 0.74, 0.56));
+           float inkSpec = smoothstep(0.45, 0.78, pow(max(dot(approxN, normalize(sunDirW + viewDirW)), 0.0), 26.0));
+           bodyCol = mix(bodyCol, vec3(0.65, 0.98, 1.0), fresnel * 0.58);
+           bodyCol += vec3(0.95, 1.0, 1.0) * inkSpec * 0.55;
 
            float foamTex = wFbm(vWaterWorldPos.xz * 7.5 - vFlow * uTime * 0.25);
-           float edgeMeniscus = smoothstep(0.001, 0.0045, dClamped) * (1.0 - smoothstep(0.005, 0.017, dClamped));
-           float dynFoam = smoothstep(0.22, 0.82, vFoam * (0.65 + 0.7 * foamTex));
+           float edgeMeniscus = smoothstep(0.0008, 0.0038, dClamped) * (1.0 - smoothstep(0.0048, 0.016, dClamped));
+           float dynFoam = smoothstep(0.24, 0.62, vFoam * (0.65 + 0.7 * foamTex));
            float boilRings = uHeat > 0.04
-             ? smoothstep(0.56, 0.88, wNoise2D(vWaterWorldPos.xz * 14.0 + vec2(uTime * 2.4, -uTime * 3.1))) * uHeat
+             ? smoothstep(0.52, 0.76, wNoise2D(vWaterWorldPos.xz * 14.0 + vec2(uTime * 2.4, -uTime * 3.1))) * uHeat
              : 0.0;
-           float foamMask = clamp(dynFoam * 0.88 + edgeMeniscus * 0.24 + boilRings * 0.65, 0.0, 1.0);
+           float foamMask = clamp(dynFoam * 0.92 + edgeMeniscus * 0.42 + boilRings * 0.72, 0.0, 1.0);
 
-           vec3 foamCol = mix(vec3(0.90, 0.96, 1.0), vec3(0.68, 0.70, 0.72), uSoot * 0.45);
+           vec3 foamCol = mix(vec3(0.96, 1.0, 1.0), vec3(0.72, 0.76, 0.86), uSoot * 0.42);
            diffuseColor.rgb = mix(bodyCol, foamCol, foamMask);
 
-           float depthOpacity = mix(0.34, 0.90, 1.0 - exp(-dClamped * (9.5 + uSoot * 4.0)));
-           float finalOpacity = clamp(max(depthOpacity, fresnel * 0.88) + foamMask * 0.35, 0.0, 0.97);
+           float depthOpacity = mix(0.62, 0.96, 1.0 - exp(-dClamped * (12.0 + uSoot * 4.0)));
+           float finalOpacity = clamp(max(depthOpacity, fresnel * 0.92) + foamMask * 0.35, 0.0, 0.98);
            diffuseColor.a *= puddleAlpha * finalOpacity;`
         )
         .replace(

@@ -13,6 +13,8 @@ import {
 } from './textures.js';
 import {
   applySurfacePhysicsShader,
+  applySplatoonStyleToObject,
+  applySplatoonToonShader,
   updateSharedSurfaceTime,
   createTornadoFunnelMaterial,
   createTornadoCloudCapMaterial,
@@ -124,6 +126,7 @@ const {
   renderer,
   composer,
   bloomPass,
+  bloomScale,
   cinematicPass,
   skyDome,
   skyDomeMat,
@@ -183,6 +186,9 @@ window.addEventListener('resize', () => {
       Math.max(1, Math.floor(window.innerHeight * bloomScale))
     );
   }
+  if (cinematicPass?.uniforms?.uResolution) {
+    cinematicPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+  }
   cachedCanvasRect = renderer.domElement.getBoundingClientRect();
 });
 
@@ -194,12 +200,12 @@ const asphaltTex = createAsphaltTextures([28, 2]);
 const stageGround = new THREE.Mesh(
   new THREE.PlaneGeometry(320, 240),
   new THREE.MeshStandardMaterial({
-    color: 0xb6ccb8,
+    color: 0xffffff,
     map: grassTex.map,
     bumpMap: grassTex.bumpMap,
-    bumpScale: 0.025,
-    roughness: 0.94,
-    metalness: 0.02
+    bumpScale: 0.015,
+    roughness: 0.86,
+    metalness: 0.0
   })
 );
 stageGround.rotation.x = -Math.PI / 2;
@@ -208,18 +214,18 @@ stageGround.receiveShadow = true;
 scene.add(stageGround);
 
 const lotPadMat = new THREE.MeshStandardMaterial({
-  color: 0x8a95a6,
+  color: 0xf4f8fc,
   map: concreteTex.map,
   bumpMap: concreteTex.bumpMap,
-  bumpScale: 0.012,
-  roughness: 0.88,
-  metalness: 0.04
+  bumpScale: 0.008,
+  roughness: 0.80,
+  metalness: 0.02
 });
 const walkwayMat = new THREE.MeshStandardMaterial({
-  color: 0x9aa6b8,
+  color: 0xffffff,
   map: concreteTex.map,
-  roughness: 0.86,
-  metalness: 0.04
+  roughness: 0.78,
+  metalness: 0.02
 });
 for (const cfg of HOUSE_CONFIGS) {
   const pad = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.03, 6.5), lotPadMat);
@@ -260,12 +266,12 @@ scene.add(southSidewalk);
 const road = new THREE.Mesh(
   new THREE.BoxGeometry(streetLen + 18.0, 0.03, 7.2),
   new THREE.MeshStandardMaterial({
-    color: 0xb8c2d0,
+    color: 0xe6eef8,
     map: asphaltTex.map,
     bumpMap: asphaltTex.bumpMap,
-    bumpScale: 0.018,
-    roughness: 0.86,
-    metalness: 0.06
+    bumpScale: 0.012,
+    roughness: 0.80,
+    metalness: 0.04
   })
 );
 road.position.set(NEIGHBORHOOD_CENTER_X, -0.178, 8.7);
@@ -291,9 +297,9 @@ for (let i = 0; i < parkPlazaCoords.length; i++) {
   scene.add(plaza);
 }
 
-const stripeGeom = new THREE.PlaneGeometry(2.1, 0.14);
+const stripeGeom = new THREE.PlaneGeometry(2.1, 0.16);
 stripeGeom.rotateX(-Math.PI / 2);
-const stripeMat = new THREE.MeshBasicMaterial({ color: 0xc99c2e });
+const stripeMat = new THREE.MeshBasicMaterial({ color: 0xffe600 });
 const stripeCount = 28;
 const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
 stripeInst.userData.noRaycast = true;
@@ -313,17 +319,17 @@ const lampPostSpots = [
   [-18.0, -12.0], [15.9, -11.5], [49.5, -12.0]
 ];
 const poleGeom = new THREE.CylinderGeometry(0.065, 0.085, 4.4, 8);
-const poleMat = new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.45, metalness: 0.7 });
+const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2f0ff, roughness: 0.36, metalness: 0.35 });
 const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, lampPostSpots.length);
 poleInst.castShadow = true;
 poleInst.userData.noRaycast = true;
 const bulbGeom = new THREE.SphereGeometry(0.18, 10, 8);
-const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.55, 0.72) }); // HDR emissive blooms!
+const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.38, 0.72) });
 const bulbInst = new THREE.InstancedMesh(bulbGeom, bulbMat, lampPostSpots.length);
 bulbInst.userData.noRaycast = true;
 const poolGeom = new THREE.CircleGeometry(2.6, 16);
 poolGeom.rotateX(-Math.PI / 2);
-const poolMat = new THREE.MeshBasicMaterial({ color: 0x3b2c16, transparent: true, opacity: 0.24, depthWrite: false, blending: THREE.AdditiveBlending });
+const poolMat = new THREE.MeshBasicMaterial({ color: 0xffe600, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending });
 const poolInst = new THREE.InstancedMesh(poolGeom, poolMat, lampPostSpots.length);
 poolInst.userData.noRaycast = true;
 for (let i = 0; i < lampPostSpots.length; i++) {
@@ -356,12 +362,12 @@ const treeSpots = [
   [64.5, 13.5, 1.25], [56.0, 22.8, 1.35], [42.5, 16.0, 1.1]
 ];
 const trunkGeom = new THREE.CylinderGeometry(0.12, 0.18, 1.8, 7);
-const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.92 });
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.82 });
 const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, treeSpots.length);
 trunkInst.castShadow = true;
 trunkInst.userData.noRaycast = true;
 const crownGeom = new THREE.DodecahedronGeometry(1.15, 1);
-const crownMat = new THREE.MeshStandardMaterial({ color: 0x1d3f2a, roughness: 0.88, flatShading: true });
+const crownMat = new THREE.MeshStandardMaterial({ color: 0x24d15a, roughness: 0.68, flatShading: true });
 const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, treeSpots.length);
 crownInst.castShadow = true;
 crownInst.receiveShadow = true;
@@ -390,10 +396,10 @@ scene.add(trunkInst, crownInst);
 const filipinoTownState = createFilipinoTownState();
 const filipinoTown = buildFilipinoTown(scene, filipinoTownState);
 
-// Cinematic Warm-Key + Cool-Rim Lighting covering the 4x enlarged arena & all 4 houses
-scene.add(new THREE.HemisphereLight(0x94a3b8, 0x1e293b, 0.54));
+// Sun-Drenched Splatoon Inkopolis Daylight Lighting (crisp sunny key + aqua sky fill + neon rim)
+scene.add(new THREE.HemisphereLight(0x8ce8ff, 0x3b4d8a, 0.92));
 
-const keyLight = new THREE.DirectionalLight(0xfff1e0, 0.94);
+const keyLight = new THREE.DirectionalLight(0xfff9e6, 1.55);
 keyLight.position.set(NEIGHBORHOOD_CENTER_X - 18, 36, 26);
 keyLight.target.position.set(NEIGHBORHOOD_CENTER_X, 2, 2);
 scene.add(keyLight.target);
@@ -410,7 +416,7 @@ keyLight.shadow.bias = -0.0004;
 keyLight.shadow.normalBias = 0.035;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.48);
+const rimLight = new THREE.DirectionalLight(0x38e8ff, 0.68);
 rimLight.position.set(NEIGHBORHOOD_CENTER_X + 16, 14, -14);
 scene.add(rimLight);
 
@@ -804,6 +810,11 @@ const {
   STUD_GEOM,
   STUD_MAT
 } = createFractureAssets(scene);
+
+// Apply unified Splatoon 3-band cel-shading + cobalt shadow lift + rim highlights to all standard scene meshes
+applySplatoonStyleToObject(scene);
+applySplatoonToonShader(REBAR_MAT);
+applySplatoonToonShader(STUD_MAT);
 
 const _rubbleMat4 = new THREE.Matrix4();
 const _rubbleEuler = new THREE.Euler();
@@ -2955,14 +2966,14 @@ let draggedTornado = null;
 let stormAtmosphere = 0;
 let lightningFlash = 0;
 let nextLightningTimer = 2.8;
-const _calmBgColor = new THREE.Color(0x070a10);
-const _stormBgColor = new THREE.Color(0x0c141c);
-const _lightningBgColor = new THREE.Color(0x2d3e52);
+const _calmBgColor = new THREE.Color(0x62d4ff);
+const _stormBgColor = new THREE.Color(0x282154);
+const _lightningBgColor = new THREE.Color(0x6ef3ff);
 const _scratchBgColor = new THREE.Color();
-const _calmRimColor = new THREE.Color(0x60a5fa);
-const _lightningRimColor = new THREE.Color(0xe0f2fe);
-const _baseRimIntensity = 0.48;
-const _baseKeyIntensity = 0.94;
+const _calmRimColor = new THREE.Color(0x38e8ff);
+const _lightningRimColor = new THREE.Color(0xa5f3fc);
+const _baseRimIntensity = 0.68;
+const _baseKeyIntensity = 1.55;
 
 const TORNADO_RADIAL_SEGS = 28;
 const TORNADO_HEIGHT_SEGS = 22;
@@ -6320,7 +6331,7 @@ function stepTornadoes(dt, elapsed, extraAtmos = null) {
   scene.background.copy(_scratchBgColor);
   if (scene.fog) {
     scene.fog.color.copy(_scratchBgColor);
-    scene.fog.density = 0.0085 + stormAtmosphere * 0.0055;
+    scene.fog.density = 0.0028 + stormAtmosphere * 0.0052;
   }
   keyLight.intensity = _baseKeyIntensity * (1.0 - stormAtmosphere * 0.32) + lightningFlash * 0.9 + meteorFlash * 1.8;
   rimLight.intensity = _baseRimIntensity * (1.0 + stormAtmosphere * 0.25) + lightningFlash * 2.2 + meteorFlash * 1.5;
