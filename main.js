@@ -1,16 +1,12 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createRendererRig } from './engine/renderer-setup.js';
+import { createHoseAndWaterfallFx } from './engine/hose-fx.js';
+import { createParticlePools, createFractureAssets, MAX_RUBBLE, MAX_TIMBER } from './engine/fracture-geoms.js';
 import { buildNeighborhood, HOUSE_CONFIGS, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { findHouseAt } from './neighborhood.js';
 import { FloorWaterSystem } from './fluid.js';
 import { transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from './fluid-grid.js';
 import {
-  setMaxTextureAnisotropy,
   createAsphaltTextures,
   createGrassTextures,
   createConcreteTextures
@@ -18,15 +14,6 @@ import {
 import {
   applySurfacePhysicsShader,
   updateSharedSurfaceTime,
-  createSkyDomeMaterial,
-  createInstancedFlameMaterial,
-  createInstancedSmokeMaterial,
-  createInstancedDustMaterial,
-  createInstancedWaterDropletMaterial,
-  createInstancedRippleMaterial,
-  createInstancedSparkMaterial,
-  createHoseStreamMaterial,
-  createWaterfallMaterial,
   createTornadoFunnelMaterial,
   createTornadoCloudCapMaterial,
   createTornadoDebrisCollarMaterial,
@@ -115,12 +102,6 @@ import {
 import { buildFilipinoTown } from './filipino-town-renderer.js';
 
 const container = document.getElementById('canvas-container');
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x070a10);
-scene.fog = new THREE.FogExp2(0x070a10, 0.0042);
-
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 420);
-
 const isMobileViewport = () => window.matchMedia('(max-width: 640px)').matches;
 const isMobileDevice = isMobileViewport() || window.matchMedia('(pointer: coarse)').matches;
 const MOBILE_FX_SCALE = isMobileDevice ? 0.55 : 1.0;
@@ -133,131 +114,27 @@ function triggerHaptic(pattern) {
   } catch {}
 }
 
-const renderer = new THREE.WebGLRenderer({ antialias: !isMobileDevice, powerPreference: 'high-performance' });
-renderer.setSize(window.innerWidth, window.innerHeight);
-const initDpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.5 : 2);
-renderer.setPixelRatio(initDpr);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
-container.appendChild(renderer.domElement);
-setMaxTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
-
-// Custom moonlit night-sky + warm urban-horizon PBR environment map (replaces bright indoor studio RoomEnvironment)
-const pmremGenerator = new THREE.PMREMGenerator(renderer);
-const envScene = new THREE.Scene();
-envScene.background = new THREE.Color(0x0b1220);
-const envSkyLight = new THREE.Mesh(
-  new THREE.SphereGeometry(20, 16, 12),
-  new THREE.MeshBasicMaterial({ color: 0x16243d, side: THREE.BackSide })
-);
-envScene.add(envSkyLight);
-const envMoonPatch = new THREE.Mesh(
-  new THREE.SphereGeometry(2.6, 12, 12),
-  new THREE.MeshBasicMaterial({ color: 0xbfd8ff })
-);
-envMoonPatch.position.set(8, 15, 14);
-envScene.add(envMoonPatch);
-const envWarmHorizon = new THREE.Mesh(
-  new THREE.PlaneGeometry(36, 4),
-  new THREE.MeshBasicMaterial({ color: 0x3b2c22, side: THREE.DoubleSide })
-);
-envWarmHorizon.position.set(0, 1.5, -16);
-envScene.add(envWarmHorizon);
-scene.environment = pmremGenerator.fromScene(envScene, 0.06).texture;
-scene.environmentIntensity = 0.42;
-envScene.traverse((obj) => {
-  if (obj.geometry) obj.geometry.dispose();
-  if (obj.material) obj.material.dispose();
-});
-pmremGenerator.dispose();
-
-// True HDR HalfFloat + Desktop MSAA Post-Processing Pipeline:
-// RenderPass -> UnrealBloomPass (in linear HDR) -> OutputPass (ACESFilmic + sRGB) -> cinematicPass (display sRGB)
-const composerTarget = new THREE.WebGLRenderTarget(
-  Math.max(1, Math.floor(window.innerWidth * initDpr)),
-  Math.max(1, Math.floor(window.innerHeight * initDpr)),
-  {
-    type: THREE.HalfFloatType,
-    samples: isMobileDevice ? 0 : 4
-  }
-);
-const composer = new EffectComposer(renderer, composerTarget);
-composer.setPixelRatio(initDpr);
-composer.addPass(new RenderPass(scene, camera));
-const bloomScale = isMobileDevice ? 0.5 : 1.0;
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * bloomScale)), Math.max(1, Math.floor(window.innerHeight * bloomScale))),
-  0.42, // refined HDR bloom strength (now actually triggers in HalfFloat HDR!)
-  0.55, // radius
-  1.05  // >1.0 HDR threshold so only incandescent flames, sparks, embers, and meteor plasma bloom
-);
-composer.addPass(bloomPass);
-composer.addPass(new OutputPass());
-
-// Display-referred Filmic Color Grading + Vignette + Subtle Chromatic Aberration + Film Grain
-const cinematicPass = new ShaderPass({
-  uniforms: {
-    tDiffuse: { value: null },
-    uTime: { value: 0 }
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    uniform float uTime;
-    varying vec2 vUv;
-    void main() {
-      vec2 center = vUv - 0.5;
-      float dist = length(center);
-      // Subtle lens chromatic aberration at screen edges
-      vec2 caOffset = center * dist * 0.0036;
-      float r = texture2D(tDiffuse, vUv + caOffset).r;
-      float g = texture2D(tDiffuse, vUv).g;
-      float b = texture2D(tDiffuse, vUv - caOffset).b;
-      vec3 col = vec3(r, g, b);
-
-      // Subtle cool-shadow / warm-highlight split toning in display sRGB space
-      float luma = dot(col, vec3(0.299, 0.587, 0.114));
-      col = mix(col * vec3(0.95, 0.98, 1.05), col * vec3(1.03, 1.0, 0.96), smoothstep(0.15, 0.75, luma));
-
-      // Filmic vignette + subtle anti-banding grain
-      float vig = smoothstep(0.96, 0.28, dist);
-      col *= mix(0.72, 1.0, vig);
-      float grain = (fract(sin(dot(vUv * (uTime + 1.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.011;
-      col += grain;
-
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-    }
-  `
-});
-composer.addPass(cinematicPass);
-
 const NEIGHBORHOOD_CENTER_X = HOUSE_CONFIGS.reduce((sum, c) => sum + c.offsetX, 0) / HOUSE_CONFIGS.length;
 const NEIGHBORHOOD_CENTER_Z = HOUSE_CONFIGS.reduce((sum, c) => sum + c.offsetZ, 0) / HOUSE_CONFIGS.length;
 let focusedHouseIndex = null;
 
-// Atmospheric Procedural Night Sky Dome (stars, moon halo, drifting clouds & dynamic fire-haze glow)
-const skyDomeMat = createSkyDomeMaterial();
-const skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyDomeMat);
-skyDome.position.set(NEIGHBORHOOD_CENTER_X, 0, NEIGHBORHOOD_CENTER_Z);
-skyDome.userData.noRaycast = true;
-skyDome.frustumCulled = false;
-scene.add(skyDome);
-
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(NEIGHBORHOOD_CENTER_X, 3.8, NEIGHBORHOOD_CENTER_Z);
-controls.enableDamping = true;
-controls.maxPolarAngle = Math.PI * 0.485; // prevent camera from clipping underground
-controls.minDistance = 3.2;
-controls.maxDistance = 160.0;
-controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+const {
+  scene,
+  camera,
+  renderer,
+  composer,
+  bloomPass,
+  cinematicPass,
+  skyDome,
+  skyDomeMat,
+  controls
+} = createRendererRig({
+  container,
+  neighborhoodCenterX: NEIGHBORHOOD_CENTER_X,
+  neighborhoodCenterZ: NEIGHBORHOOD_CENTER_Z,
+  isMobileViewport,
+  isMobileDevice
+});
 controls.enabled = false;
 
 let lastWasPortrait = window.innerWidth < window.innerHeight;
@@ -770,127 +647,7 @@ function emitWaterEntrySplash(pos, floor, impactSpeed = 1.2, houseIndex = null) 
   }
 }
 
-// Reusable tapered parabolic pressurized hose stream mesh (zero per-frame geometry allocation)
-const HOSE_SEGMENTS = 22;
-const HOSE_RADIAL = 8;
-const hoseVertCount = (HOSE_SEGMENTS + 1) * (HOSE_RADIAL + 1);
-const hosePositions = new Float32Array(hoseVertCount * 3);
-const hoseNormals = new Float32Array(hoseVertCount * 3);
-const hoseUvs = new Float32Array(hoseVertCount * 2);
-const hoseIndices = [];
-for (let i = 0; i <= HOSE_SEGMENTS; i++) {
-  const u = i / HOSE_SEGMENTS;
-  for (let j = 0; j <= HOSE_RADIAL; j++) {
-    const v = j / HOSE_RADIAL;
-    const idx = i * (HOSE_RADIAL + 1) + j;
-    hoseUvs[idx * 2] = u;
-    hoseUvs[idx * 2 + 1] = v;
-  }
-}
-for (let i = 0; i < HOSE_SEGMENTS; i++) {
-  for (let j = 0; j < HOSE_RADIAL; j++) {
-    const a = i * (HOSE_RADIAL + 1) + j;
-    const b = (i + 1) * (HOSE_RADIAL + 1) + j;
-    const c = (i + 1) * (HOSE_RADIAL + 1) + j + 1;
-    const d = i * (HOSE_RADIAL + 1) + j + 1;
-    hoseIndices.push(a, b, d, b, c, d);
-  }
-}
-const hoseStreamGeom = new THREE.BufferGeometry();
-hoseStreamGeom.setAttribute('position', new THREE.BufferAttribute(hosePositions, 3));
-hoseStreamGeom.setAttribute('normal', new THREE.BufferAttribute(hoseNormals, 3));
-hoseStreamGeom.setAttribute('uv', new THREE.BufferAttribute(hoseUvs, 2));
-hoseStreamGeom.setIndex(hoseIndices);
-
-const hoseStreamMat = createHoseStreamMaterial();
-const hoseStreamMesh = new THREE.Mesh(hoseStreamGeom, hoseStreamMat);
-hoseStreamMesh.visible = false;
-hoseStreamMesh.frustumCulled = false;
-hoseStreamMesh.userData.noRaycast = true;
-scene.add(hoseStreamMesh);
-
-const _hosePts = Array.from({ length: HOSE_SEGMENTS + 1 }, () => new THREE.Vector3());
-const _hoseTan = new THREE.Vector3();
-const _hoseSide = new THREE.Vector3();
-const _hoseUp = new THREE.Vector3();
-const _worldUp = new THREE.Vector3(0, 1, 0);
-const _fallbackUp = new THREE.Vector3(1, 0, 0);
-
-function updateHoseStreamMesh(nozzle, target, elapsed, pressure = 0.4) {
-  const dist = nozzle.distanceTo(target);
-  const arcLift = Math.min(1.5, dist * 0.145);
-
-  for (let i = 0; i <= HOSE_SEGMENTS; i++) {
-    const t = i / HOSE_SEGMENTS;
-    const p = _hosePts[i];
-    p.lerpVectors(nozzle, target, t);
-    p.y += arcLift * 4.0 * t * (1.0 - t);
-    const wobble = (0.006 + t * t * (0.026 + pressure * 0.016)) * Math.sin(t * Math.PI);
-    p.x += Math.sin(t * 10.0 - elapsed * 25.0) * wobble;
-    p.y += Math.cos(t * 8.5 - elapsed * 21.0) * wobble * 0.55;
-    p.z += Math.sin(t * 9.0 - elapsed * 23.0 + 1.3) * wobble;
-  }
-
-  for (let i = 0; i <= HOSE_SEGMENTS; i++) {
-    const t = i / HOSE_SEGMENTS;
-    if (i === 0) _hoseTan.subVectors(_hosePts[1], _hosePts[0]);
-    else if (i === HOSE_SEGMENTS) _hoseTan.subVectors(_hosePts[HOSE_SEGMENTS], _hosePts[HOSE_SEGMENTS - 1]);
-    else _hoseTan.subVectors(_hosePts[i + 1], _hosePts[i - 1]);
-    if (_hoseTan.lengthSq() < 1e-8) _hoseTan.set(0, -1, 0);
-    else _hoseTan.normalize();
-
-    const refUp = Math.abs(_hoseTan.dot(_worldUp)) > 0.96 ? _fallbackUp : _worldUp;
-    _hoseSide.crossVectors(_hoseTan, refUp).normalize();
-    _hoseUp.crossVectors(_hoseSide, _hoseTan).normalize();
-
-    const baseR = (0.019 + pressure * 0.008) * (1.0 - t) + (0.052 + pressure * 0.036) * t;
-    const pulseR = Math.sin(t * 15.0 - elapsed * 28.0) * (0.002 + t * 0.006);
-    const r = Math.max(0.012, baseR + pulseR);
-    const center = _hosePts[i];
-
-    for (let j = 0; j <= HOSE_RADIAL; j++) {
-      const ang = (j / HOSE_RADIAL) * Math.PI * 2;
-      const ca = Math.cos(ang);
-      const sa = Math.sin(ang);
-      const nx = _hoseSide.x * ca + _hoseUp.x * sa;
-      const ny = _hoseSide.y * ca + _hoseUp.y * sa;
-      const nz = _hoseSide.z * ca + _hoseUp.z * sa;
-      const idx = (i * (HOSE_RADIAL + 1) + j) * 3;
-      hosePositions[idx] = center.x + nx * r;
-      hosePositions[idx + 1] = center.y + ny * r;
-      hosePositions[idx + 2] = center.z + nz * r;
-      hoseNormals[idx] = nx;
-      hoseNormals[idx + 1] = ny;
-      hoseNormals[idx + 2] = nz;
-    }
-  }
-
-  hoseStreamGeom.attributes.position.needsUpdate = true;
-  hoseStreamGeom.attributes.normal.needsUpdate = true;
-  hoseStreamMat.uniforms.uTime.value = elapsed;
-  hoseStreamMat.uniforms.uPressure.value = pressure;
-  hoseStreamMesh.visible = true;
-}
-
-// Pooled animated volumetric waterfall curtains for stairwell cascades & breached-slab waterfalls
-const waterfallGeom = new THREE.PlaneGeometry(1, 1, 4, 10);
-{
-  // Gentle forward parabolic bow so pouring sheets curve naturally over slab edges
-  const pos = waterfallGeom.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const yNorm = 0.5 - pos.getY(i); // 0 at top, 1 at bottom
-    pos.setZ(i, Math.sin(yNorm * Math.PI * 0.5) * 0.22);
-  }
-  pos.needsUpdate = true;
-}
-const waterfallPool = Array.from({ length: 24 }, (_, idx) => {
-  const mat = createWaterfallMaterial(idx * 1.73);
-  const mesh = new THREE.Mesh(waterfallGeom, mat);
-  mesh.visible = false;
-  mesh.userData.noRaycast = true;
-  scene.add(mesh);
-  return { mesh, mat };
-});
+const { hoseStreamMesh, updateHoseStreamMesh, waterfallPool } = createHoseAndWaterfallFx(scene);
 
 for (const house of houses) {
   house.waterFloors = [0, 1, 2].map(
@@ -1030,151 +787,27 @@ const _rollQuat = new THREE.Quaternion();
 const _rippleFlatQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 const _instMat4 = new THREE.Matrix4();
 
-function createParticlePool(maxCount, material, extraAttrs = []) {
-  const geom = new THREE.PlaneGeometry(1, 1);
-  const attrs = {
-    aLife: new THREE.InstancedBufferAttribute(new Float32Array(maxCount), 1)
-  };
-  attrs.aLife.setUsage(THREE.DynamicDrawUsage);
-  geom.setAttribute('aLife', attrs.aLife);
-
-  for (const name of extraAttrs) {
-    const attr = new THREE.InstancedBufferAttribute(new Float32Array(maxCount), 1);
-    attr.setUsage(THREE.DynamicDrawUsage);
-    geom.setAttribute(name, attr);
-    attrs[name] = attr;
-  }
-
-  const mesh = new THREE.InstancedMesh(geom, material, maxCount);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.frustumCulled = false;
-  mesh.userData.noRaycast = true;
-  mesh.count = 0;
-  scene.add(mesh);
-  return { mesh, material, attrs, maxCount, active: 0 };
-}
-
-// GPU-Instanced Volumetric Particle Pools (7 total draw calls, sized for 4 houses)
-const particlePools = {
-  fire: createParticlePool(780, createInstancedFlameMaterial(), ['aSeed', 'aIntensity']),
-  smoke: createParticlePool(640, createInstancedSmokeMaterial(false), ['aSeed', 'aOpacity']),
-  dust: createParticlePool(420, createInstancedDustMaterial(), ['aSeed', 'aOpacity']),
-  steam: createParticlePool(440, createInstancedSmokeMaterial(true), ['aSeed', 'aOpacity']),
-  water: createParticlePool(480, createInstancedWaterDropletMaterial(), ['aSeed']),
-  ripple: createParticlePool(140, createInstancedRippleMaterial(), []),
-  spark: createParticlePool(420, createInstancedSparkMaterial(), ['aSeed'])
-};
-particlePools.ripple.mesh.renderOrder = 1;
-particlePools.smoke.mesh.renderOrder = 2;
-particlePools.dust.mesh.renderOrder = 2;
-particlePools.steam.mesh.renderOrder = 3;
-particlePools.water.mesh.renderOrder = 4;
-particlePools.fire.mesh.renderOrder = 5;
-particlePools.spark.mesh.renderOrder = 6;
-
+const particlePools = createParticlePools(scene);
 const particles = [];
 const particleTypeCounts = { fire: 0, smoke: 0, dust: 0, steam: 0, water: 0, ripple: 0, spark: 0 };
 const debrisShards = [];
-const MAX_RUBBLE = 480;
 const rubbleChunks = [];
+const timberChunks = [];
 let totalImpactCount = 0;
 
-// Irregular faceted masonry chunk geometry (looks like broken plaster/concrete/brick instead of uniform cubes)
-function createFracturedRubbleGeometry() {
-  const geom = new THREE.DodecahedronGeometry(0.17, 0);
-  const pos = geom.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const n = Math.sin(x * 23.1 + y * 17.7) * Math.cos(z * 19.3 - x * 11.4);
-    const s = 0.84 + 0.32 * (n * 0.5 + 0.5);
-    pos.setXYZ(i, x * s * 1.12, y * s * 0.86, z * s * 1.02);
-  }
-  pos.needsUpdate = true;
-  geom.computeVertexNormals();
-  return geom;
-}
-
-const rubbleGeom = createFracturedRubbleGeometry();
-const rubbleInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04, flatShading: true });
-const rubbleInstMesh = new THREE.InstancedMesh(rubbleGeom, rubbleInstMat, MAX_RUBBLE);
-rubbleInstMesh.castShadow = true;
-rubbleInstMesh.receiveShadow = true;
-rubbleInstMesh.userData.noRaycast = true;
-rubbleInstMesh.frustumCulled = false;
-rubbleInstMesh.count = 0;
-scene.add(rubbleInstMesh);
-
-// Elongated splintered wooden joists / beams / furniture planks (buoyant in floodwater!)
-const MAX_TIMBER = 260;
-const timberChunks = [];
-function createSplinteredTimberGeometry() {
-  const geom = new THREE.BoxGeometry(0.68, 0.085, 0.13, 3, 1, 1);
-  const pos = geom.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    // Taper and jaggedly angle ends like snapped wood joists
-    if (Math.abs(x) > 0.28) {
-      const sign = Math.sign(x);
-      const jag = Math.sin(y * 37.0 + z * 29.0) * 0.085;
-      pos.setX(i, x + sign * jag);
-      pos.setY(i, y * 0.85);
-    }
-  }
-  pos.needsUpdate = true;
-  geom.computeVertexNormals();
-  return geom;
-}
-const timberGeom = createSplinteredTimberGeometry();
-
-// Pre-baked pool of irregular Voronoi-style jagged polygonal fracture geometries (zero per-breach geometry allocs)
-function buildJaggedPolygonExtrude(sides, depth, seed, horizontal = false) {
-  const shape = new THREE.Shape();
-  for (let i = 0; i < sides; i++) {
-    const baseAng = (i / sides) * Math.PI * 2;
-    const angJitter = Math.sin(seed * 13.7 + i * 5.3) * (Math.PI / sides) * 0.42;
-    const rad = 0.42 + 0.22 * (0.5 + 0.5 * Math.cos(seed * 7.1 + i * 11.9));
-    const px = Math.cos(baseAng + angJitter) * rad;
-    const py = Math.sin(baseAng + angJitter) * rad;
-    if (i === 0) shape.moveTo(px, py);
-    else shape.lineTo(px, py);
-  }
-  shape.closePath();
-  const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 1 });
-  geom.translate(0, 0, -depth * 0.5);
-  if (horizontal) {
-    geom.rotateX(-Math.PI / 2);
-  }
-  geom.computeVertexNormals();
-  geom.userData.shared = true;
-  return geom;
-}
-
-const JAGGED_WALL_GEOMS_X = Array.from({ length: 6 }, (_, i) => buildJaggedPolygonExtrude(6 + (i % 2), 1.0, i + 1.3, false));
-const JAGGED_WALL_GEOMS_Z = JAGGED_WALL_GEOMS_X.map((g) => {
-  const c = g.clone();
-  c.rotateY(Math.PI / 2);
-  c.userData.shared = true;
-  return c;
-});
-const JAGGED_SLAB_GEOMS = Array.from({ length: 6 }, (_, i) => buildJaggedPolygonExtrude(6 + (i % 3), 1.0, i + 9.7, true));
-const REBAR_GEOM = new THREE.CylinderGeometry(0.014, 0.014, 0.48, 5);
-REBAR_GEOM.userData.shared = true;
-const REBAR_MAT = new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.72, metalness: 0.75 });
-const STUD_GEOM = new THREE.BoxGeometry(0.07, 0.52, 0.09);
-STUD_GEOM.userData.shared = true;
-const STUD_MAT = new THREE.MeshStandardMaterial({ color: 0x7c5433, roughness: 0.88, metalness: 0.02 });
-const timberInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02, flatShading: true });
-const timberInstMesh = new THREE.InstancedMesh(timberGeom, timberInstMat, MAX_TIMBER);
-timberInstMesh.castShadow = true;
-timberInstMesh.receiveShadow = true;
-timberInstMesh.userData.noRaycast = true;
-timberInstMesh.frustumCulled = false;
-timberInstMesh.count = 0;
-scene.add(timberInstMesh);
+const {
+  rubbleGeom,
+  rubbleInstMesh,
+  timberGeom,
+  timberInstMesh,
+  JAGGED_WALL_GEOMS_X,
+  JAGGED_WALL_GEOMS_Z,
+  JAGGED_SLAB_GEOMS,
+  REBAR_GEOM,
+  REBAR_MAT,
+  STUD_GEOM,
+  STUD_MAT
+} = createFractureAssets(scene);
 
 const _rubbleMat4 = new THREE.Matrix4();
 const _rubbleEuler = new THREE.Euler();

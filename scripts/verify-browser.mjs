@@ -4,6 +4,8 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 
 const ROOT = process.cwd();
+const DIST_DIR = path.join(ROOT, 'dist');
+const SERVE_ROOT = fs.existsSync(path.join(DIST_DIR, 'index.html')) ? DIST_DIR : ROOT;
 const OUT_DIR = path.join(ROOT, 'screenshots');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -13,7 +15,10 @@ const MIME = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png'
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.wasm': 'application/wasm'
 };
 
 function findBrowserExecutable() {
@@ -42,7 +47,7 @@ function startServer() {
         return;
       }
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-      const filePath = path.join(ROOT, rel);
+      const filePath = path.join(SERVE_ROOT, rel);
       fs.readFile(filePath, (err, data) => {
         if (err) {
           res.writeHead(404);
