@@ -199,6 +199,40 @@ export class PhysicsWorld {
     }
   }
 
+  /**
+   * Replaces a static wall block's single solid collider with compound sub-box colliders
+   * surrounding a carved breach hole so debris and projectiles pass through the opening.
+   */
+  replaceStaticBlockColliders(block, subBoxes) {
+    if (!this.ready || !this.world || !block || !Array.isArray(subBoxes) || subBoxes.length === 0) return;
+    const existing = this.staticBlockBodies.get(block.id);
+    if (existing) {
+      this.world.removeRigidBody(existing);
+      this.staticBlockBodies.delete(block.id);
+      this.staticBlockSyncState.delete(block.id);
+    }
+    const pos = block.origPos ?? block.mesh?.position;
+    if (!pos) return;
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(pos.x, pos.y, pos.z));
+    for (let i = 0; i < subBoxes.length; i++) {
+      const sb = subBoxes[i];
+      const hx = Math.max(0.03, sb.w * 0.5);
+      const hy = Math.max(0.03, sb.h * 0.5);
+      const hz = Math.max(0.03, sb.d * 0.5);
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(hx, hy, hz)
+          .setTranslation(sb.lx, sb.ly, sb.lz)
+          .setFriction(0.78)
+          .setRestitution(0.10),
+        body
+      );
+    }
+    this.staticBlockBodies.set(block.id, body);
+    this.staticBlockSyncState.set(block.id, {
+      x: pos.x, y: pos.y, z: pos.z, qx: 0, qy: 0, qz: 0, qw: 1
+    });
+  }
+
   addDynamicBox({
     pos,
     quat,

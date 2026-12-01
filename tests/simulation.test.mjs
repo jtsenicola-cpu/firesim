@@ -5,7 +5,7 @@ import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
 import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
 import { CharField } from '../char-field.js';
-import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
+import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, computeWallHoleSubBoxes, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
 import {
   WATER_DENSITY,
   GRAVITY,
@@ -3274,6 +3274,25 @@ test('water realism: door threshold sill seepage, porous absorption, and dam-bre
   let maxFoam = 0;
   for (let i = 0; i < openGrid.foam.length; i++) if (openGrid.foam[i] > maxFoam) maxFoam = openGrid.foam[i];
   assert.ok(maxFoam > 0.3, `Dam-break surge should generate strong foam burst, got ${maxFoam}`);
+});
+
+test('Geo-Mod localized wall hole-punching carves jambs, upper lintel arch, and lower sill around impact point', () => {
+  const res = computeWallHoleSubBoxes({
+    width: 2.05,
+    height: 2.8,
+    depth: 0.16,
+    localU: 0.05,
+    localY: -0.1,
+    holeW: 0.95,
+    holeH: 1.15
+  });
+  assert.equal(res.boxes.length, 4, 'Centered wall breach should produce left jamb, right jamb, upper lintel, and lower sill');
+  const roles = res.boxes.map((b) => b.role).sort();
+  assert.deepEqual(roles, ['left_jamb', 'lintel', 'right_jamb', 'sill']);
+  // Verify total solid area + carved hole area equals original wall face area
+  const solidArea = res.boxes.reduce((sum, b) => sum + b.w * b.h, 0);
+  const holeArea = res.holeW * res.holeH;
+  assert.ok(Math.abs((solidArea + holeArea) - (2.05 * 2.8)) < 1e-4, 'Sub-boxes plus carved hole must partition wall face exactly');
 });
 
 

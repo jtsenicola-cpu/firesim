@@ -180,6 +180,66 @@ export function evaluateSlabSupport(slab, intactWalls) {
 }
 
 /**
+ * Splits a solid wall panel around a localized breach hole into non-overlapping
+ * jamb, upper arch/lintel, and lower sill sub-boxes (Geo-Mod style hole-punching).
+ */
+export function computeWallHoleSubBoxes({
+  width,
+  height,
+  depth,
+  localU = 0,
+  localY = 0,
+  holeW = 0.92,
+  holeH = 1.15
+}) {
+  const isBackWall = width >= depth;
+  const span = isBackWall ? width : depth;
+  const thick = isBackWall ? depth : width;
+  const halfSpan = span * 0.5;
+  const halfH = height * 0.5;
+  const clampedHoleW = Math.min(span * 0.68, Math.max(0.45, holeW));
+  const clampedHoleH = Math.min(height * 0.65, Math.max(0.55, holeH));
+  const minMargin = 0.14;
+
+  const cu = Math.max(-halfSpan + clampedHoleW * 0.5 + minMargin, Math.min(halfSpan - clampedHoleW * 0.5 - minMargin, localU));
+  const cy = Math.max(-halfH + clampedHoleH * 0.5 + minMargin, Math.min(halfH - clampedHoleH * 0.5 - minMargin, localY));
+
+  const holeMinU = cu - clampedHoleW * 0.5;
+  const holeMaxU = cu + clampedHoleW * 0.5;
+  const holeMinY = cy - clampedHoleH * 0.5;
+  const holeMaxY = cy + clampedHoleH * 0.5;
+
+  const boxes = [];
+  const pushBox = (uCenter, uLen, yCenter, yLen, role) => {
+    if (uLen < 0.08 || yLen < 0.08) return;
+    boxes.push({
+      role,
+      lx: isBackWall ? uCenter : 0,
+      ly: yCenter,
+      lz: isBackWall ? 0 : uCenter,
+      w: isBackWall ? uLen : thick,
+      h: yLen,
+      d: isBackWall ? thick : uLen
+    });
+  };
+
+  // Left jamb
+  const leftLen = holeMinU - (-halfSpan);
+  pushBox(-halfSpan + leftLen * 0.5, leftLen, 0, height, 'left_jamb');
+  // Right jamb
+  const rightLen = halfSpan - holeMaxU;
+  pushBox(holeMaxU + rightLen * 0.5, rightLen, 0, height, 'right_jamb');
+  // Upper lintel / arch
+  const topLen = halfH - holeMaxY;
+  pushBox(cu, clampedHoleW, holeMaxY + topLen * 0.5, topLen, 'lintel');
+  // Lower sill
+  const botLen = holeMinY - (-halfH);
+  pushBox(cu, clampedHoleW, -halfH + botLen * 0.5, botLen, 'sill');
+
+  return { boxes, holeCenterU: cu, holeCenterY: cy, holeW: clampedHoleW, holeH: clampedHoleH };
+}
+
+/**
  * Steps thermal weakening, load redistribution stress, hydrostatic floodwater dead load,
  * and checks if upper floors lose structural support and collapse downward.
  * Supports optional stagedCollapse for progressive structural sag & staggered failure.
