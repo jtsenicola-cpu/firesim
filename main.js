@@ -1129,6 +1129,44 @@ function createSplinteredTimberGeometry() {
   return geom;
 }
 const timberGeom = createSplinteredTimberGeometry();
+
+// Pre-baked pool of irregular Voronoi-style jagged polygonal fracture geometries (zero per-breach geometry allocs)
+function buildJaggedPolygonExtrude(sides, depth, seed, horizontal = false) {
+  const shape = new THREE.Shape();
+  for (let i = 0; i < sides; i++) {
+    const baseAng = (i / sides) * Math.PI * 2;
+    const angJitter = Math.sin(seed * 13.7 + i * 5.3) * (Math.PI / sides) * 0.42;
+    const rad = 0.42 + 0.22 * (0.5 + 0.5 * Math.cos(seed * 7.1 + i * 11.9));
+    const px = Math.cos(baseAng + angJitter) * rad;
+    const py = Math.sin(baseAng + angJitter) * rad;
+    if (i === 0) shape.moveTo(px, py);
+    else shape.lineTo(px, py);
+  }
+  shape.closePath();
+  const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 1 });
+  geom.translate(0, 0, -depth * 0.5);
+  if (horizontal) {
+    geom.rotateX(-Math.PI / 2);
+  }
+  geom.computeVertexNormals();
+  geom.userData.shared = true;
+  return geom;
+}
+
+const JAGGED_WALL_GEOMS_X = Array.from({ length: 6 }, (_, i) => buildJaggedPolygonExtrude(6 + (i % 2), 1.0, i + 1.3, false));
+const JAGGED_WALL_GEOMS_Z = JAGGED_WALL_GEOMS_X.map((g) => {
+  const c = g.clone();
+  c.rotateY(Math.PI / 2);
+  c.userData.shared = true;
+  return c;
+});
+const JAGGED_SLAB_GEOMS = Array.from({ length: 6 }, (_, i) => buildJaggedPolygonExtrude(6 + (i % 3), 1.0, i + 9.7, true));
+const REBAR_GEOM = new THREE.CylinderGeometry(0.014, 0.014, 0.48, 5);
+REBAR_GEOM.userData.shared = true;
+const REBAR_MAT = new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.72, metalness: 0.75 });
+const STUD_GEOM = new THREE.BoxGeometry(0.07, 0.52, 0.09);
+STUD_GEOM.userData.shared = true;
+const STUD_MAT = new THREE.MeshStandardMaterial({ color: 0x7c5433, roughness: 0.88, metalness: 0.02 });
 const timberInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02, flatShading: true });
 const timberInstMesh = new THREE.InstancedMesh(timberGeom, timberInstMat, MAX_TIMBER);
 timberInstMesh.castShadow = true;
@@ -1409,33 +1447,53 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
   };
 
   if (!block.isSlab && reason !== 'collapse' && floorSupported) {
-    // Jagged stepped masonry stump along the panel base (3 uneven fractured teeth instead of a flat box)
+    // Organic 5-tooth jagged masonry stump (higher corner shoulders, scooped center, exposed timber studs & bent rebar)
     const stumpGroup = new THREE.Group();
-    const maxStumpH = 0.34 + Math.random() * 0.18;
+    const maxStumpH = 0.56 + Math.random() * 0.28;
     const isBackWall = w > d;
     const span = isBackWall ? w : d;
     const thick = isBackWall ? d : w;
-    const stumpMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(block.color ?? 0x9ca3af, blockBurn * 0.65), roughness: 0.94 });
-    const innerMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(0x6b7280, blockBurn * 0.55), roughness: 0.96 });
+    const stumpMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(block.color ?? 0x9ca3af, blockBurn * 0.65), roughness: 0.94, flatShading: true });
+    const innerMat = new THREE.MeshStandardMaterial({ color: darkenCharHex(0x6b7280, blockBurn * 0.55), roughness: 0.96, flatShading: true });
     if (blockBurn > 0.08 || blockSoot > 0.15) {
       applySurfacePhysicsShader(stumpMat, { burn: blockBurn * 0.85, soot: blockSoot * 0.65, surfaceType: 0, isFurniture: true });
     }
-    const teeth = 3;
+    const teeth = 5;
+    const wallGeoms = isBackWall ? JAGGED_WALL_GEOMS_X : JAGGED_WALL_GEOMS_Z;
     for (let t = 0; t < teeth; t++) {
-      const segLen = (span / teeth) * (0.96 + Math.random() * 0.08);
-      const segH = maxStumpH * (0.48 + Math.random() * 0.62);
-      const offset = ((t + 0.5) / teeth - 0.5) * span;
+      const frac = (t + 0.5) / teeth; // 0..1 across wall span
+      const edgeWeight = Math.abs(frac - 0.5) * 2.0; // higher at edges, lower in center breach
+      const segLen = (span / teeth) * (1.05 + Math.random() * 0.35);
+      const segH = maxStumpH * (0.28 + edgeWeight * 0.65 + Math.random() * 0.32);
+      const offset = (frac - 0.5) * span * 0.92 + (Math.random() - 0.5) * 0.08;
       const tooth = new THREE.Mesh(
-        new THREE.BoxGeometry(isBackWall ? segLen : thick, segH, isBackWall ? thick : segLen),
-        t === 1 ? innerMat : stumpMat
+        wallGeoms[(block.id + t) % wallGeoms.length],
+        (t === 1 || t === 3) ? innerMat : stumpMat
       );
-      tooth.position.set(isBackWall ? offset : 0, segH * 0.5 - maxStumpH * 0.5, isBackWall ? 0 : offset);
-      tooth.rotation.z = isBackWall ? (Math.random() - 0.5) * 0.12 : 0;
-      tooth.rotation.x = isBackWall ? 0 : (Math.random() - 0.5) * 0.12;
+      tooth.scale.set(
+        isBackWall ? segLen : thick * (0.95 + Math.random() * 0.12),
+        segH,
+        isBackWall ? thick * (0.95 + Math.random() * 0.12) : segLen
+      );
+      tooth.position.set(isBackWall ? offset : 0, segH * 0.42 - maxStumpH * 0.5, isBackWall ? 0 : offset);
+      tooth.rotation.z = isBackWall ? (Math.random() - 0.5) * 0.24 : 0;
+      tooth.rotation.x = isBackWall ? 0 : (Math.random() - 0.5) * 0.24;
       tooth.castShadow = true;
       tooth.receiveShadow = true;
       tooth.userData.noRaycast = true;
       stumpGroup.add(tooth);
+    }
+    // Exposed splintered wooden studs & bent steel rebar poking out of broken masonry
+    for (let r = 0; r < 3; r++) {
+      const off = ((r + 0.5) / 3 - 0.5) * span * 0.72 + (Math.random() - 0.5) * 0.14;
+      const isRebar = r === 1;
+      const rod = new THREE.Mesh(isRebar ? REBAR_GEOM : STUD_GEOM, isRebar ? REBAR_MAT : STUD_MAT);
+      rod.position.set(isBackWall ? off : 0, maxStumpH * 0.18 + Math.random() * 0.12, isBackWall ? 0 : off);
+      rod.rotation.set((Math.random() - 0.5) * 0.42, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.42);
+      rod.scale.y = 0.65 + Math.random() * 0.65;
+      rod.castShadow = true;
+      rod.userData.noRaycast = true;
+      stumpGroup.add(rod);
     }
     stumpGroup.position.set(orig.x, block.floor * FLOOR_HEIGHT + maxStumpH * 0.5, orig.z);
     stumpGroup.userData.noRaycast = true;
@@ -1443,7 +1501,7 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
     const stumpBodyId = physics.addDynamicBox({
       pos: stumpGroup.position,
       quat: stumpGroup.quaternion,
-      halfExtents: { x: w * 0.48, y: maxStumpH * 0.45, z: d * 0.48 },
+      halfExtents: { x: w * 0.46, y: maxStumpH * 0.42, z: d * 0.46 },
       density: 2.2,
       materialType: 'masonry'
     });
@@ -1461,6 +1519,84 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
       settled: stumpBodyId == null,
       _wasInWater: false
     });
+  }
+
+  // Spawn 4 large irregular polygonal falling wall chunks for realistic masonry breakup (not just uniform tiny pebbles)
+  if (!block.isSlab) {
+    const isBackWall = w > d;
+    const span = isBackWall ? w : d;
+    const thick = isBackWall ? d : w;
+    const wallGeoms = isBackWall ? JAGGED_WALL_GEOMS_X : JAGGED_WALL_GEOMS_Z;
+    const chunkMat = new THREE.MeshStandardMaterial({
+      color: darkenCharHex(block.color ?? 0x9ca3af, blockBurn * 0.62),
+      roughness: 0.92,
+      flatShading: true
+    });
+    if (blockBurn > 0.08 || blockSoot > 0.15) {
+      applySurfacePhysicsShader(chunkMat, { burn: blockBurn * 0.85, soot: blockSoot * 0.65, surfaceType: 0, isFurniture: true });
+    }
+    const wallChunkCount = Math.max(2, Math.round(4 * MOBILE_FX_SCALE));
+    for (let k = 0; k < wallChunkCount; k++) {
+      // Irregular golden-ratio Voronoi placement across the wall face
+      const u = (((k * 0.6180339887) + (block.id * 0.23)) % 1.0) - 0.5;
+      const v = ((k + 0.5) / wallChunkCount - 0.5) * 0.78 + (Math.random() - 0.5) * 0.18;
+      const cw = span * (0.34 + Math.random() * 0.26);
+      const ch = h * (0.28 + Math.random() * 0.24);
+      const piece = new THREE.Mesh(wallGeoms[(block.id + k * 2) % wallGeoms.length], chunkMat);
+      piece.scale.set(isBackWall ? cw : thick, ch, isBackWall ? thick : cw);
+      piece.position.set(
+        orig.x + (isBackWall ? u * span * 0.68 : (Math.random() - 0.5) * 0.06),
+        orig.y + v * h,
+        orig.z + (isBackWall ? (Math.random() - 0.5) * 0.06 : u * span * 0.68)
+      );
+      piece.rotation.set((Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.4);
+      piece.castShadow = true;
+      piece.receiveShadow = true;
+      piece.userData.noRaycast = true;
+      scene.add(piece);
+
+      const outBlast = impactPoint
+        ? piece.position.clone().sub(impactPoint).normalize().multiplyScalar(1.6 + Math.random() * 2.4)
+        : new THREE.Vector3((Math.random() - 0.5) * 1.8, 0.25 + Math.random() * 0.7, (Math.random() - 0.5) * 1.8);
+      if (impactDir) outBlast.addScaledVector(impactDir, 1.5 + Math.random() * 1.4);
+      const pieceSpin = new THREE.Vector3((Math.random() - 0.5) * 3.8, (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 3.8);
+      const pieceTag = {
+        type: 'wallSection',
+        houseIndex: house.index,
+        floor: block.floor,
+        colorHex: darkenCharHex(block.color ?? 0x9ca3af, blockBurn * 0.6),
+        fractured: false
+      };
+      const pieceBodyId = physics.addDynamicBox({
+        pos: piece.position,
+        quat: piece.quaternion,
+        halfExtents: {
+          x: (isBackWall ? cw : thick) * 0.42,
+          y: ch * 0.42,
+          z: (isBackWall ? thick : cw) * 0.42
+        },
+        vel: outBlast,
+        angVel: pieceSpin,
+        density: 2.15,
+        materialType: 'masonry',
+        tag: pieceTag
+      });
+      remnantMeshes.push({
+        mesh: piece,
+        bodyId: pieceBodyId,
+        houseIndex: house.index,
+        floor: block.floor,
+        halfH: ch * 0.42,
+        radius: Math.max(cw, ch) * 0.32,
+        density: 2.15,
+        materialType: 'masonry',
+        tag: pieceTag,
+        vel: outBlast,
+        spin: pieceSpin,
+        settled: false,
+        _wasInWater: false
+      });
+    }
   } else if (block.isSlab) {
     // Mark slab footprint as breached so water drains cleanly onto the floor below with zero floating film
     if (!block.isRoof && house.waterFloors[block.floor]) {
@@ -1500,13 +1636,19 @@ function spawnBlockFracture(block, impactPoint = null, impactDir = null, reason 
         isFurniture: true
       });
     }
-    const qw = w * 0.39;
-    const qd = d * 0.39;
+    const qw = w * 0.46;
+    const qd = d * 0.46;
+    let slabIdx = 0;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const pieceW = qw * (0.88 + Math.random() * 0.22);
-        const pieceD = qd * (0.88 + Math.random() * 0.22);
-        const section = new THREE.Mesh(new THREE.BoxGeometry(pieceW, h, pieceD), slabSectionMat);
+        const pieceW = qw * (0.85 + Math.random() * 0.34);
+        const pieceD = qd * (0.85 + Math.random() * 0.34);
+        const section = new THREE.Mesh(
+          JAGGED_SLAB_GEOMS[(block.id + slabIdx++) % JAGGED_SLAB_GEOMS.length],
+          slabSectionMat
+        );
+        section.scale.set(pieceW, h, pieceD);
+        section.rotation.y = (Math.random() - 0.5) * 0.85;
         const px = Math.max(
           house.offsetX - 3.88 + pieceW * 0.5,
           Math.min(orig.x + sx * (w * 0.23), house.offsetX + 3.88 - pieceW * 0.5)
@@ -1724,7 +1866,7 @@ function trimRemnantPool() {
     if (oldest.bodyId != null) physics.removeDynamicBody(oldest.bodyId);
     if (oldest.mesh) {
       scene.remove(oldest.mesh);
-      if (oldest.mesh.geometry) oldest.mesh.geometry.dispose();
+      if (oldest.mesh.geometry && !oldest.mesh.geometry.userData?.shared) oldest.mesh.geometry.dispose();
       if (oldest.mesh.material) oldest.mesh.material.dispose();
     }
   }
@@ -8255,6 +8397,14 @@ function stepSimulation(dt, elapsed) {
       }
       if (impact.impulse > 7.5) {
         addCameraShake(Math.min(0.42, intensity * 0.38));
+      }
+
+      // Secondary shattering when heavy jagged wall slabs slam into the floor or lower structures
+      if (impact.tag?.type === 'wallSection' && !impact.tag.fractured && (impact.downwardStop > 2.6 || impact.deltaSpeed > 3.2)) {
+        impact.tag.fractured = true;
+        spawnRubbleChunks(hitPos, impact.tag.colorHex ?? 0x9ca3af, Math.max(3, Math.round(5 * MOBILE_FX_SCALE)), 0.55, 2.05, 'masonry');
+        spawnDustBurst(hitPos, hitFloor, Math.max(3, Math.round(5 * MOBILE_FX_SCALE)), 0.85, 1.8);
+        audio.playImpactCrunch();
       }
 
       // Secondary shattering & progressive pancake collapse when heavy upper slab sections slam downward
