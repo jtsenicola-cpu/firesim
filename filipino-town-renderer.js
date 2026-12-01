@@ -1110,7 +1110,7 @@ function buildWatchtower(b, mats) {
   const g = new THREE.Group();
   g.position.set(b.x, GROUND_Y, b.z);
 
-  const legH = b.platformY ?? 28.8;
+  const legH = b.platformY ?? 16.3;
   const ox = b.w * 0.38;
   const oz = b.d * 0.38;
   const timberMat = new THREE.MeshStandardMaterial({ color: b.wallColor ?? 0x8b5a2b, roughness: 0.85 });

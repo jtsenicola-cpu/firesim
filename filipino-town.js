@@ -12,7 +12,7 @@ export const TOWN_NAME = 'Barangay San Isidro';
 export const WATCHTOWER_PERCH = Object.freeze({
   id: 'town_sniper_watchtower',
   x: 15.0,
-  y: 28.8,
+  y: 16.3,
   z: -16.8,
   radius: 1.55
 });
@@ -242,8 +242,8 @@ export const FILIPINO_BUILDINGS = Object.freeze([
     z: -16.8,
     w: 3.4,
     d: 3.4,
-    h: 31.0,
-    platformY: 28.8,
+    h: 18.5,
+    platformY: 16.3,
     solidFootprint: true,
     coverType: 'full',
     wallColor: 0x8b5a2b,
