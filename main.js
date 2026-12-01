@@ -1255,10 +1255,33 @@ function hasStableSlabSupport(x, floor, z, houseIndex = null) {
   const lz = z - house.offsetZ;
   if (lx > 2.1 && lz < 0.6) return false;
   const isLanding = lx > 2.1 && lz >= 0.6;
-  const slab = house.structuralBlocks.find((b) =>
-    b.isSlab && !b.isRoof && b.floor === floor && (isLanding ? b.width < 3.0 : b.width > 3.0)
-  );
+  const slab = isLanding ? house.landingSlabs[floor] : house.mainSlabs[floor];
   return Boolean(slab && !slab.destroyed && !slab.collapsing);
+}
+
+let _cachedRaycastTargets = null;
+function getRaycastTargets() {
+  if (_cachedRaycastTargets) return _cachedRaycastTargets;
+  const list = [stageGround, road, sidewalk, southSidewalk];
+  for (let hi = 0; hi < houses.length; hi++) {
+    const h = houses[hi];
+    for (let i = 0; i < h.structuralBlocks.length; i++) {
+      if (h.structuralBlocks[i].mesh) list.push(h.structuralBlocks[i].mesh);
+    }
+    for (let i = 0; i < h.windows.length; i++) {
+      if (h.windows[i].group) list.push(h.windows[i].group);
+    }
+    for (let i = 0; i < h.flammables.length; i++) {
+      if (h.flammables[i].group) list.push(h.flammables[i].group);
+    }
+  }
+  if (filipinoTown && filipinoTown.visualsById) {
+    for (const vis of filipinoTown.visualsById.values()) {
+      if (vis && vis.rootGroup) list.push(vis.rootGroup);
+    }
+  }
+  _cachedRaycastTargets = list;
+  return list;
 }
 
 function spawnDustBurst(origin, floor, count = 6, scale = 0.85, radialSpeed = 1.6) {
@@ -3457,7 +3480,7 @@ function raycastTornadoPoint(clientX, clientY) {
   pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
 
-  const hits = raycaster.intersectObjects(scene.children, true)
+  const hits = raycaster.intersectObjects(getRaycastTargets(), true)
     .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast);
   if (hits.length > 0) {
     return hits[0].point;
@@ -5207,8 +5230,8 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
   raycaster.setFromCamera(pointer, camera);
 
   if (tool === 'ignite') {
-    // Raycast visible scene geometry first so Ignite cannot burn through closed walls or behind houses
-    const hits = raycaster.intersectObjects(scene.children, true)
+    // Raycast targeted interactive geometry (skips sky, particles, trees, lamps, water)
+    const hits = raycaster.intersectObjects(getRaycastTargets(), true)
       .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast);
     if (hits.length > 0) {
       const hit = hits[0];
@@ -5241,7 +5264,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       }
     }
   } else if (tool === 'breach') {
-    const hits = raycaster.intersectObjects(scene.children, true)
+    const hits = raycaster.intersectObjects(getRaycastTargets(), true)
       .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast && (
         (h.object.userData.structuralBlock && !h.object.userData.structuralBlock.destroyed) ||
         (h.object.userData.windowObj && !h.object.userData.windowObj.broken) ||
@@ -5344,7 +5367,7 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
       }
     }
   } else if (tool === 'water') {
-    const hits = raycaster.intersectObjects(scene.children, true)
+    const hits = raycaster.intersectObjects(getRaycastTargets(), true)
       .filter((h) => isObjectVisible(h.object) && !h.object.userData.noRaycast);
     if (hits.length > 0) {
       const hit = hits[0];
@@ -7740,19 +7763,17 @@ function stepSimulation(dt, elapsed) {
         }
       }
 
-      // Boil-off steam when floodwater meets hot embers
+      // Boil-off steam when floodwater meets hot embers (zero per-frame Vector3 allocations)
       if (inFloorWater && (item.burning || item.temp > 130)) {
         item.temp = Math.max(65, item.temp - dt * 140);
-        if (Math.random() < Math.min(0.95, 0.65 * dt * 60)) {
-          spawnParticle(
-            'steam',
-            item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.25, (Math.random() - 0.5) * 0.6)),
-            new THREE.Vector3((Math.random() - 0.5) * 0.5, 1.4, (Math.random() - 0.5) * 0.5),
-            item.floor,
-            0.7,
-            1.0,
-            house.index
+        if (Math.random() < Math.min(0.95, 0.65 * dt * 60 * _adaptiveFxScale)) {
+          _scratchVecA.set(
+            item.group.position.x + (Math.random() - 0.5) * 0.8,
+            item.group.position.y + 0.25,
+            item.group.position.z + (Math.random() - 0.5) * 0.6
           );
+          _scratchVecB.set((Math.random() - 0.5) * 0.5, 1.4, (Math.random() - 0.5) * 0.5);
+          spawnParticle('steam', _scratchVecA, _scratchVecB, item.floor, 0.7, 1.0, house.index);
         }
         if (waterDepth > 0.045) item.burning = false;
       }
@@ -7780,31 +7801,27 @@ function stepSimulation(dt, elapsed) {
         const sy = Math.max(0.2, item.boundsSize.y * 0.45);
         const sz = Math.max(0.4, item.boundsSize.z * 0.85);
         const draftX = floorHasBrokenWin[item.floor] ? 0.45 : 0.12;
-        const dtRate = Math.min(2.0, dt * 60);
+        const dtRate = Math.min(2.0, dt * 60) * _adaptiveFxScale;
+        const bc = item.boundsCenter;
 
         if (Math.random() < 0.68 * Math.min(1.2, intensity + 0.25) * dtRate) {
-          const p = item.boundsCenter.clone().add(new THREE.Vector3(
-            (Math.random() - 0.5) * sx,
-            (Math.random() - 0.2) * sy,
-            (Math.random() - 0.5) * sz
-          ));
-          spawnParticle(
-            'fire',
-            p,
-            new THREE.Vector3((Math.random() - 0.5) * 0.5 + draftX, 1.3 + intensity * 0.75, (Math.random() - 0.5) * 0.5),
-            item.floor,
-            0.55 + intensity * 0.42,
-            intensity,
-            house.index
+          _scratchVecA.set(
+            bc.x + (Math.random() - 0.5) * sx,
+            bc.y + (Math.random() - 0.2) * sy,
+            bc.z + (Math.random() - 0.5) * sz
           );
+          _scratchVecB.set((Math.random() - 0.5) * 0.5 + draftX, 1.3 + intensity * 0.75, (Math.random() - 0.5) * 0.5);
+          spawnParticle('fire', _scratchVecA, _scratchVecB, item.floor, 0.55 + intensity * 0.42, intensity, house.index);
         }
         if (Math.random() < 0.35 * intensity * dtRate) {
-          const p = item.boundsCenter.clone().add(new THREE.Vector3((Math.random() - 0.5) * sx, 0.2, (Math.random() - 0.5) * sz));
-          spawnParticle('spark', p, new THREE.Vector3((Math.random() - 0.5) * 1.2 + draftX, 2.2 + Math.random() * 1.3, (Math.random() - 0.5) * 1.2), item.floor, 0.1, 1.0, house.index);
+          _scratchVecA.set(bc.x + (Math.random() - 0.5) * sx, bc.y + 0.2, bc.z + (Math.random() - 0.5) * sz);
+          _scratchVecB.set((Math.random() - 0.5) * 1.2 + draftX, 2.2 + Math.random() * 1.3, (Math.random() - 0.5) * 1.2);
+          spawnParticle('spark', _scratchVecA, _scratchVecB, item.floor, 0.1, 1.0, house.index);
         }
         if (Math.random() < 0.45 * dtRate) {
-          const p = item.boundsCenter.clone().add(new THREE.Vector3((Math.random() - 0.5) * sx, sy * 0.8, (Math.random() - 0.5) * sz));
-          spawnParticle('smoke', p, new THREE.Vector3((Math.random() - 0.5) * 0.55 + draftX, 1.55 + intensity * 0.45, (Math.random() - 0.5) * 0.55), item.floor, 0.75 + intensity * 0.25, 1.0, house.index);
+          _scratchVecA.set(bc.x + (Math.random() - 0.5) * sx, bc.y + sy * 0.8, bc.z + (Math.random() - 0.5) * sz);
+          _scratchVecB.set((Math.random() - 0.5) * 0.55 + draftX, 1.55 + intensity * 0.45, (Math.random() - 0.5) * 0.55);
+          spawnParticle('smoke', _scratchVecA, _scratchVecB, item.floor, 0.75 + intensity * 0.25, 1.0, house.index);
         }
       }
 
@@ -8179,16 +8196,28 @@ function stepSimulation(dt, elapsed) {
       s.pos.y = shardGround;
       s.vel.set(s.vel.x * 0.42, Math.abs(s.vel.y) * 0.26, s.vel.z * 0.42);
       s.spin.multiplyScalar(0.5);
+      if (s.vel.lengthSq() < 0.02) {
+        s.vel.set(0, 0, 0);
+        s.spin.set(0, 0, 0);
+        s.settled = true;
+      }
     }
   }
+  const prevShardCount = glassShardInstMesh.count;
   glassShardInstMesh.count = debrisShards.length;
   if (debrisShards.length > 0) {
+    let anyShardDirty = prevShardCount !== debrisShards.length;
     for (let i = 0; i < debrisShards.length; i++) {
       const s = debrisShards[i];
-      _rubbleMat4.compose(s.pos, s.quat, s.scale);
-      glassShardInstMesh.setMatrixAt(i, _rubbleMat4);
+      if (!s.settled || anyShardDirty) {
+        _rubbleMat4.compose(s.pos, s.quat, s.scale);
+        glassShardInstMesh.setMatrixAt(i, _rubbleMat4);
+        anyShardDirty = true;
+      }
     }
-    glassShardInstMesh.instanceMatrix.needsUpdate = true;
+    if (anyShardDirty) {
+      glassShardInstMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   if (maxBlockSag > 0.45) {
@@ -8889,9 +8918,48 @@ function stepSimulation(dt, elapsed) {
   }
 }
 
+// Adaptive quality & dynamic resolution scaler for consistent high FPS under heavy multi-disaster loads
+let _adaptiveScale = 1.0;
+let _adaptiveFxScale = 1.0;
+let _avgFrameMs = 16.67;
+let _lastFrameTs = performance.now();
+let _adaptiveCooldown = 0;
+
+function updateAdaptiveQuality(dt) {
+  const now = performance.now();
+  const rawMs = Math.min(100, Math.max(2, now - _lastFrameTs));
+  _lastFrameTs = now;
+  _avgFrameMs = _avgFrameMs * 0.92 + rawMs * 0.08;
+  _adaptiveCooldown -= dt;
+  if (_adaptiveCooldown > 0) return;
+
+  const baseDpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.35 : 2);
+  let nextScale = _adaptiveScale;
+  if (_avgFrameMs > 24.5 && _adaptiveScale > 0.72) {
+    nextScale = _adaptiveScale > 0.9 ? 0.85 : 0.72;
+    _adaptiveCooldown = 1.6;
+  } else if (_avgFrameMs < 15.0 && _adaptiveScale < 1.0) {
+    nextScale = _adaptiveScale < 0.8 ? 0.85 : 1.0;
+    _adaptiveCooldown = 2.6;
+  }
+  if (nextScale !== _adaptiveScale) {
+    _adaptiveScale = nextScale;
+    _adaptiveFxScale = nextScale < 0.8 ? 0.62 : (nextScale < 0.95 ? 0.82 : 1.0);
+    const targetDpr = Math.max(0.75, baseDpr * _adaptiveScale);
+    renderer.setPixelRatio(targetDpr);
+    composer.setPixelRatio(targetDpr);
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+  // Skip simulation & GPU rendering while browser tab is hidden
+  if (document.hidden) {
+    _lastFrameTs = performance.now();
+    return;
+  }
+  updateAdaptiveQuality(dt);
   const elapsed = clock.elapsedTime;
   stepSimulation(dt, elapsed);
   cinematicPass.uniforms.uTime.value = elapsed;
@@ -8931,6 +8999,8 @@ window.__firesim = {
       : 0;
     return {
       simTime: Number(simTime.toFixed(3)),
+      fps: Math.round(1000 / Math.max(1, _avgFrameMs)),
+      adaptiveScale: _adaptiveScale,
       gameMode,
       deathmatch: activeDeathmatch ? {
         active: activeDeathmatch.active,
