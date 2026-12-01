@@ -2923,7 +2923,7 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, hou
     poolKey,
     houseIndex: resolvedHouseIdx,
     pos: pos.clone(),
-    vel: type === 'ripple' ? new THREE.Vector3() : vel,
+    vel: type === 'ripple' ? new THREE.Vector3() : vel.clone(),
     quat: type === 'ripple' ? _rippleFlatQuat.clone() : camera.quaternion.clone(),
     scaleVec,
     floor,
@@ -8785,10 +8785,10 @@ function stepSimulation(dt, elapsed) {
     }
 
     if (p.type === 'fire' || p.type === 'smoke' || p.type === 'steam') {
-      const pHouse = houses[p.houseIndex ?? 0] ?? houses[0];
+      const pHouse = (p.houseIndex != null && p.houseIndex >= 0) ? (houses[p.houseIndex] ?? null) : null;
       const ceilLimit = (p.floor + 1) * FLOOR_HEIGHT - 0.18;
-      const blockedAbove = hasCeilingAbove(p.pos.x, p.floor, p.pos.z, pHouse.index);
-      if (p.type === 'fire' && p.pos.y >= ceilLimit) {
+      const blockedAbove = pHouse ? hasCeilingAbove(p.pos.x, p.floor, p.pos.z, pHouse.index) : false;
+      if (p.type === 'fire' && pHouse && p.pos.y >= ceilLimit) {
         if (blockedAbove) {
           p.pos.y = ceilLimit;
           p.vel.y *= 0.1;
@@ -8800,8 +8800,8 @@ function stepSimulation(dt, elapsed) {
 
       if (p.type === 'smoke' || p.type === 'steam') {
         p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
-        // Vent buoyant smoke plumes out through the nearest broken window on this floor (any of the 4 walls)
-        if (p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
+        // Vent buoyant smoke plumes out through the nearest broken window on this floor (indoor only)
+        if (pHouse && p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
           let nearestWin = null;
           let nearestDistSq = 12.25;
           for (let wi = 0; wi < pHouse.windows.length; wi++) {
@@ -8825,14 +8825,14 @@ function stepSimulation(dt, elapsed) {
           }
         }
         const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
-        if (p.pos.y >= ceilY && blockedAbove) {
+        if (pHouse && p.pos.y >= ceilY && blockedAbove) {
           p.pos.y = ceilY;
           p.vel.y = 0;
           const toStairX = (pHouse.offsetX + 2.9) - p.pos.x;
           const toStairZ = (pHouse.offsetZ - 0.6) - p.pos.z;
           p.vel.x += (Math.sign(toStairX) * 0.65 + (Math.random() - 0.45) * 1.9) * dt;
           p.vel.z += (Math.sign(toStairZ) * 0.35 + (Math.random() - 0.45) * 1.9) * dt;
-        } else if (!blockedAbove && p.floor < NUM_FLOORS - 1) {
+        } else if (pHouse && !blockedAbove && p.floor < NUM_FLOORS - 1) {
           p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
         }
         const grow = p.baseScale * (1.0 + (1.0 - p.life) * 1.85);
