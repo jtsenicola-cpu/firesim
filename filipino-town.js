@@ -12,7 +12,7 @@ export const TOWN_NAME = 'Barangay San Isidro';
 export const WATCHTOWER_PERCH = Object.freeze({
   id: 'town_sniper_watchtower',
   x: 15.0,
-  y: 5.2,
+  y: 28.8,
   z: -16.8,
   radius: 1.55
 });
@@ -242,8 +242,8 @@ export const FILIPINO_BUILDINGS = Object.freeze([
     z: -16.8,
     w: 3.4,
     d: 3.4,
-    h: 7.4,
-    platformY: 5.2,
+    h: 31.0,
+    platformY: 28.8,
     solidFootprint: true,
     coverType: 'full',
     wallColor: 0x8b5a2b,
@@ -1491,7 +1491,7 @@ function buildTownObjectParts(obj) {
     add({ partKey: 'front_posts', px: x, py: gy + 1.25, pz: z - d * 0.42, pw: w * 0.9, ph: 2.35, pd: 0.24, maxHp: 0.62, materialType: 'metal' });
     add({ partKey: 'roof_canopy', tier: 'roof', px: x, py: gy + 2.48, pz: z - 0.05, pw: w + 0.45, ph: 0.2, pd: d + 0.55, maxHp: 0.52, materialType: 'metal' });
   } else if (obj.kind === 'watchtower') {
-    const legH = 5.2;
+    const legH = WATCHTOWER_PERCH.y;
     const ox = w * 0.38;
     const oz = d * 0.38;
     // 4 destructible load-bearing corner support joints; destroying 2+ tumbles the sniper tower

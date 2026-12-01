@@ -1110,7 +1110,7 @@ function buildWatchtower(b, mats) {
   const g = new THREE.Group();
   g.position.set(b.x, GROUND_Y, b.z);
 
-  const legH = b.platformY ?? 5.2;
+  const legH = b.platformY ?? 28.8;
   const ox = b.w * 0.38;
   const oz = b.d * 0.38;
   const timberMat = new THREE.MeshStandardMaterial({ color: b.wallColor ?? 0x8b5a2b, roughness: 0.85 });
@@ -1127,59 +1127,84 @@ function buildWatchtower(b, mats) {
     { key: 'joint_se', sx: 1, sz: 1 }
   ];
 
+  const trussBays = Math.max(2, Math.round(legH / 4.2));
+  const bayH = legH / trussBays;
+  const braceDiagX = Math.hypot(ox * 1.02, bayH * 0.92);
+  const braceDiagZ = Math.hypot(oz * 1.02, bayH * 0.92);
+  const braceAngleX = Math.atan2(bayH * 0.92, ox * 1.02);
+  const braceAngleZ = Math.atan2(bayH * 0.92, oz * 1.02);
+
   for (let i = 0; i < joints.length; i++) {
     const j = joints[i];
     const px = j.sx * ox;
     const pz = j.sz * oz;
 
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.56), mats.stonePad);
-    foot.position.set(px, 0.09, pz);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.24, 0.72), mats.stonePad);
+    foot.position.set(px, 0.12, pz);
     foot.receiveShadow = true;
     tagTier('foundation', foot);
     g.add(foot);
 
-    // Tall corner timber leg post (individually destructible joint!)
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, legH, 0.26), timberMat);
+    // Towering corner timber leg post (individually destructible joint!)
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, legH, 0.34), timberMat);
     post.position.set(px, legH * 0.5, pz);
     post.castShadow = true;
     post.receiveShadow = true;
 
-    // Steel joint collar brackets at base, mid-height, and top so each joint reads clearly as a targetable structural joint
-    const baseCollar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), jointSteelMat);
-    baseCollar.position.set(px, 0.32, pz);
-    const midCollar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.36), accentMat);
-    midCollar.position.set(px, legH * 0.5, pz);
-    const topCollar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.34), jointSteelMat);
-    topCollar.position.set(px, legH - 0.18, pz);
+    const legMeshes = [post];
 
-    // Diagonal structural X-brace struts anchored to this leg joint
-    const braceX = new THREE.Mesh(new THREE.BoxGeometry(ox * 1.15, 0.1, 0.1), timberMat);
-    braceX.position.set(px * 0.45, legH * 0.48, pz);
-    braceX.rotation.z = j.sx * 0.68;
-    braceX.castShadow = true;
+    // Steel/amber structural joint collars & tiered X-bracing up the full tower height
+    for (let tier = 0; tier <= trussBays; tier++) {
+      const ty = Math.min(legH - 0.18, Math.max(0.36, tier * bayH));
+      const isHighlight = tier === 0 || tier === trussBays || tier % 2 === 1;
+      const collar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.44, 0.3, 0.44),
+        isHighlight ? accentMat : jointSteelMat
+      );
+      collar.position.set(px, ty, pz);
+      legMeshes.push(collar);
 
-    const braceZ = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, oz * 1.15), timberMat);
-    braceZ.position.set(px, legH * 0.48, pz * 0.45);
-    braceZ.rotation.x = -j.sz * 0.68;
-    braceZ.castShadow = true;
+      if (tier < trussBays) {
+        const midY = (tier + 0.5) * bayH;
+        const braceX = new THREE.Mesh(new THREE.BoxGeometry(braceDiagX, 0.11, 0.11), timberMat);
+        braceX.position.set(px * 0.5, midY, pz);
+        braceX.rotation.z = j.sx * (tier % 2 === 0 ? braceAngleX : -braceAngleX);
+        braceX.castShadow = true;
 
-    tagPart(j.key, 'core', post, baseCollar, midCollar, topCollar, braceX, braceZ);
-    g.add(post, baseCollar, midCollar, topCollar, braceX, braceZ);
+        const braceZ = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, braceDiagZ), timberMat);
+        braceZ.position.set(px, midY, pz * 0.5);
+        braceZ.rotation.x = -j.sz * (tier % 2 === 0 ? braceAngleZ : -braceAngleZ);
+        braceZ.castShadow = true;
+
+        // Horizontal girt tie beam at top of each truss bay
+        const girtX = new THREE.Mesh(new THREE.BoxGeometry(ox * 1.04, 0.12, 0.12), jointSteelMat);
+        girtX.position.set(px * 0.5, (tier + 1) * bayH, pz);
+        const girtZ = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, oz * 1.04), jointSteelMat);
+        girtZ.position.set(px, (tier + 1) * bayH, pz * 0.5);
+
+        legMeshes.push(braceX, braceZ, girtX, girtZ);
+      }
+    }
+
+    tagPart(j.key, 'core', ...legMeshes);
+    g.add(...legMeshes);
   }
 
-  // South access ladder rungs (attached to joint_sw so snipers have a visible climb up)
-  const ladderRailL = new THREE.Mesh(new THREE.BoxGeometry(0.07, legH, 0.07), timberMat);
-  ladderRailL.position.set(-0.32, legH * 0.5, oz + 0.16);
-  const ladderRailR = new THREE.Mesh(new THREE.BoxGeometry(0.07, legH, 0.07), timberMat);
-  ladderRailR.position.set(0.32, legH * 0.5, oz + 0.16);
-  tagPart('joint_sw', 'core', ladderRailL, ladderRailR);
-  g.add(ladderRailL, ladderRailR);
-  for (let r = 0; r < 11; r++) {
-    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.05, 0.05), plankMat);
-    rung.position.set(0, 0.4 + r * 0.44, oz + 0.16);
-    tagPart('joint_sw', 'core', rung);
-    g.add(rung);
+  // Full-height south access ladder rungs (attached to joint_sw so snipers have a visible climb up)
+  const ladderRailL = new THREE.Mesh(new THREE.BoxGeometry(0.08, legH, 0.08), timberMat);
+  ladderRailL.position.set(-0.34, legH * 0.5, oz + 0.2);
+  const ladderRailR = new THREE.Mesh(new THREE.BoxGeometry(0.08, legH, 0.08), timberMat);
+  ladderRailR.position.set(0.34, legH * 0.5, oz + 0.2);
+  const ladderMeshes = [ladderRailL, ladderRailR];
+  const rungCount = Math.max(11, Math.floor((legH - 0.5) / 0.55));
+  const rungStep = (legH - 0.6) / rungCount;
+  for (let r = 0; r < rungCount; r++) {
+    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.055, 0.055), plankMat);
+    rung.position.set(0, 0.4 + r * rungStep, oz + 0.2);
+    ladderMeshes.push(rung);
   }
+  tagPart('joint_sw', 'core', ...ladderMeshes);
+  g.add(...ladderMeshes);
 
   // Elevated sniper crow's nest platform & waist-high protective parapet railings (upper_deck)
   const deck = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.2, 0.22, b.d + 0.2), plankMat);

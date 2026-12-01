@@ -3300,6 +3300,8 @@ test('Barangay Sniper Watchtower has 4 destructible joints, tumbles when 2+ join
   const town = createFilipinoTownState();
   const tower = town.byId.get(WATCHTOWER_PERCH.id);
   assert.ok(tower, 'Watchtower should exist in Filipino town state');
+  assert.ok(tower.h > 29.6, `Watchtower height should exceed 4x original 7.4m tower, got ${tower.h}`);
+  assert.ok(WATCHTOWER_PERCH.y > 20.8, `Watchtower perch should exceed 4x original 5.2m deck, got ${WATCHTOWER_PERCH.y}`);
   const joints = tower.parts.filter((p) => p.partKey.startsWith('joint_'));
   assert.equal(joints.length, 4, 'Watchtower must have exactly 4 destructible load-bearing corner joints');
   assert.ok(joints.every((j) => j.isLoadBearing), 'All 4 watchtower joints must be load-bearing');
