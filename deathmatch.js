@@ -4794,12 +4794,51 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.underFireTimer = Math.max(0, (f.underFireTimer || 0) - dt);
     f.recentDamageTaken = (f.recentDamageTaken || 0) * Math.exp(-0.9 * dt);
 
-    // Barangay Sniper Watchtower perch: snipers can climb onto the elevated crow's nest to scope targets,
-    // and tumble down if 2+ of the watchtower's 4 corner support joints fail!
+    // Barangay Sniper Watchtower perch & ladder climb: snipers climb the south access ladder
+    // rung-by-rung onto the elevated crow's nest to scope targets, and tumble down if 2+ joints fail!
     const wtObj = env.townState?.byId?.get(WATCHTOWER_PERCH.id) ?? null;
     const wtIntact = wtObj ? (!wtObj.destroyed && !wtObj.upperDestroyed) : !env.watchtowerDestroyed;
     const distToTower = Math.hypot(f.x - WATCHTOWER_PERCH.x, f.z - WATCHTOWER_PERCH.z);
-    if (f.onWatchtower) {
+    if (f.climbingWatchtower) {
+      if (!wtIntact || f.state === 'ko') {
+        f.climbingWatchtower = false;
+        f.grounded = false;
+        if (f.state !== 'ko') {
+          f.state = 'airborne';
+          f.vy = -1.8;
+          f.vx += (Math.random() - 0.5) * 3.2;
+          f.vz += (Math.random() - 0.5) * 3.2;
+          f.stunTimer = Math.max(f.stunTimer, 0.9);
+          f.hp = Math.max(1, f.hp - 12);
+          f.actionLabel = '💥 TOWER COLLAPSE!';
+        }
+      } else {
+        // Climb smoothly up the south access ladder facing north toward the rungs
+        f.x = WATCHTOWER_PERCH.x;
+        f.z = WATCHTOWER_PERCH.z + 1.56;
+        f.yaw = Math.PI;
+        f.y = Math.min(WATCHTOWER_PERCH.y, f.y + 8.2 * dt);
+        f.vx = 0;
+        f.vy = 0;
+        f.vz = 0;
+        f.grounded = false;
+        f.state = 'climbing_tower';
+        f.animPhase = (f.animPhase || 0) + dt * 11.5;
+        f.actionLabel = '🪜 CLIMBING';
+        if (f.y >= WATCHTOWER_PERCH.y - 0.02) {
+          f.climbingWatchtower = false;
+          f.onWatchtower = true;
+          f.x = WATCHTOWER_PERCH.x;
+          f.z = WATCHTOWER_PERCH.z;
+          f.y = WATCHTOWER_PERCH.y;
+          f.grounded = true;
+          f.state = 'approach';
+          f.actionLabel = '🔭 WATCHTOWER';
+        } else {
+          continue;
+        }
+      }
+    } else if (f.onWatchtower) {
       if (!wtIntact) {
         f.onWatchtower = false;
         f.grounded = false;
@@ -4826,15 +4865,19 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         ? Boolean(match.playerInput?.jump && distToTower < 2.5)
         : (f.weapon?.type === WEAPON_TYPES.SNIPER_RIFLE && f.stunTimer <= 0);
       if (wantsClimb) {
+        f.climbingWatchtower = true;
         f.x = WATCHTOWER_PERCH.x;
-        f.z = WATCHTOWER_PERCH.z;
-        f.y = WATCHTOWER_PERCH.y;
+        f.z = WATCHTOWER_PERCH.z + 1.56;
+        f.yaw = Math.PI;
+        f.y = Math.max(0.05, f.y + 8.2 * dt);
         f.vx = 0;
         f.vy = 0;
         f.vz = 0;
-        f.grounded = true;
-        f.onWatchtower = true;
-        f.actionLabel = '🔭 WATCHTOWER';
+        f.grounded = false;
+        f.state = 'climbing_tower';
+        f.animPhase = (f.animPhase || 0) + dt * 11.5;
+        f.actionLabel = '🪜 CLIMBING';
+        continue;
       }
     }
     f.repositionCooldown = Math.max(0, (f.repositionCooldown || 0) - dt);

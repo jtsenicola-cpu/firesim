@@ -3306,14 +3306,24 @@ test('Barangay Sniper Watchtower has 4 destructible joints, tumbles when 2+ join
   assert.equal(joints.length, 4, 'Watchtower must have exactly 4 destructible load-bearing corner joints');
   assert.ok(joints.every((j) => j.isLoadBearing), 'All 4 watchtower joints must be load-bearing');
 
-  // Sniper rifle fighter climbs up onto intact Watchtower perch to scope targets
+  // Sniper rifle fighter climbs up the south ladder with animated climbing state before reaching perch
   const match = createDeathmatchState();
   const sniper = match.fighters[0];
   sniper.x = WATCHTOWER_PERCH.x;
   sniper.z = WATCHTOWER_PERCH.z + 2.0;
   sniper.weapon = { id: 99, type: WEAPON_TYPES.SNIPER_RIFLE, ammo: 6 };
   stepDeathmatch(match, 0.05, { townState: town });
-  assert.equal(sniper.onWatchtower, true, 'Sniper rifle fighter near watchtower should climb onto perch');
+  assert.equal(sniper.climbingWatchtower, true, 'Sniper rifle fighter near watchtower should begin climbing ladder');
+  assert.equal(sniper.state, 'climbing_tower', 'Climbing fighter should enter climbing_tower animation state');
+  const midClimbY = sniper.y;
+  stepDeathmatch(match, 0.05, { townState: town });
+  assert.ok(sniper.y > midClimbY + 0.3, `Climbing fighter should ascend smoothly up the ladder, got ${midClimbY} -> ${sniper.y}`);
+
+  // Finish climbing all the way to the elevated crow's nest deck
+  for (let i = 0; i < 80 && !sniper.onWatchtower; i++) {
+    stepDeathmatch(match, 0.05, { townState: town });
+  }
+  assert.equal(sniper.onWatchtower, true, 'Sniper rifle fighter should reach watchtower perch after climbing');
   assert.ok(Math.abs(sniper.y - WATCHTOWER_PERCH.y) < 0.12, `Perched sniper should stand at elevated watchtower deck height, got ${sniper.y}`);
 
   // Destroying 1 corner joint keeps watchtower standing (3/4 = 75% > 55% threshold)

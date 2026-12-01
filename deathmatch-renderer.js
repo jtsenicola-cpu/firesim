@@ -667,14 +667,6 @@ export function createFighterRig(fighter) {
   weaponAnchor.position.set(0.24, 0.24, 0.28);
   torsoPivot.add(weaponAnchor);
 
-  const muzzleLight = new THREE.PointLight(0xffa500, 0, 7.5, 1.5);
-  muzzleLight.position.set(0, 0.05, 0.85);
-  weaponAnchor.add(muzzleLight);
-
-  const glowLight = new THREE.PointLight(fighter.accentHex, 0.9, 5.5, 1.7);
-  glowLight.position.set(0, 1.35, 0.2);
-  root.add(glowLight);
-
   root.traverse((c) => {
     if (c.isMesh) {
       c.castShadow = true;
@@ -696,11 +688,9 @@ export function createFighterRig(fighter) {
     heldPropKey: null,
     weaponAnchor,
     weaponKey: null,
-    muzzleLight,
     groundRing,
     ringMat,
     baseAccentHex: fighter.accentHex,
-    glowLight,
     primaryMat,
     accentMat,
     baseColor: new THREE.Color(fighter.colorHex),
@@ -730,8 +720,6 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.primaryMat.emissiveIntensity = 0.14 + (fighter.rage / 100) * 0.35;
   }
 
-  rig.glowLight.color.setHex(fighter.burnTimer > 0 ? 0xff6b1a : (fighter.isPlayer ? 0xfacc15 : fighter.accentHex));
-  rig.glowLight.intensity = fighter.state === 'ko' ? 0.2 : (fighter.burnTimer > 0 ? 2.2 : (0.85 + (fighter.rage / 100) * 0.7));
   rig.groundRing.visible = fighter.grounded && fighter.state !== 'ko';
   if (rig.ringMat) {
     if (fighter.isPlayer) {
@@ -774,6 +762,25 @@ export function updateFighterRig(rig, fighter, elapsed) {
     rig.rightArm.shoulder.rotation.set(-0.2, 0, 0.75);
     rig.leftLeg.hip.rotation.set(0.15, 0, -0.18);
     rig.rightLeg.hip.rotation.set(0.12, 0, 0.2);
+  } else if (st === 'climbing_tower') {
+    // Rhythmic rung-by-rung ladder climbing pose (alternating arm reach + opposite knee drive)
+    const climb = Math.sin(p);
+    rig.bodyPivot.position.y = 0.92 + Math.abs(Math.cos(p)) * 0.05;
+    rig.torsoPivot.rotation.set(0.14, climb * 0.12, -climb * 0.08);
+    rig.headPivot.rotation.set(-0.36, 0, 0);
+    rig.leftArm.shoulder.rotation.set(-2.42 + climb * 0.72, 0, -0.18);
+    rig.leftArm.elbow.rotation.set(-0.78 - climb * 0.42, 0, 0);
+    rig.rightArm.shoulder.rotation.set(-2.42 - climb * 0.72, 0, 0.18);
+    rig.rightArm.elbow.rotation.set(-0.78 + climb * 0.42, 0, 0);
+    rig.leftLeg.hip.rotation.set(-0.52 + climb * 0.62, 0, -0.12);
+    rig.leftLeg.knee.rotation.set(0.86 - climb * 0.52, 0, 0);
+    rig.rightLeg.hip.rotation.set(-0.52 - climb * 0.62, 0, 0.12);
+    rig.rightLeg.knee.rotation.set(0.86 + climb * 0.52, 0, 0);
+    if (hasWeapon) {
+      // Sling rifle across back while both hands grip the ladder rungs
+      rig.weaponAnchor.position.set(0, 0.34, -0.22);
+      rig.weaponAnchor.rotation.set(0.22, 0, 0.68);
+    }
   } else if (st === 'airborne') {
     rig.bodyPivot.rotation.set(fighter.tumbleX, 0, fighter.tumbleZ);
     const flail = Math.sin(elapsed * 22 + fighter.id);
@@ -1001,14 +1008,11 @@ export function updateFighterRig(rig, fighter, elapsed) {
     }
   }
 
-  // Sync held weapon visual & muzzle light
+  // Sync held weapon visual
   const wantWeaponKey = hasWeapon ? `${fighter.weapon.id}:${fighter.weapon.type}` : null;
   if (wantWeaponKey !== rig.weaponKey) {
     for (let i = rig.weaponAnchor.children.length - 1; i >= 0; i--) {
-      const child = rig.weaponAnchor.children[i];
-      if (child !== rig.muzzleLight) {
-        rig.weaponAnchor.remove(child);
-      }
+      rig.weaponAnchor.remove(rig.weaponAnchor.children[i]);
     }
     rig.weaponKey = wantWeaponKey;
     if (hasWeapon) {
@@ -1016,25 +1020,6 @@ export function updateFighterRig(rig, fighter, elapsed) {
     }
   }
   rig.weaponAnchor.visible = hasWeapon && st !== 'grappling' && st !== 'carrying_prop' && st !== 'ko';
-  if (fighter.firingWeapon && hasWeapon) {
-    if (wType === 'flamethrower') {
-      rig.muzzleLight.color.setHex(0xff7a18);
-      rig.muzzleLight.intensity = 3.4 + Math.sin(elapsed * 48 + fighter.id) * 0.9;
-    } else if (wType === 'watergun') {
-      rig.muzzleLight.color.setHex(0x38bdf8);
-      rig.muzzleLight.intensity = 1.8 + Math.sin(elapsed * 32 + fighter.id) * 0.35;
-    } else if (wType === 'sniper_rifle') {
-      rig.muzzleLight.color.setHex(0xe879f9);
-      rig.muzzleLight.intensity = 1.8;
-    } else if (wType === 'pistol' || wType === 'assault_rifle') {
-      rig.muzzleLight.color.setHex(0xfde047);
-      rig.muzzleLight.intensity = 2.6 * (0.4 + 0.6 * Math.abs(Math.sin(elapsed * 65 + fighter.id)));
-    } else {
-      rig.muzzleLight.intensity = 0;
-    }
-  } else {
-    rig.muzzleLight.intensity = 0;
-  }
 
   // Sync held overhead environmental prop visual
   const wantKey = fighter.heldProp
@@ -1137,6 +1122,11 @@ export class DeathmatchVisualManager {
     this.projectileMeshes = new Map();
     this.shockwaves = [];
     this.tracers = [];
+
+    // Single shared pooled muzzle-flash PointLight (replaces 8 per-fighter PointLights for much faster PBR shaders)
+    this.sharedMuzzleLight = new THREE.PointLight(0xffa500, 0, 8.5, 1.5);
+    this.sharedMuzzleLight.position.set(0, 2, 0);
+    this.group.add(this.sharedMuzzleLight);
   }
 
   attachMatch(match) {
@@ -1203,11 +1193,41 @@ export class DeathmatchVisualManager {
     }
     this.group.visible = true;
 
-    // Sync fighters, flame/water streams, and sniper aiming lasers
+    // Sync fighters, flame/water streams, sniper aiming lasers, and single pooled muzzle flash light
+    let bestMuzzleIntensity = 0;
+    let bestMuzzleColor = 0xffa500;
+    let bestMuzzleX = 0;
+    let bestMuzzleY = 2;
+    let bestMuzzleZ = 0;
     for (let i = 0; i < match.fighters.length; i++) {
       const f = match.fighters[i];
       if (this.rigs[i]) {
         updateFighterRig(this.rigs[i], f, elapsed);
+      }
+      if (f.firingWeapon && f.weapon && f.weapon.ammo > 0) {
+        const wt = f.weapon.type;
+        let mi = 0;
+        let mc = 0xffa500;
+        if (wt === 'flamethrower') {
+          mc = 0xff7a18;
+          mi = 3.4 + Math.sin(elapsed * 48 + f.id) * 0.9;
+        } else if (wt === 'watergun') {
+          mc = 0x38bdf8;
+          mi = 1.8 + Math.sin(elapsed * 32 + f.id) * 0.35;
+        } else if (wt === 'sniper_rifle') {
+          mc = 0xe879f9;
+          mi = 1.8;
+        } else if (wt === 'pistol' || wt === 'assault_rifle') {
+          mc = 0xfde047;
+          mi = 2.6 * (0.4 + 0.6 * Math.abs(Math.sin(elapsed * 65 + f.id)));
+        }
+        if (mi > bestMuzzleIntensity) {
+          bestMuzzleIntensity = mi;
+          bestMuzzleColor = mc;
+          bestMuzzleX = f.weaponNozzleX ?? f.x;
+          bestMuzzleY = f.weaponNozzleY ?? (f.y + 1.25);
+          bestMuzzleZ = f.weaponNozzleZ ?? f.z;
+        }
       }
       const stream = this.streamVisuals[i];
       if (stream) {
@@ -1243,6 +1263,14 @@ export class DeathmatchVisualManager {
         } else {
           stream.root.visible = false;
         }
+      }
+    }
+
+    if (this.sharedMuzzleLight) {
+      this.sharedMuzzleLight.intensity = bestMuzzleIntensity;
+      if (bestMuzzleIntensity > 0) {
+        this.sharedMuzzleLight.color.setHex(bestMuzzleColor);
+        this.sharedMuzzleLight.position.set(bestMuzzleX, bestMuzzleY, bestMuzzleZ);
       }
     }
 

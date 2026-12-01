@@ -9,6 +9,7 @@
  */
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
@@ -1844,7 +1845,83 @@ export function buildFilipinoTown(scene, townState = null) {
 
   const _charColor = new THREE.Color(0x1b1917);
 
+  /**
+   * Batches direct child meshes inside a town object group that share identical
+   * (partKey, tier, wreckGroup, material, shadow flags) into a single merged Mesh.
+   * Slashes hundreds of draw calls (e.g. Watchtower ~230 -> ~12) while keeping
+   * every destructible part, material char state, and wreck group 100% intact.
+   */
+  function batchStaticMeshesInGroup(rootGroup) {
+    const animatedSet = new Set();
+    for (let i = 0; i < animatedFlags.length; i++) {
+      if (animatedFlags[i]?.mesh) animatedSet.add(animatedFlags[i].mesh);
+    }
+    const buckets = new Map();
+    const children = rootGroup.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child.isMesh || !child.geometry || !child.material || Array.isArray(child.material)) continue;
+      if (child.children && child.children.length > 0) continue;
+      if (animatedSet.has(child) || child.userData.noMerge) continue;
+      if (!child.geometry.attributes || !child.geometry.attributes.position) continue;
+      const key = `${child.userData.townPartKey || ''}|${child.userData.damageTier || 'core'}|${child.userData.wreckGroup || ''}|${child.material.uuid}|${child.castShadow ? 1 : 0}|${child.receiveShadow ? 1 : 0}`;
+      let arr = buckets.get(key);
+      if (!arr) {
+        arr = [];
+        buckets.set(key, arr);
+      }
+      arr.push(child);
+    }
+
+    for (const meshes of buckets.values()) {
+      if (meshes.length < 2) continue;
+      const sample = meshes[0];
+      const allHaveUv = meshes.every((m) => Boolean(m.geometry.attributes.uv));
+      const geoms = [];
+      let valid = true;
+      for (let i = 0; i < meshes.length; i++) {
+        const m = meshes[i];
+        m.updateMatrix();
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        if (!g.attributes.normal) g.computeVertexNormals();
+        for (const attrName of Object.keys(g.attributes)) {
+          if (attrName !== 'position' && attrName !== 'normal' && !(allHaveUv && attrName === 'uv')) {
+            g.deleteAttribute(attrName);
+          }
+        }
+        g.applyMatrix4(m.matrix);
+        if (!g.attributes.position || !g.attributes.normal) {
+          valid = false;
+          g.dispose();
+          break;
+        }
+        geoms.push(g);
+      }
+      if (!valid || geoms.length < 2) {
+        for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
+        continue;
+      }
+      const merged = mergeGeometries(geoms, false);
+      for (let i = 0; i < geoms.length; i++) geoms[i].dispose();
+      if (!merged) continue;
+
+      const batchedMesh = new THREE.Mesh(merged, sample.material);
+      batchedMesh.castShadow = sample.castShadow;
+      batchedMesh.receiveShadow = sample.receiveShadow;
+      if (sample.userData.townPartKey) batchedMesh.userData.townPartKey = sample.userData.townPartKey;
+      if (sample.userData.damageTier) batchedMesh.userData.damageTier = sample.userData.damageTier;
+      if (sample.userData.wreckGroup) batchedMesh.userData.wreckGroup = sample.userData.wreckGroup;
+
+      for (let i = 0; i < meshes.length; i++) {
+        rootGroup.remove(meshes[i]);
+        meshes[i].geometry.dispose();
+      }
+      rootGroup.add(batchedMesh);
+    }
+  }
+
   function registerVisual(id, rootGroup) {
+    batchStaticMeshesInGroup(rootGroup);
     const roofMeshes = [];
     const upperMeshes = [];
     const coreMeshes = [];
@@ -1930,7 +2007,9 @@ export function buildFilipinoTown(scene, townState = null) {
       detachedParts: new Set(),
       ruinGroup: null,
       shudderX: 0,
-      shudderZ: 0
+      shudderZ: 0,
+      lastDarken: 0,
+      wasDisplaced: false
     };
     visualsById.set(id, vis);
     return vis;
@@ -2208,13 +2287,16 @@ export function buildFilipinoTown(scene, townState = null) {
     const vis = visualsById.get(obj.id);
     if (!vis) return;
 
-    // Darken/char materials progressively with fire & structural damage
+    // Darken/char materials progressively with fire & structural damage (skip when unchanged)
     const darken = Math.min(0.86, Math.max((obj.charAmount ?? 0) * 0.82, (1 - (obj.integrity ?? 1)) * 0.28));
-    for (let i = 0; i < vis.matEntries.length; i++) {
-      const me = vis.matEntries[i];
-      me.mat.color.setHex(me.baseHex);
-      if (darken > 0.01) {
-        me.mat.color.lerp(_charColor, me.tier === 'foundation' ? darken * 0.55 : darken);
+    if (Math.abs(darken - (vis.lastDarken ?? 0)) > 0.004) {
+      vis.lastDarken = darken;
+      for (let i = 0; i < vis.matEntries.length; i++) {
+        const me = vis.matEntries[i];
+        me.mat.color.setHex(me.baseHex);
+        if (darken > 0.01) {
+          me.mat.color.lerp(_charColor, me.tier === 'foundation' ? darken * 0.55 : darken);
+        }
       }
     }
 
@@ -2306,21 +2388,25 @@ export function buildFilipinoTown(scene, townState = null) {
     // Uprooted dynamic props (jeepney/tricycle/cart/crates/monoblock) are driven directly by Rapier3D physics!
     if (obj.uprooted) return;
 
-    // Progressive structural lean / sag & impact shudder before collapse
+    // Progressive structural lean / sag & impact shudder before collapse (skip untouched objects)
     const dmg = 1 - (obj.integrity ?? 1);
-    const leanSign = (obj.x >= 0 ? 1 : -1);
-    const lean = dmg > 0.15 ? (dmg - 0.15) * 0.08 : 0;
     const hitShake = (obj.hitFlash ?? 0) * 0.055;
-    vis.rootGroup.rotation.set(
-      vis.origRot.x + lean * 0.45 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
-      vis.origRot.y,
-      vis.origRot.z + lean * leanSign + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
-    );
-    vis.rootGroup.position.set(
-      vis.origPos.x + vis.shudderX + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
-      vis.origPos.y - dmg * (obj.category === 'building' ? 0.06 : 0.03),
-      vis.origPos.z + vis.shudderZ + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
-    );
+    const isDisplaced = dmg > 0.002 || hitShake > 0.002 || vis.shudderX !== 0 || vis.shudderZ !== 0;
+    if (isDisplaced || vis.wasDisplaced) {
+      vis.wasDisplaced = isDisplaced;
+      const leanSign = (obj.x >= 0 ? 1 : -1);
+      const lean = dmg > 0.15 ? (dmg - 0.15) * 0.08 : 0;
+      vis.rootGroup.rotation.set(
+        vis.origRot.x + lean * 0.45 + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+        vis.origRot.y,
+        vis.origRot.z + lean * leanSign + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
+      );
+      vis.rootGroup.position.set(
+        vis.origPos.x + vis.shudderX + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0),
+        vis.origPos.y - dmg * (obj.category === 'building' ? 0.06 : 0.03),
+        vis.origPos.z + vis.shudderZ + (hitShake > 0.002 ? (Math.random() - 0.5) * hitShake : 0)
+      );
+    }
   }
 
   function syncAll(elapsed = 0) {

@@ -449,17 +449,13 @@ for (const house of houses) {
   }
 }
 
-// Pooled Dynamic Fire PointLights (4 desktop / 3 mobile instead of 12 persistent lights -> >2x faster PBR shading!)
+// Pooled Dynamic Fire PointLights (4 desktop / 3 mobile; no 6-face cubemap shadow pass per frame -> huge FPS boost!)
 const MAX_FIRE_LIGHTS = isMobileDevice ? 3 : 4;
 const fireLightPool = [];
 for (let i = 0; i < MAX_FIRE_LIGHTS; i++) {
   const pl = new THREE.PointLight(0xff6b1a, 0, 11.5, 1.45);
   pl.position.set(NEIGHBORHOOD_CENTER_X, 1.2, 0);
-  if (i === 0 && !isMobileDevice) {
-    pl.shadow.mapSize.set(512, 512);
-    pl.shadow.bias = -0.002;
-    pl.castShadow = false; // enabled dynamically only when a fire is actually burning!
-  }
+  pl.castShadow = false;
   scene.add(pl);
   fireLightPool.push(pl);
 }
@@ -8111,10 +8107,8 @@ function stepSimulation(dt, elapsed) {
       pl.position.copy(cand.pos);
       pl.intensity = cand.intensity;
       totalFireGlow += cand.intensity;
-      if (i === 0 && !isMobileDevice) pl.castShadow = cand.intensity > 0.25;
     } else {
       pl.intensity = 0;
-      if (i === 0 && !isMobileDevice) pl.castShadow = false;
     }
   }
   const normalizedFireGlow = Math.min(1.0, totalFireGlow / 6.5);
@@ -9028,6 +9022,8 @@ window.__firesim = {
     return {
       simTime: Number(simTime.toFixed(3)),
       fps: Math.round(1000 / Math.max(1, _avgFrameMs)),
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
       adaptiveScale: _adaptiveScale,
       gameMode,
       deathmatch: activeDeathmatch ? {
