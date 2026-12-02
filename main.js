@@ -102,6 +102,7 @@ import { buildFilipinoTown } from './filipino-town-renderer.js';
 import { CombatJuiceManager } from './game/combat-juice.js';
 import { MatchEventDirector } from './game/match-events.js';
 import { buildNeighborhoodEnvironment } from './game/environment-builder.js';
+import { getBarangayElevation, getRoadCenterZ } from './game/topography.js';
 
 const container = document.getElementById('canvas-container');
 const isMobileViewport = () => window.matchMedia('(max-width: 640px)').matches;
@@ -197,6 +198,7 @@ const terrainSystem = new DeformableTerrainSystem(scene, {
   baseY: -0.185,
   maxDepth: 8.5,
   maxCraters: 96,
+  elevationFn: getBarangayElevation,
   onDeform(crater) {
     if (typeof syncRoadStripesToTerrain === 'function') {
       syncRoadStripesToTerrain();
@@ -536,15 +538,17 @@ function refreshOutdoorWaterBed() {
   outdoorWater.setBedElevationFn((wx, wz) => {
     const tDelta = terrainSystem.getDeltaAt(wx, wz);
     let elev = tDelta;
-    // North & south sidewalk strips (top y = -0.1325 -> +0.0525 above grass base -0.185)
-    if (((wz >= 3.62 && wz <= 5.08) || (wz >= 12.32 && wz <= 13.78)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
-      elev = Math.max(elev, 0.0525 + Math.min(0, tDelta));
+    const roadZ = getRoadCenterZ(wx);
+    const relRoadZ = wz - roadZ;
+    // Curved north & south sidewalk strips (+0.0525 above grass base -0.185)
+    if (((relRoadZ >= -5.08 && relRoadZ <= -3.62) || (relRoadZ >= 3.62 && relRoadZ <= 5.08)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+      elev = Math.max(elev, 0.0525 + tDelta);
     }
-    // Asphalt street (top y = -0.163 -> +0.022 base + subtle 1.2cm road crown draining to curb gutters)
-    if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
-      const roadNorm = (wz - 8.7) / 3.6;
+    // Curved asphalt boulevard (+0.022 base + subtle 1.2cm road crown draining to curb gutters)
+    if (Math.abs(relRoadZ) <= 3.60 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
+      const roadNorm = relRoadZ / 3.6;
       const crown = Math.max(0, 1.0 - roadNorm * roadNorm) * 0.012;
-      elev = Math.max(elev, 0.022 + crown + Math.min(0, tDelta));
+      elev = Math.max(elev, 0.022 + crown + tDelta);
     }
     // Per-house concrete lot pads, front entry walkways, and porch steps
     for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
@@ -745,9 +749,10 @@ function getSupportingFloorY(x, y, z) {
   const house = getHouseAt(x, z);
   if (!house) {
     let baseY = -0.185;
-    if (((z >= 3.62 && z <= 5.08) || (z >= 12.32 && z <= 13.78)) && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+    const relRoadZ = z - getRoadCenterZ(x);
+    if (((relRoadZ >= -5.08 && relRoadZ <= -3.62) || (relRoadZ >= 3.62 && relRoadZ <= 5.08)) && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
       baseY = -0.1325;
-    } else if (z >= 5.10 && z <= 12.30 && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
+    } else if (Math.abs(relRoadZ) <= 3.60 && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
       baseY = -0.163;
     }
     return baseY + terrainSystem.getDeltaAt(x, z);

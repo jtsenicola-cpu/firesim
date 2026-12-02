@@ -10,6 +10,7 @@ import {
   createGrassTextures,
   createConcreteTextures
 } from '../engine/textures.js';
+import { getRoadCurveOffsetZ, getRoadCenterZ } from './topography.js';
 
 export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   houseConfigs,
@@ -118,31 +119,33 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const sidewalk = terrainSystem.addSurface({
     width: streetLen,
     depth: 1.45,
-    segX: 114,
+    segX: 136,
     segZ: 2,
     x: centerX,
     y: -0.1325,
     z: 4.35,
     material: walkwayMat,
-    noRaycast: true
+    noRaycast: true,
+    curveZFn: getRoadCurveOffsetZ
   });
 
   const southSidewalk = terrainSystem.addSurface({
     width: streetLen,
     depth: 1.45,
-    segX: 114,
+    segX: 136,
     segZ: 2,
     x: centerX,
     y: -0.1325,
     z: 13.05,
     material: walkwayMat,
-    noRaycast: true
+    noRaycast: true,
+    curveZFn: getRoadCurveOffsetZ
   });
 
   const road = terrainSystem.addSurface({
     width: streetLen + 18.0,
     depth: 7.2,
-    segX: 132,
+    segX: 148,
     segZ: 8,
     x: centerX,
     y: -0.163,
@@ -156,7 +159,8 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
       roughness: 0.80,
       metalness: 0.04
     }),
-    noRaycast: true
+    noRaycast: true,
+    curveZFn: getRoadCurveOffsetZ
   });
 
   const parkPlazaCoords = [
@@ -190,14 +194,24 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
   stripeInst.userData.noRaycast = true;
   const _envMat4 = new THREE.Matrix4();
+  const _stripePos = new THREE.Vector3();
+  const _stripeQuat = new THREE.Quaternion();
+  const _stripeScale = new THREE.Vector3(1, 1, 1);
+  const _yAxis = new THREE.Vector3(0, 1, 0);
   function syncRoadStripesToTerrain() {
     for (let i = 0; i < stripeCount; i++) {
       const sx = centerX - (stripeCount - 1) * 2.1 + i * 4.2;
-      const dy = terrainSystem.getDeltaAt(sx, 8.7);
-      if (dy < -0.12) {
+      const sz = getRoadCenterZ(sx);
+      const craterDy = terrainSystem.deformer.getCraterDeltaAt(sx, sz);
+      if (craterDy < -0.12) {
         _envMat4.makeScale(0, 0, 0);
       } else {
-        _envMat4.makeTranslation(sx, -0.158 + dy, 8.7);
+        const dy = terrainSystem.getDeltaAt(sx, sz);
+        const slopeZ = (getRoadCenterZ(sx + 0.5) - getRoadCenterZ(sx - 0.5));
+        const yaw = -Math.atan2(slopeZ, 1.0);
+        _stripePos.set(sx, -0.158 + dy, sz);
+        _stripeQuat.setFromAxisAngle(_yAxis, yaw);
+        _envMat4.compose(_stripePos, _stripeQuat, _stripeScale);
       }
       stripeInst.setMatrixAt(i, _envMat4);
     }
@@ -206,10 +220,13 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   syncRoadStripesToTerrain();
   scene.add(stripeInst);
 
-  // Warm neighborhood streetlamps (instanced)
+  // Warm neighborhood streetlamps along the curved boulevard & hillside park paths
   const lampPostSpots = [
-    [-32.2, 4.88], [-19.5, 4.88], [-5.2, 4.88], [5.3, 4.88], [15.9, 4.88], [26.5, 4.88], [37.0, 4.88], [48.5, 4.88], [60.0, 4.88],
-    [-24.0, 12.6], [-8.0, 12.6], [15.9, 12.6], [39.5, 12.6], [56.0, 12.6],
+    [-32.2, getRoadCenterZ(-32.2) - 3.82], [-19.5, getRoadCenterZ(-19.5) - 3.82], [-5.2, getRoadCenterZ(-5.2) - 3.82],
+    [5.3, getRoadCenterZ(5.3) - 3.82], [15.9, getRoadCenterZ(15.9) - 3.82], [26.5, getRoadCenterZ(26.5) - 3.82],
+    [37.0, getRoadCenterZ(37.0) - 3.82], [48.5, getRoadCenterZ(48.5) - 3.82], [60.0, getRoadCenterZ(60.0) - 3.82],
+    [-24.0, getRoadCenterZ(-24.0) + 3.9], [-8.0, getRoadCenterZ(-8.0) + 3.9], [15.9, getRoadCenterZ(15.9) + 3.9],
+    [39.5, getRoadCenterZ(39.5) + 3.9], [56.0, getRoadCenterZ(56.0) + 3.9],
     [-18.0, -12.0], [15.9, -11.5], [49.5, -12.0]
   ];
   const poleGeom = new THREE.CylinderGeometry(0.065, 0.085, 4.4, 8);
@@ -228,11 +245,12 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   poolInst.userData.noRaycast = true;
   for (let i = 0; i < lampPostSpots.length; i++) {
     const [lx, lz] = lampPostSpots[i];
-    _envMat4.makeTranslation(lx, 2.02, lz);
+    const baseElev = terrainSystem.getBaseElevationAt(lx, lz);
+    _envMat4.makeTranslation(lx, 2.02 + baseElev, lz);
     poleInst.setMatrixAt(i, _envMat4);
-    _envMat4.makeTranslation(lx, 4.25, lz);
+    _envMat4.makeTranslation(lx, 4.25 + baseElev, lz);
     bulbInst.setMatrixAt(i, _envMat4);
-    _envMat4.makeTranslation(lx, -0.15, lz + 0.4);
+    _envMat4.makeTranslation(lx, -0.15 + baseElev, lz + 0.4);
     poolInst.setMatrixAt(i, _envMat4);
   }
   poleInst.instanceMatrix.needsUpdate = true;
@@ -267,11 +285,12 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const _envScale = new THREE.Vector3();
   for (let i = 0; i < treeSpots.length; i++) {
     const [tx, tz, sc] = treeSpots[i];
-    _envPos.set(tx, -0.18 + 0.9 * sc, tz);
+    const baseElev = terrainSystem.getBaseElevationAt(tx, tz);
+    _envPos.set(tx, -0.18 + baseElev + 0.9 * sc, tz);
     _envScale.set(sc, sc, sc);
     _envMat4.compose(_envPos, _envQuat, _envScale);
     trunkInst.setMatrixAt(i, _envMat4);
-    _envPos.set(tx, -0.18 + 2.35 * sc, tz);
+    _envPos.set(tx, -0.18 + baseElev + 2.35 * sc, tz);
     _envScale.set(sc * 1.05, sc * 1.2, sc * 1.05);
     _envMat4.compose(_envPos, _envQuat, _envScale);
     crownInst.setMatrixAt(i, _envMat4);

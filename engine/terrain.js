@@ -5,11 +5,19 @@
  * and geological depth stratification (topsoil -> clay/rock -> dark bedrock).
  */
 export class TerrainDeformer {
-  constructor({ baseY = -0.185, maxDepth = 8.5, maxCraters = 96 } = {}) {
+  constructor({ baseY = -0.185, maxDepth = 8.5, maxCraters = 96, elevationFn = null } = {}) {
     this.baseY = baseY;
     this.maxDepth = maxDepth;
     this.maxCraters = maxCraters;
+    this.elevationFn = typeof elevationFn === 'function' ? elevationFn : null;
     this.craters = [];
+  }
+
+  /**
+   * Returns natural base topography elevation offset (0 on flat maps).
+   */
+  getBaseElevationAt(x, z) {
+    return this.elevationFn ? this.elevationFn(x, z) : 0;
   }
 
   /**
@@ -22,7 +30,7 @@ export class TerrainDeformer {
     const baseD = Math.max(0.1, Math.min(this.maxDepth, Number(depth) || 0.45));
 
     // Fractured/loosened ground from prior blasts excavates slightly wider & deeper on repeated hits
-    const existingDepth = Math.max(0, -this.getDeltaAt(x, z));
+    const existingDepth = Math.max(0, -this.getCraterDeltaAt(x, z));
     const loosenBoost = 1.0 + Math.min(0.45, existingDepth * 0.14);
     const effectiveDepth = Math.min(this.maxDepth, baseD * loosenBoost);
     const effectiveRadius = Math.min(16.0, r * (1.0 + Math.min(0.22, existingDepth * 0.05)));
@@ -57,11 +65,10 @@ export class TerrainDeformer {
   }
 
   /**
-   * Returns vertical ground height offset (negative inside crater bowls, slightly
+   * Returns crater-only vertical offset (negative inside crater bowls, slightly
    * positive along raised earthen ejecta rims) at world coordinate (x, z).
-   * Repeated hits stack deeply up to -maxDepth without new rims healing older pits.
    */
-  getDeltaAt(x, z) {
+  getCraterDeltaAt(x, z) {
     if (this.craters.length === 0) return 0;
     let pitDepth = 0;
     let rimLift = 0;
@@ -98,6 +105,13 @@ export class TerrainDeformer {
   }
 
   /**
+   * Returns total vertical offset (natural topography + blast craters) at (x, z).
+   */
+  getDeltaAt(x, z) {
+    return this.getBaseElevationAt(x, z) + this.getCraterDeltaAt(x, z);
+  }
+
+  /**
    * Returns absolute deformed ground Y at world coordinate (x, z).
    */
   getHeightAt(x, z) {
@@ -129,7 +143,7 @@ export class TerrainDeformer {
    * and blast scorch: surface -> brown topsoil -> rocky clay -> dark scorched bedrock pit.
    */
   getVertexTintAt(x, z) {
-    const dy = this.getDeltaAt(x, z);
+    const dy = this.getCraterDeltaAt(x, z);
     const scorch = this.getScorchAt(x, z);
     if (scorch <= 0.005 && Math.abs(dy) <= 0.005) {
       return { r: 1.0, g: 1.0, b: 1.0 };

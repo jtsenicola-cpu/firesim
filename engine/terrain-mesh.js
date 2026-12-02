@@ -12,14 +12,19 @@ export class DeformableTerrainSystem {
     baseY = -0.185,
     maxDepth = 8.5,
     maxCraters = 96,
+    elevationFn = null,
     onDeform = null,
     onReset = null
   } = {}) {
     this.scene = scene;
-    this.deformer = new TerrainDeformer({ baseY, maxDepth, maxCraters });
+    this.deformer = new TerrainDeformer({ baseY, maxDepth, maxCraters, elevationFn });
     this.surfaces = [];
     this.onDeform = onDeform;
     this.onReset = onReset;
+  }
+
+  getBaseElevationAt(x, z) {
+    return this.deformer.getBaseElevationAt(x, z);
   }
 
   get craters() {
@@ -42,13 +47,37 @@ export class DeformableTerrainSystem {
    * Creates a subdivided PlaneGeometry surface with vertexColors enabled and
    * registers it so blasts automatically dent & tint it in lockstep with terrain.
    */
-  addSurface({ width, depth, segX, segZ, x, y, z, material, noRaycast = false }) {
+  addSurface({ width, depth, segX, segZ, x, y, z, material, noRaycast = false, curveZFn = null }) {
     const geom = new THREE.PlaneGeometry(width, depth, segX, segZ);
     geom.rotateX(-Math.PI / 2);
-    const vCount = geom.attributes.position.count;
+    const posAttr = geom.attributes.position;
+    const vCount = posAttr.count;
     const colors = new Float32Array(vCount * 3);
     colors.fill(1.0);
     geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    // Apply optional horizontal road curve and natural rolling base topography
+    let contoured = false;
+    for (let i = 0; i < vCount; i++) {
+      const lx = posAttr.getX(i);
+      let lz = posAttr.getZ(i);
+      const wx = lx + x;
+      if (typeof curveZFn === 'function') {
+        lz += curveZFn(wx);
+        posAttr.setZ(i, lz);
+        contoured = true;
+      }
+      const wz = lz + z;
+      const dy = this.deformer.getDeltaAt(wx, wz);
+      if (Math.abs(dy) > 1e-5) {
+        posAttr.setY(i, dy);
+        contoured = true;
+      }
+    }
+    if (contoured) {
+      posAttr.needsUpdate = true;
+      geom.computeVertexNormals();
+    }
 
     const mesh = new THREE.Mesh(geom, material);
     mesh.position.set(x, y, z);
@@ -62,7 +91,7 @@ export class DeformableTerrainSystem {
       cx: x,
       cz: z,
       halfW: width * 0.5,
-      halfD: depth * 0.5
+      halfD: depth * 0.5 + (typeof curveZFn === 'function' ? 4.0 : 0)
     });
     return mesh;
   }
@@ -129,7 +158,9 @@ export class DeformableTerrainSystem {
       const posAttr = surf.geom.attributes.position;
       const colAttr = surf.geom.attributes.color;
       for (let i = 0; i < posAttr.count; i++) {
-        posAttr.setY(i, 0);
+        const wx = posAttr.getX(i) + surf.cx;
+        const wz = posAttr.getZ(i) + surf.cz;
+        posAttr.setY(i, this.deformer.getBaseElevationAt(wx, wz));
         colAttr.setXYZ(i, 1, 1, 1);
       }
       posAttr.needsUpdate = true;

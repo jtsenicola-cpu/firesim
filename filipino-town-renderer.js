@@ -9,6 +9,7 @@
  */
 
 import * as THREE from 'three';
+import { getBarangayElevation } from './game/topography.js';
 import {
   FILIPINO_BUILDINGS,
   FILIPINO_PROPS,
@@ -2479,6 +2480,23 @@ export function buildFilipinoTown(scene, townState = null) {
     else if (b.kind === 'schoolhouse') meshGroup = buildSchoolhouse(b, mats);
     else if (b.kind === 'internet_cafe') meshGroup = buildInternetCafe(b, mats);
     if (meshGroup) {
+      const elev = getBarangayElevation(b.x, b.z);
+      meshGroup.position.y = GROUND_Y + elev;
+      if (b.rotY) {
+        meshGroup.rotation.y = b.rotY;
+      }
+      // Anchor hillside buildings into the slope with a concrete retaining plinth so corners never float
+      if (b.solidFootprint && Math.abs(elev) > 0.08) {
+        const plinthH = Math.max(1.2, Math.abs(elev) + 1.1);
+        const plinth = new THREE.Mesh(
+          new THREE.BoxGeometry(b.w + 0.75, plinthH, b.d + 0.75),
+          mats.stonePad
+        );
+        plinth.position.set(0, -plinthH * 0.5 + 0.06, 0);
+        plinth.receiveShadow = true;
+        tagTier('foundation', plinth);
+        meshGroup.add(plinth);
+      }
       group.add(meshGroup);
       if (b.solidFootprint) {
         registerVisual(`town_${b.id}`, meshGroup);
@@ -2566,6 +2584,7 @@ export function buildFilipinoTown(scene, townState = null) {
       pg.add(base, shaft);
     }
     if (pg) {
+      pg.position.y = GROUND_Y + getBarangayElevation(p.x, p.z);
       group.add(pg);
       registerVisual(`prop_${p.id}`, pg);
     }
