@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { createRendererRig } from './engine/renderer-setup.js';
 import { createHoseAndWaterfallFx } from './engine/hose-fx.js';
-import { createParticlePools, createFractureAssets, MAX_RUBBLE, MAX_TIMBER } from './engine/fracture-geoms.js';
+import { createFractureAssets, MAX_RUBBLE, MAX_TIMBER } from './engine/fracture-geoms.js';
+import { DeformableTerrainSystem } from './engine/terrain-mesh.js';
+import { ParticleSystem } from './engine/particles.js';
 import { buildNeighborhood, HOUSE_CONFIGS, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { findHouseAt } from './neighborhood.js';
 import { FloorWaterSystem } from './fluid.js';
@@ -30,7 +32,6 @@ import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater } fr
 import { CharField } from './char-field.js';
 import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, computeWallHoleSubBoxes, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
-import { TerrainDeformer } from './terrain.js';
 import { PhysicsWorld } from './physics.js';
 import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
 import {
@@ -198,7 +199,34 @@ const grassTex = createGrassTextures([48, 36]);
 const concreteTex = createConcreteTextures([6, 2]);
 const asphaltTex = createAsphaltTextures([28, 2]);
 
-const terrainDeformer = new TerrainDeformer({ baseY: -0.185, maxDepth: 8.5, maxCraters: 96 });
+const terrainSystem = new DeformableTerrainSystem(scene, {
+  baseY: -0.185,
+  maxDepth: 8.5,
+  maxCraters: 96,
+  onDeform(crater) {
+    if (typeof syncRoadStripesToTerrain === 'function') {
+      syncRoadStripesToTerrain();
+    }
+    if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
+      refreshOutdoorWaterBed();
+    }
+    // Eject physical earth/soil clods out of the carved crater proportional to depth
+    if (typeof spawnRubbleChunks === 'function') {
+      const clodCount = Math.min(8, Math.max(3, Math.round(crater.depth * 5)));
+      const surfY = terrainSystem.getHeightAt(crater.x, crater.z) + 0.25;
+      spawnRubbleChunks(new THREE.Vector3(crater.x, surfY, crater.z), 0x4a3728, clodCount, Math.min(1.6, crater.radius * 0.4), 2.8 + crater.depth * 1.4, 'masonry');
+    }
+    renderer.shadowMap.needsUpdate = true;
+  },
+  onReset() {
+    if (typeof syncRoadStripesToTerrain === 'function') {
+      syncRoadStripesToTerrain();
+    }
+    if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
+      refreshOutdoorWaterBed();
+    }
+  }
+});
 
 // 4 outer horizon grass skirt strips framing OUTSIDE the 144m x 80m deformable arena
 // (never placed underneath stageGround so deep blast craters are never occluded!)
@@ -228,40 +256,16 @@ for (let i = 0; i < outerSkirtSpecs.length; i++) {
   scene.add(skirt);
 }
 
-const deformableSurfaces = [];
-function createDeformableGroundSurface(w, d, segX, segZ, cx, baseY, cz, material, noRaycast = false) {
-  const geom = new THREE.PlaneGeometry(w, d, segX, segZ);
-  geom.rotateX(-Math.PI / 2);
-  const vCount = geom.attributes.position.count;
-  const colors = new Float32Array(vCount * 3);
-  colors.fill(1.0);
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const mesh = new THREE.Mesh(geom, material);
-  mesh.position.set(cx, baseY, cz);
-  mesh.receiveShadow = true;
-  if (noRaycast) mesh.userData.noRaycast = true;
-  scene.add(mesh);
-  deformableSurfaces.push({
-    mesh,
-    geom,
-    cx,
-    cz,
-    halfW: w * 0.5,
-    halfD: d * 0.5
-  });
-  return mesh;
-}
-
 // Subdivided deformable arena ground mesh (144m x 80m, 160 x 96 grid) for deep explosive blast craters
-const stageGround = createDeformableGroundSurface(
-  GROUND_DEFORM_W,
-  GROUND_DEFORM_D,
-  160,
-  96,
-  NEIGHBORHOOD_CENTER_X,
-  -0.185,
-  NEIGHBORHOOD_CENTER_Z,
-  new THREE.MeshStandardMaterial({
+const stageGround = terrainSystem.addSurface({
+  width: GROUND_DEFORM_W,
+  depth: GROUND_DEFORM_D,
+  segX: 160,
+  segZ: 96,
+  x: NEIGHBORHOOD_CENTER_X,
+  y: -0.185,
+  z: NEIGHBORHOOD_CENTER_Z,
+  material: new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
     map: grassTex.map,
@@ -270,85 +274,8 @@ const stageGround = createDeformableGroundSurface(
     roughness: 0.86,
     metalness: 0.0
   }),
-  false
-);
-
-function syncDeformedGroundRegion(cx, cz, radius) {
-  const affectR = radius * 1.85;
-  const affectR2 = affectR * affectR;
-  for (let s = 0; s < deformableSurfaces.length; s++) {
-    const surf = deformableSurfaces[s];
-    if (
-      Math.abs(cx - surf.cx) > surf.halfW + affectR ||
-      Math.abs(cz - surf.cz) > surf.halfD + affectR
-    ) {
-      continue;
-    }
-    const posAttr = surf.geom.attributes.position;
-    const colAttr = surf.geom.attributes.color;
-    let dirty = false;
-    for (let i = 0; i < posAttr.count; i++) {
-      const wx = posAttr.getX(i) + surf.cx;
-      const wz = posAttr.getZ(i) + surf.cz;
-      const dx = wx - cx;
-      const dz = wz - cz;
-      if (dx * dx + dz * dz > affectR2) continue;
-      const dy = terrainDeformer.getDeltaAt(wx, wz);
-      const tint = terrainDeformer.getVertexTintAt(wx, wz);
-      posAttr.setY(i, dy);
-      colAttr.setXYZ(i, tint.r, tint.g, tint.b);
-      dirty = true;
-    }
-    if (dirty) {
-      posAttr.needsUpdate = true;
-      colAttr.needsUpdate = true;
-      surf.geom.computeVertexNormals();
-    }
-  }
-  if (typeof syncRoadStripesToTerrain === 'function') {
-    syncRoadStripesToTerrain();
-  }
-}
-
-function deformTerrainAt(wx, wz, radius = 2.6, depth = 0.52) {
-  const crater = terrainDeformer.carveCrater(wx, wz, radius, depth);
-  if (!crater) return null;
-  syncDeformedGroundRegion(crater.x, crater.z, crater.radius);
-  if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
-    refreshOutdoorWaterBed();
-  }
-  // Eject physical earth/soil clods out of the carved crater proportional to depth
-  if (typeof spawnRubbleChunks === 'function') {
-    const clodCount = Math.min(8, Math.max(3, Math.round(crater.depth * 5)));
-    const surfY = terrainDeformer.getHeightAt(wx, wz) + 0.25;
-    spawnRubbleChunks(new THREE.Vector3(wx, surfY, wz), 0x4a3728, clodCount, Math.min(1.6, crater.radius * 0.4), 2.8 + crater.depth * 1.4, 'masonry');
-  }
-  renderer.shadowMap.needsUpdate = true;
-  return crater;
-}
-
-function resetTerrainDeformation() {
-  if (terrainDeformer.craters.length === 0) return;
-  terrainDeformer.reset();
-  for (let s = 0; s < deformableSurfaces.length; s++) {
-    const surf = deformableSurfaces[s];
-    const posAttr = surf.geom.attributes.position;
-    const colAttr = surf.geom.attributes.color;
-    for (let i = 0; i < posAttr.count; i++) {
-      posAttr.setY(i, 0);
-      colAttr.setXYZ(i, 1, 1, 1);
-    }
-    posAttr.needsUpdate = true;
-    colAttr.needsUpdate = true;
-    surf.geom.computeVertexNormals();
-  }
-  if (typeof syncRoadStripesToTerrain === 'function') {
-    syncRoadStripesToTerrain();
-  }
-  if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
-    refreshOutdoorWaterBed();
-  }
-}
+  noRaycast: false
+});
 
 const lotPadMat = new THREE.MeshStandardMaterial({
   color: 0xf4f8fc,
@@ -394,41 +321,41 @@ for (const cfg of HOUSE_CONFIGS) {
 }
 
 const streetLen = 114.0;
-const sidewalk = createDeformableGroundSurface(
-  streetLen,
-  1.45,
-  114,
-  2,
-  NEIGHBORHOOD_CENTER_X,
-  -0.1325,
-  4.35,
-  walkwayMat,
-  true
-);
+const sidewalk = terrainSystem.addSurface({
+  width: streetLen,
+  depth: 1.45,
+  segX: 114,
+  segZ: 2,
+  x: NEIGHBORHOOD_CENTER_X,
+  y: -0.1325,
+  z: 4.35,
+  material: walkwayMat,
+  noRaycast: true
+});
 
 // Matching south sidewalk across the enlarged boulevard leading into the south park
-const southSidewalk = createDeformableGroundSurface(
-  streetLen,
-  1.45,
-  114,
-  2,
-  NEIGHBORHOOD_CENTER_X,
-  -0.1325,
-  13.05,
-  walkwayMat,
-  true
-);
+const southSidewalk = terrainSystem.addSurface({
+  width: streetLen,
+  depth: 1.45,
+  segX: 114,
+  segZ: 2,
+  x: NEIGHBORHOOD_CENTER_X,
+  y: -0.1325,
+  z: 13.05,
+  material: walkwayMat,
+  noRaycast: true
+});
 
 // Subdivided deformable asphalt boulevard spanning the full 4x enlarged map
-const road = createDeformableGroundSurface(
-  streetLen + 18.0,
-  7.2,
-  132,
-  8,
-  NEIGHBORHOOD_CENTER_X,
-  -0.163,
-  8.7,
-  new THREE.MeshStandardMaterial({
+const road = terrainSystem.addSurface({
+  width: streetLen + 18.0,
+  depth: 7.2,
+  segX: 132,
+  segZ: 8,
+  x: NEIGHBORHOOD_CENTER_X,
+  y: -0.163,
+  z: 8.7,
+  material: new THREE.MeshStandardMaterial({
     color: 0xe6eef8,
     vertexColors: true,
     map: asphaltTex.map,
@@ -437,8 +364,8 @@ const road = createDeformableGroundSurface(
     roughness: 0.80,
     metalness: 0.04
   }),
-  true
-);
+  noRaycast: true
+});
 
 // Subtle concrete park plazas & pathways across the West, East, North & South expanded sectors
 const parkPlazaCoords = [
@@ -451,7 +378,17 @@ const parkPlazaCoords = [
 ];
 for (let i = 0; i < parkPlazaCoords.length; i++) {
   const [px, pz, pw, pd] = parkPlazaCoords[i];
-  createDeformableGroundSurface(pw, pd, Math.max(4, Math.round(pw)), Math.max(4, Math.round(pd)), px, -0.157, pz, lotPadMat, true);
+  terrainSystem.addSurface({
+    width: pw,
+    depth: pd,
+    segX: Math.max(4, Math.round(pw)),
+    segZ: Math.max(4, Math.round(pd)),
+    x: px,
+    y: -0.157,
+    z: pz,
+    material: lotPadMat,
+    noRaycast: true
+  });
 }
 
 const stripeGeom = new THREE.PlaneGeometry(2.1, 0.16);
@@ -464,7 +401,7 @@ const _envMat4 = new THREE.Matrix4();
 function syncRoadStripesToTerrain() {
   for (let i = 0; i < stripeCount; i++) {
     const sx = NEIGHBORHOOD_CENTER_X - (stripeCount - 1) * 2.1 + i * 4.2;
-    const dy = terrainDeformer.getDeltaAt(sx, 8.7);
+    const dy = terrainSystem.getDeltaAt(sx, 8.7);
     if (dy < -0.12) {
       // Hide blown-away road stripe inside deep blast craters
       _envMat4.makeScale(0, 0, 0);
@@ -887,7 +824,7 @@ outdoorWater.setOpenEdges({ left: true, right: true, back: true, front: true });
 // Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalks, crowned road & blast craters
 function refreshOutdoorWaterBed() {
   outdoorWater.setBedElevationFn((wx, wz) => {
-    const tDelta = terrainDeformer.getDeltaAt(wx, wz);
+    const tDelta = terrainSystem.getDeltaAt(wx, wz);
     let elev = tDelta;
     // North & south sidewalk strips (top y = -0.1325 -> +0.0525 above grass base -0.185)
     if (((wz >= 3.62 && wz <= 5.08) || (wz >= 12.32 && wz <= 13.78)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
@@ -951,17 +888,7 @@ applySurfacePhysicsShader(walkwayMat, outdoorWetOpts);
 applySurfacePhysicsShader(road.material, outdoorWetOpts);
 const audio = new FireAudioEngine();
 
-// Scratch vectors & matrices for GPU-instanced billboards & velocity-aligned droplet stretching
-const _camRight = new THREE.Vector3();
-const _camUp = new THREE.Vector3();
-const _camFwd = new THREE.Vector3();
-const _rollQuat = new THREE.Quaternion();
-const _rippleFlatQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-const _instMat4 = new THREE.Matrix4();
-
-const particlePools = createParticlePools(scene);
-const particles = [];
-const particleTypeCounts = { fire: 0, smoke: 0, dust: 0, steam: 0, water: 0, ripple: 0, spark: 0 };
+const particleSystem = new ParticleSystem(scene, { maxActive: isMobileDevice ? 650 : 1100 });
 const debrisShards = [];
 const rubbleChunks = [];
 const timberChunks = [];
@@ -1077,7 +1004,7 @@ function getSupportingFloorY(x, y, z) {
     } else if (z >= 5.10 && z <= 12.30 && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
       baseY = -0.163;
     }
-    return baseY + terrainDeformer.getDeltaAt(x, z);
+    return baseY + terrainSystem.getDeltaAt(x, z);
   }
   const lx = x - house.offsetX;
   const lz = z - house.offsetZ;
@@ -3084,60 +3011,9 @@ function stepFilipinoTownSimulation(dt, elapsed) {
   filipinoTown.update(elapsed);
 }
 
-const MAX_ACTIVE_PARTICLES = isMobileDevice ? 650 : 1100;
-const particleFreeList = [];
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, houseIndex = null) {
-  if (particles.length >= MAX_ACTIVE_PARTICLES) return;
-  const poolKey = type === 'mist' ? 'steam' : type;
-  const pool = particlePools[poolKey];
-  if (!pool || particleTypeCounts[poolKey] >= pool.maxCount) return;
-
   const resolvedHouseIdx = houseIndex != null ? houseIndex : (getHouseAt(pos.x, pos.z)?.index ?? 0);
-  const seed = Math.random() * 6.283;
-  const sx = type === 'fire' ? scale * 0.82 : (type === 'water' ? scale * 0.48 : (type === 'ripple' ? scale * 0.45 : scale));
-  const sy = type === 'fire' ? scale * 1.65 : (type === 'water' ? scale * 0.72 : (type === 'ripple' ? scale * 0.45 : scale));
-
-  const opacity = type === 'mist'
-    ? 0.28 * intensity
-    : (type === 'dust'
-      ? 0.58 * Math.min(1.2, intensity)
-      : (type === 'steam' ? 0.55 : 0.65));
-
-  particleTypeCounts[poolKey]++;
-  let pt = particleFreeList.pop();
-  if (pt) {
-    pt.type = type;
-    pt.poolKey = poolKey;
-    pt.houseIndex = resolvedHouseIdx;
-    pt.pos.copy(pos);
-    if (type === 'ripple') pt.vel.set(0, 0, 0);
-    else pt.vel.copy(vel);
-    pt.quat.copy(type === 'ripple' ? _rippleFlatQuat : camera.quaternion);
-    pt.scaleVec.set(sx, sy, 1);
-    pt.floor = floor;
-    pt.life = 1.0;
-    pt.baseScale = scale;
-    pt.seed = seed;
-    pt.intensity = intensity;
-    pt.opacity = opacity;
-  } else {
-    pt = {
-      type,
-      poolKey,
-      houseIndex: resolvedHouseIdx,
-      pos: pos.clone(),
-      vel: type === 'ripple' ? new THREE.Vector3() : vel.clone(),
-      quat: (type === 'ripple' ? _rippleFlatQuat : camera.quaternion).clone(),
-      scaleVec: new THREE.Vector3(sx, sy, 1),
-      floor,
-      life: 1.0,
-      baseScale: scale,
-      seed,
-      intensity,
-      opacity
-    };
-  }
-  particles.push(pt);
+  particleSystem.spawn(type, pos, vel, floor, scale, intensity, resolvedHouseIdx, camera);
 }
 
 // Tool State & Multi-Touch Input
@@ -3665,7 +3541,7 @@ function clearAllMeteors() {
     scene.remove(c.mesh);
     c.mat.dispose();
   }
-  resetTerrainDeformation();
+  terrainSystem.reset();
   meteorDescentLight.intensity = 0;
   meteorImpactLight.intensity = 0;
   meteorFlashAtmosphere = 0;
@@ -5119,7 +4995,7 @@ function handleDeathmatchEvents(events) {
       physics.applyImpulseAtPoint(pt, ev.radius ?? 4.4, isRpg ? 4.8 : 3.8, 0.65);
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.2), ev.z, isRpg ? 0xef4444 : 0xfacc15, (ev.radius ?? 4.2) * 1.15);
       if (ev.y < 2.2) {
-        deformTerrainAt(ev.x, ev.z, isRpg ? 3.2 : 2.3, isRpg ? 0.65 : 0.38);
+        terrainSystem.deformAt(ev.x, ev.z, isRpg ? 3.2 : 2.3, isRpg ? 0.65 : 0.38);
       }
 
       for (let k = 0; k < (isRpg ? 28 : 22); k++) {
@@ -7383,7 +7259,7 @@ function executeMeteorImpact(meteor) {
   const craterSupportY = getSupportingFloorY(origin.x, origin.y + 0.25, origin.z);
   const craterY = Math.min(origin.y, craterSupportY);
   spawnCraterDecal(origin.x, craterY, origin.z, meteor.craterRadius);
-  deformTerrainAt(origin.x, origin.z, meteor.craterRadius * 1.25, 1.45);
+  terrainSystem.deformAt(origin.x, origin.z, meteor.craterRadius * 1.25, 1.45);
   if (vis) {
     vis.ringMesh.position.set(origin.x, Math.max(-0.12, craterY + 0.14), origin.z);
   }
@@ -8597,15 +8473,7 @@ function stepSimulation(dt, elapsed) {
   }
   const normalizedFireGlow = Math.min(1.0, totalFireGlow / 6.5);
   skyDomeMat.uniforms.uFireHaze.value = normalizedFireGlow;
-  if (particlePools.smoke.material.uniforms?.uFireGlow) {
-    particlePools.smoke.material.uniforms.uFireGlow.value = normalizedFireGlow;
-  }
-  if (particlePools.steam.material.uniforms?.uFireGlow) {
-    particlePools.steam.material.uniforms.uFireGlow.value = normalizedFireGlow;
-  }
-  if (particlePools.dust.material.uniforms?.uFireGlow) {
-    particlePools.dust.material.uniforms.uFireGlow.value = normalizedFireGlow;
-  }
+  particleSystem.setFireGlow(normalizedFireGlow);
 
   let dmFlamerAudioBoost = 0;
   let dmWatergunSpraying = false;
@@ -9168,234 +9036,19 @@ function stepSimulation(dt, elapsed) {
     }
   }
 
-  // Camera basis vectors for velocity-aligned liquid droplet stretching
-  _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
-  _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
-  _camFwd.set(0, 0, 1).applyQuaternion(camera.quaternion);
-
   // 4. Step GPU-Instanced Volumetric Flame/Smoke/Water/Spark Particles with Buoyant Curl & Fluid Splashes
-  for (const key in particlePools) {
-    particlePools[key].active = 0;
-    if (particlePools[key].material.uniforms?.uTime) {
-      particlePools[key].material.uniforms.uTime.value = elapsed;
-    }
-  }
-
-  for (let i = particles.length - 1; i >= 0; i--) {
-    const p = particles[i];
-    const decayRate = p.type === 'fire'
-      ? 1.55
-      : (p.type === 'spark'
-        ? 1.25
-        : (p.type === 'ripple'
-          ? 1.35
-          : (p.type === 'mist'
-            ? 1.15
-            : (p.type === 'dust'
-              ? 0.48
-              : (p.type === 'water' ? 0.95 : 0.42)))));
-    p.life -= dt * decayRate;
-
-    if (p.type === 'fire') {
-      const swirl = Math.sin(elapsed * 8.5 + p.seed) * 0.95;
-      p.vel.x += swirl * dt;
-      p.vel.z += Math.cos(elapsed * 6.5 + p.seed) * 0.65 * dt;
-      p.vel.y += 1.05 * dt;
-      const w = p.baseScale * (0.55 + p.life * 0.5);
-      const h = p.baseScale * (1.25 + (1.0 - p.life) * 0.65);
-      p.scaleVec.set(w, h, 1);
-    } else if (p.type === 'spark') {
-      p.vel.x += Math.sin(elapsed * 12.0 + p.seed) * 1.4 * dt;
-      p.vel.y -= 1.6 * dt;
-      const s = p.baseScale * (0.6 + p.life * 0.45);
-      p.scaleVec.set(s, s, 1);
-    } else if (p.type === 'water') {
-      // Realistic gravity + mild aerodynamic drag
-      p.vel.y -= 9.8 * dt;
-      const drag = Math.max(0.84, 1.0 - 0.65 * dt);
-      p.vel.x *= drag;
-      p.vel.z *= drag;
-    } else if (p.type === 'mist') {
-      const drag = Math.max(0.76, 1.0 - 2.6 * dt);
-      p.vel.multiplyScalar(drag);
-      p.vel.y += 0.32 * dt;
-      const grow = p.baseScale * (0.85 + (1.0 - p.life) * 1.65);
-      p.scaleVec.set(grow, grow, 1);
-    } else if (p.type === 'dust') {
-      // Heavy pulverized plaster/masonry dust billows outward then slowly settles
-      const drag = Math.max(0.78, 1.0 - 2.1 * dt);
-      p.vel.x *= drag;
-      p.vel.z *= drag;
-      p.vel.y = p.vel.y * drag - 0.32 * dt;
-      const grow = p.baseScale * (0.8 + (1.0 - p.life) * 2.1);
-      p.scaleVec.set(grow, grow, 1);
-    } else if (p.type === 'ripple') {
-      if (p.floor === -1 || p.houseIndex === -1) {
-        p.pos.y = outdoorWater.getSurfaceYAt(p.pos.x, p.pos.z) + 0.015;
-      } else {
-        const pHouse = houses[p.houseIndex ?? 0];
-        const wf = pHouse?.waterFloors[p.floor];
-        if (wf) {
-          const wd = wf.getDepthAt(p.pos.x, p.pos.z);
-          p.pos.y = p.floor * FLOOR_HEIGHT + wd + 0.015;
-        }
-      }
-      const expand = p.baseScale * (0.45 + (1.0 - p.life) * 2.15);
-      p.scaleVec.set(expand, expand, 1);
-    }
-
-    // Swirl particles (dust, smoke, fire, sparks, water, mist) inside active tornado vortices
-    if (p.type !== 'ripple' && activeTornadoes.length > 0) {
-      for (let k = 0; k < activeTornadoes.length; k++) {
-        const wind = computeTornadoWindAt(activeTornadoes[k], p.pos);
-        if (wind.inInfluence) {
-          const couple = p.type === 'water' ? 2.6 : (p.type === 'spark' ? 4.8 : 3.6);
-          const blend = Math.min(1.0, dt * couple);
-          p.vel.x += (wind.vx * 0.52 - p.vel.x) * blend;
-          p.vel.y += (wind.vy * 0.45 - p.vel.y) * blend * 0.85;
-          p.vel.z += (wind.vz * 0.52 - p.vel.z) * blend;
-        }
-      }
-    }
-
-    p.pos.addScaledVector(p.vel, dt);
-
-    // Keep settling demolition dust above the supporting floor slab
-    if (p.type === 'dust') {
-      const dustFloorY = getSupportingFloorY(p.pos.x, p.pos.y + 0.2, p.pos.z) + 0.14;
-      if (p.pos.y < dustFloorY) {
-        p.pos.y = dustFloorY;
-        p.vel.y = Math.max(0, p.vel.y * -0.15);
-      }
-    }
-
-    // Falling water droplets collide cleanly with the water surface / floor slab / outdoor ground
-    if (p.type === 'water' && p.vel.y < 0) {
-      const dropHouse = getHouseAt(p.pos.x, p.pos.z);
-      const wf = dropHouse?.waterFloors[p.floor];
-      const px = p.pos.x;
-      const pz = p.pos.z;
-      const waterY = wf
-        ? (p.floor * FLOOR_HEIGHT + wf.getDepthAt(px, pz) + 0.012)
-        : (dropHouse ? (p.floor * FLOOR_HEIGHT + 0.012) : (outdoorWater.getSurfaceYAt(px, pz) + 0.012));
-      if (p.pos.y <= waterY) {
-        if (wf && dropHouse && p.vel.y < -2.2 && Math.abs(px - dropHouse.offsetX) < 4.0 && Math.abs(pz - dropHouse.offsetZ) < 2.8) {
-          wf.addSplashImpulse(px, pz, 0.16, 0.28);
-        } else if (!dropHouse && outdoorWater.grid.isActive() && p.vel.y < -2.0) {
-          outdoorWater.addSplashImpulse(px, pz, 0.14, 0.36);
-        }
-        p.life = 0;
-      }
-    }
-
-    if (p.type === 'fire' || p.type === 'smoke' || p.type === 'steam') {
-      const pHouse = (p.houseIndex != null && p.houseIndex >= 0) ? (houses[p.houseIndex] ?? null) : null;
-      const ceilLimit = (p.floor + 1) * FLOOR_HEIGHT - 0.18;
-      const blockedAbove = pHouse ? hasCeilingAbove(p.pos.x, p.floor, p.pos.z, pHouse.index) : false;
-      if (p.type === 'fire' && pHouse && p.pos.y >= ceilLimit) {
-        if (blockedAbove) {
-          p.pos.y = ceilLimit;
-          p.vel.y *= 0.1;
-          p.vel.x += (Math.random() - 0.5) * 2.2 * dt;
-        } else if (p.floor < NUM_FLOORS - 1) {
-          p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
-        }
-      }
-
-      if (p.type === 'smoke' || p.type === 'steam') {
-        p.vel.x += Math.sin(elapsed * 2.6 + p.seed) * 0.55 * dt;
-        // Vent buoyant smoke plumes out through the nearest broken window on this floor (indoor only)
-        if (pHouse && p.pos.y > p.floor * FLOOR_HEIGHT + 1.1) {
-          let nearestWin = null;
-          let nearestDistSq = 12.25;
-          for (let wi = 0; wi < pHouse.windows.length; wi++) {
-            const w = pHouse.windows[wi];
-            if (w.floor !== p.floor || !w.broken) continue;
-            const ddx = w.group.position.x - p.pos.x;
-            const ddz = w.group.position.z - p.pos.z;
-            const d2 = ddx * ddx + ddz * ddz;
-            if (d2 < nearestDistSq) {
-              nearestDistSq = d2;
-              nearestWin = w;
-            }
-          }
-          if (nearestWin) {
-            const ox = nearestWin.outwardDir?.x ?? 0;
-            const oz = nearestWin.outwardDir?.z ?? -1;
-            const targetX = nearestWin.group.position.x + ox * 0.85;
-            const targetZ = nearestWin.group.position.z + oz * 0.85;
-            p.vel.x += (targetX - p.pos.x) * 0.65 * dt;
-            p.vel.z += (targetZ - p.pos.z) * 0.65 * dt;
-          }
-        }
-        const ceilY = (p.floor + 1) * FLOOR_HEIGHT - 0.25;
-        if (pHouse && p.pos.y >= ceilY && blockedAbove) {
-          p.pos.y = ceilY;
-          p.vel.y = 0;
-          const toStairX = (pHouse.offsetX + 2.9) - p.pos.x;
-          const toStairZ = (pHouse.offsetZ - 0.6) - p.pos.z;
-          p.vel.x += (Math.sign(toStairX) * 0.65 + (Math.random() - 0.45) * 1.9) * dt;
-          p.vel.z += (Math.sign(toStairZ) * 0.35 + (Math.random() - 0.45) * 1.9) * dt;
-        } else if (pHouse && !blockedAbove && p.floor < NUM_FLOORS - 1) {
-          p.floor = Math.min(NUM_FLOORS - 1, Math.floor(p.pos.y / FLOOR_HEIGHT));
-        }
-        const grow = p.baseScale * (1.0 + (1.0 - p.life) * 1.85);
-        p.scaleVec.set(grow, grow, 1);
-      }
-    }
-
-    if (p.life <= 0) {
-      particleTypeCounts[p.poolKey]--;
-      // O(1) swap-remove + recycle into free list for zero-GC steady-state particle pools
-      particles[i] = particles[particles.length - 1];
-      particles.pop();
-      if (particleFreeList.length < 2200) particleFreeList.push(p);
-      continue;
-    }
-
-    if (p.type === 'water') {
-      // Align liquid droplet streak along screen-space velocity vector
-      const vxScreen = p.vel.dot(_camRight);
-      const vyScreen = p.vel.dot(_camUp);
-      const screenSpeed = Math.hypot(vxScreen, vyScreen);
-      p.quat.copy(camera.quaternion);
-      if (screenSpeed > 0.15) {
-        const angle = Math.atan2(-vxScreen, vyScreen);
-        _rollQuat.setFromAxisAngle(_camFwd, angle);
-        p.quat.premultiply(_rollQuat);
-        const stretch = 1.0 + Math.min(3.4, screenSpeed * 0.36);
-        p.scaleVec.set(p.baseScale * 0.44, p.baseScale * 0.56 * stretch, 1);
-      } else {
-        p.scaleVec.set(p.baseScale * 0.48, p.baseScale * 0.48, 1);
-      }
-    } else if (p.type === 'ripple') {
-      p.quat.copy(_rippleFlatQuat);
-    } else {
-      p.quat.copy(camera.quaternion);
-    }
-
-    const pool = particlePools[p.poolKey];
-    if (pool && pool.active < pool.maxCount) {
-      const idx = pool.active++;
-      _instMat4.compose(p.pos, p.quat, p.scaleVec);
-      pool.mesh.setMatrixAt(idx, _instMat4);
-      pool.attrs.aLife.setX(idx, Math.max(0, p.life));
-      if (pool.attrs.aSeed) pool.attrs.aSeed.setX(idx, p.seed);
-      if (pool.attrs.aIntensity) pool.attrs.aIntensity.setX(idx, p.intensity);
-      if (pool.attrs.aOpacity) pool.attrs.aOpacity.setX(idx, p.opacity);
-    }
-  }
-
-  for (const key in particlePools) {
-    const pool = particlePools[key];
-    pool.mesh.count = pool.active;
-    if (pool.active > 0) {
-      pool.mesh.instanceMatrix.needsUpdate = true;
-      for (const attrName in pool.attrs) {
-        pool.attrs[attrName].needsUpdate = true;
-      }
-    }
-  }
+  particleSystem.step(dt, elapsed, {
+    camera,
+    houses,
+    outdoorWater,
+    activeTornadoes,
+    computeTornadoWindAt,
+    getSupportingFloorY,
+    getHouseAt,
+    hasCeilingAbove,
+    floorHeight: FLOOR_HEIGHT,
+    numFloors: NUM_FLOORS
+  });
 
   if (_statsEl) {
     let disasterPrefix = '';
@@ -9679,7 +9332,7 @@ window.__firesim = {
       } : null,
       activeMeteors: activeMeteors.length,
       craterCount: impactCraters.length,
-      terrainCraters: terrainDeformer.craters.length,
+      terrainCraters: terrainSystem.craters.length,
       intactBlocks: structuralBlocks.filter((b) => !b.destroyed).length,
       totalBlocks: structuralBlocks.length,
       avgWallStress: Number(avgWallStress.toFixed(3)),
@@ -9688,7 +9341,7 @@ window.__firesim = {
       impactCount: totalImpactCount,
       rupturedItems: flammables.filter((f) => f.ruptured).map((f) => f.name),
       shatteredItems: flammables.filter((f) => f.shattered).map((f) => f.name),
-      particleCount: particles.length,
+      particleCount: particleSystem.count,
       windowsBroken: [0, 1, 2].map((f) => h0.windows.some((w) => w.floor === f && w.broken)),
       houses: houses.map((h) => ({
         index: h.index,
