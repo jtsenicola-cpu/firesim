@@ -5,8 +5,8 @@
  * Zero Three.js, Rapier, or DOM dependencies so it can be unit-tested in Node.js.
  */
 
-import { computeTornadoBodyForce } from './tornado.js';
-import { computeFloodBodyForce } from './disasters.js';
+import { computeTornadoBodyForce } from './engine/tornado.js';
+import { computeFloodBodyForce } from './engine/disasters.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH } from './filipino-town.js';
 

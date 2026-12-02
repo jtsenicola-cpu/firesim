@@ -6,13 +6,13 @@ import { DeformableTerrainSystem } from './engine/terrain-mesh.js';
 import { ParticleSystem } from './engine/particles.js';
 import { buildNeighborhood, HOUSE_CONFIGS, FLOOR_HEIGHT, NUM_FLOORS } from './building.js';
 import { findHouseAt } from './neighborhood.js';
-import { FloorWaterSystem } from './fluid.js';
-import { transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from './fluid-grid.js';
+import { FloorWaterSystem } from './engine/fluid.js';
+import { transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from './engine/fluid-grid.js';
 import {
   createAsphaltTextures,
   createGrassTextures,
   createConcreteTextures
-} from './textures.js';
+} from './engine/textures.js';
 import {
   applySurfacePhysicsShader,
   applySplatoonStyleToObject,
@@ -27,13 +27,13 @@ import {
   createMeteorTrailMaterial,
   createShockwaveRingMaterial,
   createCraterDecalMaterial
-} from './shaders.js';
-import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater } from './thermal.js';
-import { CharField } from './char-field.js';
-import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, computeWallHoleSubBoxes, stepStructuralIntegrity } from './destruction.js';
-import { FireAudioEngine } from './audio.js';
-import { PhysicsWorld } from './physics.js';
-import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
+} from './engine/shaders.js';
+import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater } from './engine/thermal.js';
+import { CharField } from './engine/char-field.js';
+import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, computeWallHoleSubBoxes, stepStructuralIntegrity } from './engine/destruction.js';
+import { FireAudioEngine } from './engine/audio.js';
+import { PhysicsWorld } from './engine/physics.js';
+import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './engine/buoyancy.js';
 import {
   createTornado,
   stepTornado,
@@ -42,7 +42,7 @@ import {
   computeTornadoBodyForce,
   computeTornadoStructuralDamage,
   shouldTornadoShatterWindow
-} from './tornado.js';
+} from './engine/tornado.js';
 import {
   createFlashFlood,
   boostFlashFlood,
@@ -63,7 +63,7 @@ import {
   computeMeteorImpactDamage,
   computeMeteorBlastForce,
   shouldMeteorShatterWindow
-} from './disasters.js';
+} from './engine/disasters.js';
 import {
   GAME_MODES,
   ARENA_BOUNDS,

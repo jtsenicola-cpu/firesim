@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applySurfacePhysicsShader, createCeilingSmokeLayerMaterial } from './shaders.js';
+import { applySurfacePhysicsShader, createCeilingSmokeLayerMaterial } from './engine/shaders.js';
 import {
   createWoodTextures,
   createPlasterTextures,
@@ -12,7 +12,7 @@ import {
   createFoliageTexture,
   createLeatherTexture,
   createLeatherBumpMap
-} from './textures.js';
+} from './engine/textures.js';
 
 import {
   HOUSE_WIDTH,

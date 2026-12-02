@@ -6,7 +6,7 @@
  */
 
 import * as THREE from 'three';
-import { applySplatoonStyleToObject } from './shaders.js';
+import { applySplatoonStyleToObject } from './engine/shaders.js';
 
 const WEAPON_RING_COLORS = {
   flamethrower: { outer: 0xff5a1f, inner: 0xffe600 },

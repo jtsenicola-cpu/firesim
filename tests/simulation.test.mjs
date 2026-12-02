@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
-import { TerrainDeformer } from '../terrain.js';
-import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
-import { CharField } from '../char-field.js';
-import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, computeWallHoleSubBoxes, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
+import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../engine/fluid-grid.js';
+import { TerrainDeformer } from '../engine/terrain.js';
+import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../engine/thermal.js';
+import { CharField } from '../engine/char-field.js';
+import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, computeWallHoleSubBoxes, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../engine/destruction.js';
 import {
   WATER_DENSITY,
   GRAVITY,
@@ -14,8 +14,8 @@ import {
   computeOrientedHalfHeight,
   computeBuoyancyStep,
   shouldFloatRelease
-} from '../buoyancy.js';
-import { MATERIAL_PHYSICS, detectBodyImpact } from '../impact.js';
+} from '../engine/buoyancy.js';
+import { MATERIAL_PHYSICS, detectBodyImpact } from '../engine/impact.js';
 import { HOUSE_CONFIGS, HOUSE_WIDTH, HOUSE_DEPTH, HOUSE_SPACING, computeHouseBounds, findHouseAt } from '../neighborhood.js';
 import {
   createTornado,
@@ -26,7 +26,7 @@ import {
   computeTornadoBodyForce,
   computeTornadoStructuralDamage,
   shouldTornadoShatterWindow
-} from '../tornado.js';
+} from '../engine/tornado.js';
 import {
   createFlashFlood,
   boostFlashFlood,
@@ -47,7 +47,7 @@ import {
   computeMeteorImpactDamage,
   computeMeteorBlastForce,
   shouldMeteorShatterWindow
-} from '../disasters.js';
+} from '../engine/disasters.js';
 import {
   GAME_MODES,
   DEATHMATCH_KILL_LIMIT,
@@ -1651,7 +1651,7 @@ test('earthquake skips airborne flying debris and boosted flash flood damages Fl
 });
 
 test('surface physics shader uses valid Three.js r160 normal chunk identifiers and textures.js uploads async clones', () => {
-  const shadersSrc = fs.readFileSync(new URL('../shaders.js', import.meta.url), 'utf8');
+  const shadersSrc = fs.readFileSync(new URL('../engine/shaders.js', import.meta.url), 'utf8');
   const normalChunkIdx = shadersSrc.indexOf("'#include <normal_fragment_maps>'");
   assert.ok(normalChunkIdx !== -1, 'applySurfacePhysicsShader should patch #include <normal_fragment_maps>');
   const normalChunkSlice = shadersSrc.slice(normalChunkIdx, normalChunkIdx + 600);
@@ -1664,7 +1664,7 @@ test('surface physics shader uses valid Three.js r160 normal chunk identifiers a
     'normal_fragment_maps patch should blend toward nonPerturbedNormal declared in normal_fragment_begin'
   );
 
-  const texturesSrc = fs.readFileSync(new URL('../textures.js', import.meta.url), 'utf8');
+  const texturesSrc = fs.readFileSync(new URL('../engine/textures.js', import.meta.url), 'utf8');
   assert.ok(
     texturesSrc.includes('clone.needsUpdate = true'),
     'loadExternalTexture must mark cloned textures needsUpdate = true when async base image finishes loading'
@@ -1847,7 +1847,7 @@ test('CharField accumulates localized irreversible char, wider ceiling-jet plume
 });
 
 test('upgraded procedural charring shader and building materials maintain Three.js r160 compatibility', () => {
-  const shadersSrc = fs.readFileSync(new URL('../shaders.js', import.meta.url), 'utf8');
+  const shadersSrc = fs.readFileSync(new URL('../engine/shaders.js', import.meta.url), 'utf8');
   assert.ok(shadersSrc.includes('vec3 voronoiChar('), 'shaders.js should define procedural Voronoi alligatoring char field');
   assert.ok(shadersSrc.includes('vec3 emberBlackbody('), 'shaders.js should define blackbody ember temperature color ramp');
   assert.ok(shadersSrc.includes('uniform sampler2D uCharMap;'), 'shaders.js should bind spatial uCharMap');

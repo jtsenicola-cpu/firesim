@@ -6,7 +6,7 @@ import {
   createInstancedWaterDropletMaterial,
   createInstancedRippleMaterial,
   createInstancedSparkMaterial
-} from '../shaders.js';
+} from './shaders.js';
 
 export const MAX_RUBBLE = 200;
 export const MAX_TIMBER = 110;

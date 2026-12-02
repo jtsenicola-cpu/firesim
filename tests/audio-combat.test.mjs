@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FireAudioEngine } from '../audio.js';
+import { FireAudioEngine } from '../engine/audio.js';
 import {
   WEAPON_TYPES,
   createDeathmatchState,

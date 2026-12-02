@@ -5,7 +5,7 @@
  * with vertex elevation, geological depth tinting, and recomputed normals.
  */
 import * as THREE from 'three';
-import { TerrainDeformer } from '../terrain.js';
+import { TerrainDeformer } from './terrain.js';
 
 export class DeformableTerrainSystem {
   constructor(scene, {

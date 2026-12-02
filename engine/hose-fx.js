@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createHoseStreamMaterial, createWaterfallMaterial } from '../shaders.js';
+import { createHoseStreamMaterial, createWaterfallMaterial } from './shaders.js';
 
 export function createHoseAndWaterfallFx(scene) {
   const HOSE_SEGMENTS = 22;
