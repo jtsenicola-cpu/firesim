@@ -8,6 +8,12 @@
 import * as THREE from 'three';
 import { applySplatoonStyleToObject } from './engine/shaders.js';
 import { applyRagdollToRig } from './engine/ragdoll.js';
+import {
+  createSculptedFighterRig,
+  solveSupportArmIK,
+  solveFootSlopeIK,
+  BrassShellPool
+} from './engine/character-rig.js';
 import { getBarangayElevation } from './game/topography.js';
 
 const WEAPON_RING_COLORS = {
@@ -616,256 +622,7 @@ function createWeaponStreamVisual() {
 }
 
 export function createFighterRig(fighter) {
-  const root = new THREE.Group();
-  root.userData.noRaycast = true;
-
-  const primaryMat = createLimbMaterial(fighter.colorHex, fighter.colorHex, 0.18, 0.24, 0.12);
-  const darkArmorMat = createLimbMaterial(0x181c2e, 0x0d1020, 0.04, 0.38, 0.14);
-  const whiteVinylMat = createLimbMaterial(0xf8fafc, 0x000000, 0.0, 0.26, 0.08);
-  const accentMat = createLimbMaterial(fighter.accentHex, fighter.accentHex, 0.45, 0.22, 0.18);
-  const visorMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(fighter.visorHex).multiplyScalar(1.35)
-  });
-  const tankGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.36,
-    roughness: 0.08,
-    metalness: 0.05,
-    depthWrite: false
-  });
-  const inkFillMat = new THREE.MeshStandardMaterial({
-    color: fighter.colorHex,
-    emissive: fighter.colorHex,
-    emissiveIntensity: 0.55,
-    roughness: 0.12,
-    metalness: 0.06
-  });
-
-  const ringGeom = new THREE.RingGeometry(0.46, 0.64, 24);
-  ringGeom.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: fighter.colorHex,
-    transparent: true,
-    opacity: 0.82,
-    side: THREE.DoubleSide,
-    depthWrite: false
-  });
-  const groundRing = new THREE.Mesh(ringGeom, ringMat);
-  groundRing.position.y = 0.04;
-  root.add(groundRing);
-
-  const bodyPivot = new THREE.Group();
-  bodyPivot.position.y = 0.94;
-  root.add(bodyPivot);
-
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.22, 0.28), darkArmorMat);
-  pelvis.position.y = -0.08;
-  bodyPivot.add(pelvis);
-
-  const torsoPivot = new THREE.Group();
-  torsoPivot.position.y = 0.02;
-  bodyPivot.add(torsoPivot);
-
-  // Chunky Splatoon streetwear hoodie/jersey torso
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.32), primaryMat);
-  chest.position.y = 0.28;
-  torsoPivot.add(chest);
-
-  // Crisp white graphic chest stripe & emblem badge
-  const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.10, 0.335), whiteVinylMat);
-  chestStripe.position.set(0, 0.20, 0.0);
-  const core = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.35), accentMat);
-  core.position.set(0, 0.37, 0.01);
-  torsoPivot.add(chestStripe, core);
-
-  // Iconic Glowing Cylindrical Splatoon Ink Tank strapped to the back!
-  const inkTankGroup = new THREE.Group();
-  inkTankGroup.position.set(0, 0.32, -0.27);
-  const inkLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.38, 12), inkFillMat);
-  const inkGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.44, 12), tankGlassMat);
-  const tankCapTop = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.128, 0.06, 12), darkArmorMat);
-  tankCapTop.position.y = 0.24;
-  const tankCapBot = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.128, 0.06, 12), darkArmorMat);
-  tankCapBot.position.y = -0.24;
-  const tankNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.09, 8), accentMat);
-  tankNozzle.position.y = 0.30;
-  inkTankGroup.add(inkLiquid, inkGlass, tankCapTop, tankCapBot, tankNozzle);
-  torsoPivot.add(inkTankGroup);
-
-  const pauldronGeom = new THREE.BoxGeometry(0.22, 0.16, 0.30);
-  const lPauldron = new THREE.Mesh(pauldronGeom, whiteVinylMat);
-  lPauldron.position.set(-0.34, 0.50, 0);
-  const rPauldron = new THREE.Mesh(pauldronGeom, whiteVinylMat);
-  rPauldron.position.set(0.34, 0.50, 0);
-  torsoPivot.add(lPauldron, rPauldron);
-
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 0.62, 0);
-  torsoPivot.add(headPivot);
-
-  // Stylized Inkling streetwear head with glowing goggles, oversized headphones & neon tentacle tufts!
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.33, 0.35), darkArmorMat);
-  helmet.position.y = 0.17;
-  headPivot.add(helmet);
-
-  // Vibrant team-colored Inkling swept hair/tentacle crest + side tufts
-  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.13, 0.39), primaryMat);
-  crest.position.set(0, 0.34, -0.02);
-  const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.12), primaryMat);
-  tailL.position.set(-0.11, 0.17, -0.20);
-  tailL.rotation.x = 0.35;
-  const tailR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.12), primaryMat);
-  tailR.position.set(0.11, 0.17, -0.20);
-  tailR.rotation.x = 0.35;
-  headPivot.add(crest, tailL, tailR);
-
-  // Oversized Splatoon studio headphones on ears
-  const earGeom = new THREE.CylinderGeometry(0.085, 0.085, 0.07, 10);
-  earGeom.rotateZ(Math.PI * 0.5);
-  const earL = new THREE.Mesh(earGeom, whiteVinylMat);
-  earL.position.set(-0.19, 0.19, 0.0);
-  const earR = new THREE.Mesh(earGeom, whiteVinylMat);
-  earR.position.set(0.19, 0.19, 0.0);
-  const earGlowGeom = new THREE.CylinderGeometry(0.052, 0.052, 0.085, 10);
-  earGlowGeom.rotateZ(Math.PI * 0.5);
-  const earGlowL = new THREE.Mesh(earGlowGeom, accentMat);
-  earGlowL.position.set(-0.195, 0.19, 0.0);
-  const earGlowR = new THREE.Mesh(earGlowGeom, accentMat);
-  earGlowR.position.set(0.195, 0.19, 0.0);
-  headPivot.add(earL, earR, earGlowL, earGlowR);
-
-  // Expressive oversized goggles frame + bright glowing visor
-  const goggleFrame = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.13, 0.07), whiteVinylMat);
-  goggleFrame.position.set(0, 0.19, 0.16);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.085, 0.085), visorMat);
-  visor.position.set(0, 0.19, 0.165);
-  headPivot.add(goggleFrame, visor);
-
-  const makeArm = (side) => {
-    const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.36, 0.48, 0);
-    torsoPivot.add(shoulder);
-
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.36, 0.16), darkArmorMat);
-    upper.position.y = -0.16;
-    shoulder.add(upper);
-
-    const elbow = new THREE.Group();
-    elbow.position.y = -0.34;
-    shoulder.add(elbow);
-
-    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.32, 0.15), primaryMat);
-    forearm.position.y = -0.15;
-    elbow.add(forearm);
-
-    const gauntlet = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.18, 0.19), whiteVinylMat);
-    gauntlet.position.y = -0.34;
-    elbow.add(gauntlet);
-
-    return { shoulder, elbow };
-  };
-  const leftArm = makeArm(-1);
-  const rightArm = makeArm(1);
-
-  const makeLeg = (side) => {
-    const hip = new THREE.Group();
-    hip.position.set(side * 0.16, -0.14, 0);
-    bodyPivot.add(hip);
-
-    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.42, 0.20), darkArmorMat);
-    thigh.position.y = -0.20;
-    hip.add(thigh);
-
-    const knee = new THREE.Group();
-    knee.position.y = -0.40;
-    hip.add(knee);
-
-    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, 0.17), darkArmorMat);
-    shin.position.y = -0.16;
-    knee.add(shin);
-
-    // Oversized chunky Inkopolis street sneakers (team-color upper + crisp thick white rubber sole!)
-    const bootUpper = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.34), primaryMat);
-    bootUpper.position.set(0, -0.33, 0.06);
-    const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.36), whiteVinylMat);
-    bootSole.position.set(0, -0.41, 0.06);
-    knee.add(bootUpper, bootSole);
-
-    return { hip, knee };
-  };
-  const leftLeg = makeLeg(-1);
-  const rightLeg = makeLeg(1);
-
-  const heldPropAnchor = new THREE.Group();
-  heldPropAnchor.position.set(0, 1.15, 0.18);
-  torsoPivot.add(heldPropAnchor);
-
-  const weaponAnchor = new THREE.Group();
-  weaponAnchor.position.set(0.24, 0.24, 0.28);
-  torsoPivot.add(weaponAnchor);
-
-  root.traverse((c) => {
-    if (c.isMesh) {
-      c.castShadow = true;
-      c.receiveShadow = true;
-    }
-    c.userData.noRaycast = true;
-  });
-  applySplatoonStyleToObject(root);
-
-  return {
-    root,
-    bodyPivot,
-    torsoPivot,
-    headPivot,
-    tailL,
-    tailR,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
-    heldPropAnchor,
-    heldPropKey: null,
-    weaponAnchor,
-    weaponKey: null,
-    groundRing,
-    ringMat,
-    baseAccentHex: fighter.accentHex,
-    primaryMat,
-    accentMat,
-    baseColor: new THREE.Color(fighter.colorHex),
-    baseEmissive: new THREE.Color(fighter.colorHex),
-    flashColor: new THREE.Color(0xffffff),
-    burnColor: new THREE.Color(0xff6b00),
-    animState: {
-      initialized: false,
-      prevElapsed: 0,
-      prevYaw: fighter.yaw || 0,
-      prevVy: 0,
-      wasGrounded: true,
-      landSquash: 0,
-      bankRoll: 0,
-      recoilKick: 0,
-      lastAmmo: null,
-      hairAngle: 0.35,
-      hairVel: 0,
-      prevBodyY: 0.94,
-      prevQuats: {
-        body: new THREE.Quaternion(),
-        torso: new THREE.Quaternion(),
-        head: new THREE.Quaternion(),
-        lSh: new THREE.Quaternion(),
-        lEl: new THREE.Quaternion(),
-        rSh: new THREE.Quaternion(),
-        rEl: new THREE.Quaternion(),
-        lHip: new THREE.Quaternion(),
-        lKn: new THREE.Quaternion(),
-        rHip: new THREE.Quaternion(),
-        rKn: new THREE.Quaternion()
-      }
-    }
-  };
+  return createSculptedFighterRig(fighter);
 }
 
 const _targetAnimQuat = new THREE.Quaternion();
@@ -880,7 +637,7 @@ function blendRigJoint(group, prevQuat, alpha) {
   }
 }
 
-export function updateFighterRig(rig, fighter, elapsed) {
+export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
   const st = fighter.state;
   const as = rig.animState;
   const rawDt = as.initialized ? (elapsed - as.prevElapsed) : 0.016;
@@ -906,19 +663,48 @@ export function updateFighterRig(rig, fighter, elapsed) {
     : 0;
   as.bankRoll += (targetBank - as.bankRoll) * Math.min(1, dt * 10.0);
 
-  // Detect weapon shots for visible arm & gun recoil kickback
+  // Detect weapon equip/swap for crisp draw flourish
+  const curWeaponType = fighter.weapon && fighter.weapon.ammo > 0 ? fighter.weapon.type : null;
+  if (as.initialized && curWeaponType && curWeaponType !== as.lastWeaponType) {
+    as.equipTimer = 0.24;
+  }
+  as.lastWeaponType = curWeaponType;
+  as.equipTimer = Math.max(0, (as.equipTimer || 0) - dt);
+
+  // Detect weapon shots for visible arm & gun recoil kickback, muzzle flash & ejecting brass shells
   const curAmmo = fighter.weapon ? fighter.weapon.ammo : null;
-  if (curAmmo != null && as.lastAmmo != null && curAmmo < as.lastAmmo - 0.01) {
+  const firedBallisticShot = curAmmo != null && as.lastAmmo != null && curAmmo < as.lastAmmo - 0.01;
+  if (firedBallisticShot) {
     const wt = fighter.weapon.type;
     const kickMag = wt === 'sniper_rifle' || wt === 'rpg' ? 1.0 : (wt === 'pistol' || wt === 'assault_rifle' ? 0.65 : 0.25);
     as.recoilKick = Math.min(1.0, Math.max(as.recoilKick, kickMag));
+    if (wt === 'pistol' || wt === 'assault_rifle' || wt === 'sniper_rifle' || wt === 'rpg') {
+      as.muzzleFlashTimer = wt === 'sniper_rifle' || wt === 'rpg' ? 0.075 : 0.05;
+    }
+    if (shellPool && (wt === 'pistol' || wt === 'assault_rifle' || wt === 'sniper_rifle')) {
+      const fYaw = fighter.yaw || 0;
+      const sx = fighter.x + Math.sin(fYaw) * 0.35 + Math.cos(fYaw) * 0.24;
+      const sy = fighter.y + (fighter.crouching ? 1.02 : 1.24);
+      const sz = fighter.z + Math.cos(fYaw) * 0.35 - Math.sin(fYaw) * 0.24;
+      shellPool.eject(sx, sy, sz, fYaw, fighter.y);
+    }
   } else if ((fighter.weaponFireTimer || 0) > 0.06) {
     as.recoilKick = Math.max(as.recoilKick, 0.55);
   }
   as.lastAmmo = curAmmo;
   as.recoilKick *= Math.exp(-16.0 * dt);
+  as.muzzleFlashTimer = Math.max(0, (as.muzzleFlashTimer || 0) - dt);
+  if (rig.muzzleFlashGroup) {
+    const showFlash = as.muzzleFlashTimer > 0 && st !== 'ko' && st !== 'driving';
+    rig.muzzleFlashGroup.visible = showFlash;
+    if (showFlash) {
+      const fScale = 0.72 + Math.random() * 0.58;
+      rig.muzzleFlashGroup.scale.set(fScale, fScale, fScale);
+      rig.muzzleFlashGroup.rotation.z = Math.random() * Math.PI;
+    }
+  }
 
-  // Secondary motion spring for Inkling hair/tentacle tufts
+  // Secondary motion spring for tactical scarf tails & backpack whip antenna
   const targetHair = 0.34 + Math.min(0.55, horizSpd * 0.055) + Math.max(-0.35, Math.min(0.65, -(fighter.vy || 0) * 0.08));
   as.hairVel += ((targetHair - as.hairAngle) * 85.0 - as.hairVel * 9.5) * dt;
   as.hairAngle = Math.max(-0.15, Math.min(1.25, as.hairAngle + as.hairVel * dt));
@@ -926,6 +712,10 @@ export function updateFighterRig(rig, fighter, elapsed) {
     const sway = Math.sin(elapsed * 9.5 + fighter.id * 1.7) * Math.min(0.14, 0.03 + horizSpd * 0.016);
     rig.tailL.rotation.x = as.hairAngle + sway;
     rig.tailR.rotation.x = as.hairAngle - sway;
+  }
+  if (rig.antennaPivot) {
+    rig.antennaPivot.rotation.x = -(as.hairAngle - 0.34) * 0.65;
+    rig.antennaPivot.rotation.z = as.bankRoll * 1.35 + Math.sin(elapsed * 8.0 + fighter.id) * 0.04;
   }
 
   rig.root.position.set(fighter.x, fighter.y, fighter.z);
@@ -1315,8 +1105,14 @@ export function updateFighterRig(rig, fighter, elapsed) {
       }
     }
 
-    // 3. Upper-body aim pitch tracking (uphill/downhill/watchtower) & visible weapon recoil kick
+    // 3. Upper-body aim pitch tracking (uphill/downhill/watchtower), equip flourish, recoil kick & 2-Bone Support Hand IK
     if (hasWeapon && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower' && st !== 'grappling') {
+      if ((as.equipTimer || 0) > 0.005) {
+        const eq = as.equipTimer / 0.24;
+        rig.weaponAnchor.position.y -= eq * 0.14;
+        rig.weaponAnchor.rotation.x += eq * 0.55;
+        rig.rightArm.shoulder.rotation.x += eq * 0.42;
+      }
       if (Number.isFinite(fighter.weaponAimY) && Number.isFinite(fighter.weaponNozzleY)) {
         const aimHDist = Math.max(1.2, Math.hypot((fighter.weaponAimX ?? fighter.x) - fighter.x, (fighter.weaponAimZ ?? fighter.z) - fighter.z));
         const aimPitch = Math.max(-0.52, Math.min(0.52, Math.atan2(fighter.weaponAimY - fighter.weaponNozzleY, aimHDist)));
@@ -1333,6 +1129,17 @@ export function updateFighterRig(rig, fighter, elapsed) {
         rig.weaponAnchor.position.z -= rk * 0.13;
         rig.weaponAnchor.rotation.x -= rk * 0.26;
       }
+      // Analytical 2-Bone IK: lock support (left) hand onto the weapon's foregrip/handguard!
+      if (wType !== 'grenade' && st !== 'attack_strike' && st !== 'carrying_prop' && st !== 'dash') {
+        const foregripOffsetZ = wType === 'pistol' ? 0.04 : (wType === 'rpg' ? 0.18 : 0.28);
+        const foregripOffsetY = wType === 'rpg' ? -0.04 : -0.02;
+        solveSupportArmIK(
+          rig.leftArm,
+          rig.weaponAnchor.position.x - 0.04,
+          rig.weaponAnchor.position.y + foregripOffsetY,
+          rig.weaponAnchor.position.z + foregripOffsetZ
+        );
+      }
     }
 
     // 4. Burning panic reaction when on fire (frantic shoulder/arm wave if not attacking/swimming)
@@ -1343,20 +1150,20 @@ export function updateFighterRig(rig, fighter, elapsed) {
       rig.rightArm.shoulder.rotation.z += 0.32 + Math.abs(panic) * 0.28;
     }
 
-    // 5. Hillside slope foot adaptation (bend uphill knee slightly higher on Barangay slopes)
+    // 5. Analytical 2-Bone Hillside Foot IK (drops pelvis slightly & bends uphill knee accurately on slopes)
     if (fighter.grounded && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower') {
       const rightX = Math.cos(fighter.yaw || 0);
       const rightZ = -Math.sin(fighter.yaw || 0);
       const eL = getBarangayElevation(fighter.x - rightX * 0.28, fighter.z - rightZ * 0.28);
       const eR = getBarangayElevation(fighter.x + rightX * 0.28, fighter.z + rightZ * 0.28);
-      const slopeDiff = Math.max(-0.22, Math.min(0.22, eL - eR));
+      const slopeDiff = Math.max(-0.26, Math.min(0.26, eL - eR));
       if (Math.abs(slopeDiff) > 0.015) {
+        // Subtle pelvis drop so downhill foot stays planted instead of floating
+        rig.bodyPivot.position.y -= Math.abs(slopeDiff) * 0.32;
         if (slopeDiff > 0) {
-          rig.leftLeg.hip.rotation.x -= slopeDiff * 1.4;
-          rig.leftLeg.knee.rotation.x += slopeDiff * 2.2;
+          solveFootSlopeIK(rig.leftLeg, slopeDiff * 1.15);
         } else {
-          rig.rightLeg.hip.rotation.x += slopeDiff * 1.4;
-          rig.rightLeg.knee.rotation.x -= slopeDiff * 2.2;
+          solveFootSlopeIK(rig.rightLeg, -slopeDiff * 1.15);
         }
       }
     }
@@ -1398,15 +1205,23 @@ export function updateFighterRig(rig, fighter, elapsed) {
   }
   as.initialized = true;
 
-  // Sync held weapon visual
+  // Sync held weapon visual (preserve attached muzzleFlashGroup!)
   const wantWeaponKey = hasWeapon ? `${fighter.weapon.id}:${fighter.weapon.type}` : null;
   if (wantWeaponKey !== rig.weaponKey) {
     for (let i = rig.weaponAnchor.children.length - 1; i >= 0; i--) {
-      rig.weaponAnchor.remove(rig.weaponAnchor.children[i]);
+      const child = rig.weaponAnchor.children[i];
+      if (child !== rig.muzzleFlashGroup) {
+        rig.weaponAnchor.remove(child);
+      }
     }
     rig.weaponKey = wantWeaponKey;
     if (hasWeapon) {
       rig.weaponAnchor.add(createWeaponMesh(fighter.weapon.type, false));
+      if (rig.muzzleFlashGroup) {
+        const wt = fighter.weapon.type;
+        const barrelZ = wt === 'pistol' ? 0.38 : (wt === 'sniper_rifle' ? 1.08 : (wt === 'rpg' ? 0.96 : 0.84));
+        rig.muzzleFlashGroup.position.set(0, 0.05, barrelZ);
+      }
     }
   }
   rig.weaponAnchor.visible = hasWeapon && st !== 'grappling' && st !== 'carrying_prop' && st !== 'ko';
@@ -1579,6 +1394,9 @@ export class DeathmatchVisualManager {
     this.sharedMuzzleLight = new THREE.PointLight(0xffa500, 0, 8.5, 1.5);
     this.sharedMuzzleLight.position.set(0, 2, 0);
     this.group.add(this.sharedMuzzleLight);
+
+    // Pooled ejecting brass shell casings for ballistic weapons
+    this.shellPool = new BrassShellPool(this.group, 48);
   }
 
   attachMatch(match) {
@@ -1654,7 +1472,7 @@ export class DeathmatchVisualManager {
     for (let i = 0; i < match.fighters.length; i++) {
       const f = match.fighters[i];
       if (this.rigs[i]) {
-        updateFighterRig(this.rigs[i], f, elapsed);
+        updateFighterRig(this.rigs[i], f, elapsed, this.shellPool);
       }
       if (f.firingWeapon && f.weapon && f.weapon.ammo > 0) {
         const wt = f.weapon.type;
@@ -1905,6 +1723,10 @@ export class DeathmatchVisualManager {
         tr.mesh.material.dispose();
         this.tracers.splice(i, 1);
       }
+    }
+
+    if (this.shellPool) {
+      this.shellPool.update(dt);
     }
 
     // Step expanding shockwaves

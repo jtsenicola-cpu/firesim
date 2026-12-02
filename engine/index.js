@@ -18,6 +18,7 @@ export * from './hose-fx.js';
 export * from './physics.js';
 export * from './terrain.js';
 export * from './ragdoll.js';
+export * from './character-rig.js';
 export * from './vehicle.js';
 export * from './impact.js';
 
