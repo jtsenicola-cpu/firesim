@@ -114,7 +114,7 @@ export function createFractureAssets(scene) {
   const rubbleGeom = createFracturedRubbleGeometry();
   const rubbleInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04, flatShading: true });
   const rubbleInstMesh = new THREE.InstancedMesh(rubbleGeom, rubbleInstMat, MAX_RUBBLE);
-  rubbleInstMesh.castShadow = true;
+  rubbleInstMesh.castShadow = false;
   rubbleInstMesh.receiveShadow = true;
   rubbleInstMesh.userData.noRaycast = true;
   rubbleInstMesh.frustumCulled = false;
@@ -124,7 +124,7 @@ export function createFractureAssets(scene) {
   const timberGeom = createSplinteredTimberGeometry();
   const timberInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.02, flatShading: true });
   const timberInstMesh = new THREE.InstancedMesh(timberGeom, timberInstMat, MAX_TIMBER);
-  timberInstMesh.castShadow = true;
+  timberInstMesh.castShadow = false;
   timberInstMesh.receiveShadow = true;
   timberInstMesh.userData.noRaycast = true;
   timberInstMesh.frustumCulled = false;

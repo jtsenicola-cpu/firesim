@@ -21,12 +21,14 @@ export function createRendererRig({
 
   const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 420);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: !isMobileDevice, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  const initDpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.5 : 2);
+  const initDpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.5);
   renderer.setPixelRatio(initDpr);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.14;
   container.appendChild(renderer.domElement);
@@ -67,19 +69,19 @@ export function createRendererRig({
   });
   pmremGenerator.dispose();
 
-  // True HDR HalfFloat + Desktop MSAA Post-Processing Pipeline
+  // True HDR HalfFloat + 2x MSAA + Half-Res Bloom Post-Processing Pipeline (high FPS, crisp visuals)
   const composerTarget = new THREE.WebGLRenderTarget(
     Math.max(1, Math.floor(window.innerWidth * initDpr)),
     Math.max(1, Math.floor(window.innerHeight * initDpr)),
     {
       type: THREE.HalfFloatType,
-      samples: isMobileDevice ? 0 : 4
+      samples: isMobileDevice ? 0 : 2
     }
   );
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(initDpr);
   composer.addPass(new RenderPass(scene, camera));
-  const bloomScale = isMobileDevice ? 0.5 : 1.0;
+  const bloomScale = 0.5;
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(
       Math.max(1, Math.floor(window.innerWidth * bloomScale)),

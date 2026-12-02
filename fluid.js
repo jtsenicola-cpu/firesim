@@ -650,8 +650,8 @@ export class FloorWaterSystem {
         posArr[i * 3 + 1] = depth > 0.0004 ? bedY + depth : bedY - 0.004;
       }
 
-      // Skip GPU attribute uploads + normal recompute if water surface is completely settled
-      if (justBecameVisible || maxMeshDelta > 0.00018) {
+      // Skip GPU attribute uploads + normal recompute if water surface is settled
+      if (justBecameVisible || maxMeshDelta > 0.00045) {
         this.geom.attributes.position.needsUpdate = true;
         this.depthAttr.needsUpdate = true;
         this.flowAttr.needsUpdate = true;
@@ -669,7 +669,15 @@ export class FloorWaterSystem {
           const nextRowOff = zNext * nx;
           for (let x = 0; x < nx; x++) {
             const idx = rowOff + x;
-            const etaC = bedArr[idx] + depthArr[idx];
+            const dC = depthArr[idx];
+            if (dC <= 0.0004) {
+              const n3 = idx * 3;
+              normArr[n3] = 0;
+              normArr[n3 + 1] = 1;
+              normArr[n3 + 2] = 0;
+              continue;
+            }
+            const etaC = bedArr[idx] + dC;
             const idxL = x > 0 ? idx - 1 : idx;
             const idxR = x < nx - 1 ? idx + 1 : idx;
             const idxU = prevRowOff + x;

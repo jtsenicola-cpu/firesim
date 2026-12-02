@@ -175,7 +175,7 @@ window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
   }
-  const dpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.5 : 2);
+  const dpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.5);
   renderer.setPixelRatio(dpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   composer.setPixelRatio(dpr);
@@ -2906,6 +2906,7 @@ function stepFilipinoTownSimulation(dt, elapsed) {
   filipinoTown.update(elapsed);
 }
 
+const particleFreeList = [];
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, houseIndex = null) {
   if (particles.length >= 2200) return;
   const poolKey = type === 'mist' ? 'steam' : type;
@@ -2914,13 +2915,8 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, hou
 
   const resolvedHouseIdx = houseIndex != null ? houseIndex : (getHouseAt(pos.x, pos.z)?.index ?? 0);
   const seed = Math.random() * 6.283;
-  const scaleVec = type === 'fire'
-    ? new THREE.Vector3(scale * 0.82, scale * 1.65, 1)
-    : (type === 'water'
-      ? new THREE.Vector3(scale * 0.48, scale * 0.72, 1)
-      : (type === 'ripple'
-        ? new THREE.Vector3(scale * 0.45, scale * 0.45, 1)
-        : new THREE.Vector3(scale, scale, 1)));
+  const sx = type === 'fire' ? scale * 0.82 : (type === 'water' ? scale * 0.48 : (type === 'ripple' ? scale * 0.45 : scale));
+  const sy = type === 'fire' ? scale * 1.65 : (type === 'water' ? scale * 0.72 : (type === 'ripple' ? scale * 0.45 : scale));
 
   const opacity = type === 'mist'
     ? 0.28 * intensity
@@ -2929,21 +2925,40 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, hou
       : (type === 'steam' ? 0.55 : 0.65));
 
   particleTypeCounts[poolKey]++;
-  particles.push({
-    type,
-    poolKey,
-    houseIndex: resolvedHouseIdx,
-    pos: pos.clone(),
-    vel: type === 'ripple' ? new THREE.Vector3() : vel.clone(),
-    quat: type === 'ripple' ? _rippleFlatQuat.clone() : camera.quaternion.clone(),
-    scaleVec,
-    floor,
-    life: 1.0,
-    baseScale: scale,
-    seed,
-    intensity,
-    opacity
-  });
+  let pt = particleFreeList.pop();
+  if (pt) {
+    pt.type = type;
+    pt.poolKey = poolKey;
+    pt.houseIndex = resolvedHouseIdx;
+    pt.pos.copy(pos);
+    if (type === 'ripple') pt.vel.set(0, 0, 0);
+    else pt.vel.copy(vel);
+    pt.quat.copy(type === 'ripple' ? _rippleFlatQuat : camera.quaternion);
+    pt.scaleVec.set(sx, sy, 1);
+    pt.floor = floor;
+    pt.life = 1.0;
+    pt.baseScale = scale;
+    pt.seed = seed;
+    pt.intensity = intensity;
+    pt.opacity = opacity;
+  } else {
+    pt = {
+      type,
+      poolKey,
+      houseIndex: resolvedHouseIdx,
+      pos: pos.clone(),
+      vel: type === 'ripple' ? new THREE.Vector3() : vel.clone(),
+      quat: (type === 'ripple' ? _rippleFlatQuat : camera.quaternion).clone(),
+      scaleVec: new THREE.Vector3(sx, sy, 1),
+      floor,
+      life: 1.0,
+      baseScale: scale,
+      seed,
+      intensity,
+      opacity
+    };
+  }
+  particles.push(pt);
 }
 
 // Tool State & Multi-Touch Input
@@ -4221,42 +4236,68 @@ function startDeathmatchRestart(options = {}) {
   showDisasterHint(`☠️ Deathmatch #${activeDeathmatch.matchNumber} — First to ${activeDeathmatch.killLimit} kills!`, 2000);
 }
 
+let _dmCachedBlocks = [];
+let _dmCachedWins = [];
+let _dmSnapshotTick = 0;
+let _dmLastBlockIntactCount = -1;
+let _dmLastWinIntactCount = -1;
+
 function buildDeathmatchEnvSnapshot() {
-  const blocks = [];
+  _dmSnapshotTick++;
+  let intactBlockCount = 0;
   for (let i = 0; i < structuralBlocks.length; i++) {
-    const b = structuralBlocks[i];
-    if (b.destroyed || !b.isLoadBearing) continue;
-    const p = b.origPos ?? b.mesh.position;
-    blocks.push({
-      id: b.id,
-      x: p.x,
-      y: p.y,
-      z: p.z,
-      w: b.size ? b.size[0] : b.width,
-      h: b.size ? b.size[1] : b.height,
-      d: b.size ? b.size[2] : b.depth,
-      floor: b.floor,
-      houseIndex: b.houseIndex,
-      isLoadBearing: b.isLoadBearing,
-      hp: b.hp,
-      destroyed: false
-    });
+    if (!structuralBlocks[i].destroyed && structuralBlocks[i].isLoadBearing) intactBlockCount++;
+  }
+  if (intactBlockCount !== _dmLastBlockIntactCount || (_dmSnapshotTick & 7) === 0) {
+    _dmLastBlockIntactCount = intactBlockCount;
+    const blocks = [];
+    for (let i = 0; i < structuralBlocks.length; i++) {
+      const b = structuralBlocks[i];
+      if (b.destroyed || !b.isLoadBearing) continue;
+      const p = b.origPos ?? b.mesh.position;
+      blocks.push({
+        id: b.id,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        w: b.size ? b.size[0] : b.width,
+        h: b.size ? b.size[1] : b.height,
+        d: b.size ? b.size[2] : b.depth,
+        floor: b.floor,
+        houseIndex: b.houseIndex,
+        isLoadBearing: b.isLoadBearing,
+        hp: b.hp,
+        destroyed: false
+      });
+    }
+    _dmCachedBlocks = blocks;
   }
 
-  const wins = [];
+  let intactWinCount = 0;
   for (let i = 0; i < windows.length; i++) {
-    const w = windows[i];
-    if (w.broken) continue;
-    wins.push({
-      id: i,
-      x: w.group.position.x,
-      y: w.group.position.y,
-      z: w.group.position.z,
-      floor: w.floor,
-      houseIndex: w.houseIndex,
-      broken: false
-    });
+    if (!windows[i].broken) intactWinCount++;
   }
+  if (intactWinCount !== _dmLastWinIntactCount) {
+    _dmLastWinIntactCount = intactWinCount;
+    const wins = [];
+    for (let i = 0; i < windows.length; i++) {
+      const w = windows[i];
+      if (w.broken) continue;
+      wins.push({
+        id: i,
+        x: w.group.position.x,
+        y: w.group.position.y,
+        z: w.group.position.z,
+        floor: w.floor,
+        houseIndex: w.houseIndex,
+        broken: false
+      });
+    }
+    _dmCachedWins = wins;
+  }
+
+  const blocks = _dmCachedBlocks;
+  const wins = _dmCachedWins;
 
   const props = [];
   const fires = [];
@@ -8897,9 +8938,10 @@ function stepSimulation(dt, elapsed) {
 
     if (p.life <= 0) {
       particleTypeCounts[p.poolKey]--;
-      // O(1) swap-remove instead of O(N) Array.splice
+      // O(1) swap-remove + recycle into free list for zero-GC steady-state particle pools
       particles[i] = particles[particles.length - 1];
       particles.pop();
+      if (particleFreeList.length < 2200) particleFreeList.push(p);
       continue;
     }
 
@@ -9010,7 +9052,7 @@ function updateAdaptiveQuality(dt) {
   _adaptiveCooldown -= dt;
   if (_adaptiveCooldown > 0) return;
 
-  const baseDpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.35 : 2);
+  const baseDpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.35 : 1.5);
   let nextScale = _adaptiveScale;
   if (_avgFrameMs > 24.5 && _adaptiveScale > 0.72) {
     nextScale = _adaptiveScale > 0.9 ? 0.85 : 0.72;
@@ -9028,6 +9070,7 @@ function updateAdaptiveQuality(dt) {
   }
 }
 
+let _shadowFrameCounter = 0;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -9037,6 +9080,12 @@ function animate() {
     return;
   }
   updateAdaptiveQuality(dt);
+  // Adaptive directional shadow map throttling (1x at full FPS, 1/2x under load, 1/3x under heavy load)
+  _shadowFrameCounter++;
+  const shadowStride = _adaptiveScale < 0.8 ? 3 : (_adaptiveScale < 0.95 ? 2 : 1);
+  if ((_shadowFrameCounter % shadowStride) === 0) {
+    renderer.shadowMap.needsUpdate = true;
+  }
   const elapsed = clock.elapsedTime;
   stepSimulation(dt, elapsed);
   cinematicPass.uniforms.uTime.value = elapsed;
