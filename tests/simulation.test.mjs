@@ -3613,6 +3613,42 @@ test('EngineWorld manages priority systems, prefabs/entities, event bus, hitstop
   assert.equal(world.elapsed, 0);
 });
 
+test('Normal bullets (pistol, assault rifle, sniper) cannot tear down structural walls or floors', () => {
+  for (const gunType of [WEAPON_TYPES.PISTOL, WEAPON_TYPES.ASSAULT_RIFLE, WEAPON_TYPES.SNIPER_RIFLE]) {
+    assert.equal(WEAPON_SPECS[gunType].wallDamage, 0, `${gunType} must not deal structural wall/floor damage`);
+
+    const dm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
+    joinDeathmatchAsFighter(dm, 0);
+    const f0 = dm.fighters[0];
+    const f1 = dm.fighters[1];
+    const gun = spawnDeathmatchWeapon(dm, gunType, f0.x, -0.18, f0.z);
+    gun.heldBy = f0.id;
+    f0.weapon = gun;
+    f0.x = 2.0; f0.z = 5.6; f0.y = -0.18; f0.yaw = Math.PI * 0.5;
+    f1.x = -25.0; f1.z = 5.6; f1.y = -0.18;
+
+    const wallBlock = { id: 'wall_test', x: 6.0, y: 1.4, z: 5.6, w: 0.4, h: 2.8, d: 4.0, floor: 0, isLoadBearing: true, hp: 1.0, destroyed: false };
+    const wallEnv = {
+      getGroundY: () => -0.18,
+      getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+      getTempAt: () => 22,
+      blocks: [wallBlock],
+      windows: [],
+      props: [],
+      hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+    };
+
+    setDeathmatchPlayerInput(dm, { fire: true, yaw: Math.PI * 0.5, pitch: 0 });
+    for (let i = 0; i < 60; i++) {
+      f0.weaponCooldown = 0;
+      stepDeathmatch(dm, 0.03, wallEnv);
+    }
+
+    assert.equal(wallBlock.destroyed, false, `${gunType} bullets must never destroy a structural wall/floor`);
+    assert.equal(wallBlock.hp, 1.0, `${gunType} bullets must leave structural wall HP intact`);
+  }
+});
+
 
 
 
