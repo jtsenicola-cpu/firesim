@@ -23,7 +23,7 @@ export function createRendererRig({
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  const initDpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.5);
+  const initDpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.15);
   renderer.setPixelRatio(initDpr);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -69,13 +69,13 @@ export function createRendererRig({
   });
   pmremGenerator.dispose();
 
-  // True HDR HalfFloat + 2x MSAA + Half-Res Bloom Post-Processing Pipeline (high FPS, crisp visuals)
+  // True HDR HalfFloat + Half-Res Bloom Post-Processing Pipeline (high FPS on both desktop & mobile)
   const composerTarget = new THREE.WebGLRenderTarget(
     Math.max(1, Math.floor(window.innerWidth * initDpr)),
     Math.max(1, Math.floor(window.innerHeight * initDpr)),
     {
       type: THREE.HalfFloatType,
-      samples: isMobileDevice ? 0 : 2
+      samples: 0
     }
   );
   const composer = new EffectComposer(renderer, composerTarget);

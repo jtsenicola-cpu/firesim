@@ -177,7 +177,7 @@ window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
   }
-  const dpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.5);
+  const dpr = Math.min(window.devicePixelRatio, isMobileViewport() ? 1.35 : 1.15);
   renderer.setPixelRatio(dpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   composer.setPixelRatio(dpr);
@@ -807,8 +807,8 @@ const outdoorWater = new FloorWaterSystem(
   OUTDOOR_WATER_OFFSET_X,
   OUTDOOR_WATER_OFFSET_Z,
   {
-    nx: isMobileDevice ? 84 : 120,
-    nz: isMobileDevice ? 40 : 56,
+    nx: isMobileDevice ? 84 : 96,
+    nz: isMobileDevice ? 40 : 44,
     showSkirts: false,
     hasStairwell: false,
     reliefAmp: 0.0075,
@@ -888,7 +888,7 @@ applySurfacePhysicsShader(walkwayMat, outdoorWetOpts);
 applySurfacePhysicsShader(road.material, outdoorWetOpts);
 const audio = new FireAudioEngine();
 
-const particleSystem = new ParticleSystem(scene, { maxActive: isMobileDevice ? 650 : 1100 });
+const particleSystem = new ParticleSystem(scene, { maxActive: isMobileDevice ? 650 : 850 });
 const debrisShards = [];
 const rubbleChunks = [];
 const timberChunks = [];
@@ -9113,19 +9113,19 @@ function updateAdaptiveQuality(dt) {
   _adaptiveCooldown -= dt;
   if (_adaptiveCooldown > 0) return;
 
-  const baseDpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.35 : 1.5);
+  const baseDpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.35 : 1.15);
   let nextScale = _adaptiveScale;
-  if (_avgFrameMs > 24.5 && _adaptiveScale > 0.72) {
-    nextScale = _adaptiveScale > 0.9 ? 0.85 : 0.72;
-    _adaptiveCooldown = 1.6;
-  } else if (_avgFrameMs < 15.0 && _adaptiveScale < 1.0) {
-    nextScale = _adaptiveScale < 0.8 ? 0.85 : 1.0;
+  if (_avgFrameMs > 20.5 && _adaptiveScale > 0.62) {
+    nextScale = _adaptiveScale > 0.9 ? 0.85 : (_adaptiveScale > 0.75 ? 0.72 : 0.62);
+    _adaptiveCooldown = 1.4;
+  } else if (_avgFrameMs < 14.5 && _adaptiveScale < 1.0) {
+    nextScale = _adaptiveScale < 0.7 ? 0.72 : (_adaptiveScale < 0.8 ? 0.85 : 1.0);
     _adaptiveCooldown = 2.6;
   }
   if (nextScale !== _adaptiveScale) {
     _adaptiveScale = nextScale;
-    _adaptiveFxScale = nextScale < 0.8 ? 0.62 : (nextScale < 0.95 ? 0.82 : 1.0);
-    const targetDpr = Math.max(0.75, baseDpr * _adaptiveScale);
+    _adaptiveFxScale = nextScale < 0.7 ? 0.55 : (nextScale < 0.8 ? 0.68 : (nextScale < 0.95 ? 0.84 : 1.0));
+    const targetDpr = Math.max(0.65, baseDpr * _adaptiveScale);
     renderer.setPixelRatio(targetDpr);
     composer.setPixelRatio(targetDpr);
   }
