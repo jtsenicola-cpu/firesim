@@ -4142,6 +4142,138 @@ function launchGravityProp(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
   return proj;
 }
 
+/**
+ * Shared continuous stream-weapon step (Flamethrower & Watergun) used by both
+ * human players and AI fighters. Returns true if the weapon ran dry and was dropped.
+ */
+function stepStreamWeaponFire(match, f, w, spec, nx, ny, nz, sdx, sdy, sdz, dt, env, events) {
+  w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
+  const rayRes = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, spec.range, env);
+  let streamDist = rayRes.dist;
+  let hitAny = false;
+  let primaryHitId = null;
+
+  for (let fi = 0; fi < match.fighters.length; fi++) {
+    const cand = match.fighters[fi];
+    if (!cand || cand.id === f.id || cand.state === 'ko' || cand.state === 'grabbed') continue;
+    const toX = cand.x - nx;
+    const toY = (cand.y + 0.95) - ny;
+    const toZ = cand.z - nz;
+    const proj = toX * sdx + toY * sdy + toZ * sdz;
+    if (proj <= 0.15 || proj > rayRes.dist + 0.35) continue;
+    const cx = nx + sdx * proj;
+    const cy = ny + sdy * proj;
+    const cz = nz + sdz * proj;
+    const perpD = Math.hypot(cand.x - cx, cand.z - cz);
+    if (perpD <= spec.coneRadius && Math.abs((cand.y + 0.95) - cy) <= 1.35) {
+      hitAny = true;
+      if (primaryHitId == null) primaryHitId = cand.id;
+      streamDist = Math.min(streamDist, proj);
+
+      if (!f._burstHitCounted) {
+        f._burstHitCounted = true;
+        f.weaponHitsLanded++;
+        match.stats.weaponHits[w.type] = (match.stats.weaponHits[w.type] || 0) + 1;
+      }
+
+      if (w.type === WEAPON_TYPES.FLAMETHROWER) {
+        applyDamage(match, cand, f, spec.dps * dt, events, 'Flamethrower', w.type);
+        if (cand.wetTimer > 0) {
+          cand.wetTimer = Math.max(0, cand.wetTimer - dt * 4.5);
+        } else {
+          const wasBurning = cand.burnTimer > 0;
+          cand.burnTimer = Math.max(cand.burnTimer, 4.8);
+          if (!wasBurning) {
+            match.stats.totalEnvHits++;
+            f.envHitsLanded++;
+            events.push({ type: 'fire_ignite', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+            setCommentary(match, events, `🔥 ${f.name} roasted ${cand.name} with the Flamethrower!`, f.id, 'fire');
+          }
+        }
+      } else {
+        applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Splash', w.type);
+        cand.wetTimer = Math.max(cand.wetTimer, 3.2);
+        if (cand.burnTimer > 0) {
+          cand.burnTimer = Math.max(0, cand.burnTimer - dt * 5.5);
+          if (cand.burnTimer === 0) {
+            events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+            setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+          }
+        }
+      }
+      cand.vx += sdx * spec.knockback * dt;
+      cand.vz += sdz * spec.knockback * dt;
+    }
+  }
+
+  if (!hitAny) {
+    f.hydroPressureTime = Math.max(0, f.hydroPressureTime - dt * 0.5);
+  }
+
+  const endX = nx + sdx * streamDist;
+  const endY = ny + sdy * streamDist;
+  const endZ = nz + sdz * streamDist;
+
+  if (w.type === WEAPON_TYPES.FLAMETHROWER && f._flamerFirePoolCooldown <= 0) {
+    f._flamerFirePoolCooldown = 0.45;
+    const gy = typeof env.getGroundY === 'function' ? env.getGroundY(endX, endY + 0.4, endZ) : -0.18;
+    spawnDeathmatchFire(match, endX, gy, endZ, {
+      radius: 1.55,
+      intensity: 1.0,
+      ttl: 6.5,
+      ownerId: f.id
+    });
+  } else if (w.type === WEAPON_TYPES.WATERGUN && Array.isArray(match.fireHazards)) {
+    for (let fhi = match.fireHazards.length - 1; fhi >= 0; fhi--) {
+      const fh = match.fireHazards[fhi];
+      if (dist2D(endX, endZ, fh.x, fh.z) <= (fh.radius ?? 1.75) + 1.2) {
+        if (fh.permanent) {
+          fh.intensity = Math.max(0.25, fh.intensity - dt * 1.4);
+        } else {
+          fh.ttl -= dt * 8.0;
+          if (fh.ttl <= 0) {
+            events.push({ type: 'water_extinguish', fighterId: f.id, x: fh.x, y: fh.y + 0.5, z: fh.z });
+            match.fireHazards.splice(fhi, 1);
+          }
+        }
+      }
+    }
+  }
+
+  f.firingWeapon = true;
+  f.weaponAimX = endX;
+  f.weaponAimY = endY;
+  f.weaponAimZ = endZ;
+
+  events.push({
+    type: 'weapon_stream',
+    fighterId: f.id,
+    targetId: primaryHitId,
+    weaponId: w.id,
+    weaponType: w.type,
+    x: nx,
+    y: ny,
+    z: nz,
+    endX,
+    endY,
+    endZ,
+    dirX: sdx,
+    dirY: sdy,
+    dirZ: sdz,
+    hitFighter: hitAny,
+    hitWall: rayRes.hitWall,
+    dt
+  });
+
+  if (w.ammo <= 0) {
+    const emptyName = w.name;
+    dropFighterWeapon(match, f, events, 0.75);
+    setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+    return true;
+  }
+  return false;
+}
+
 function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
   if (!match.playerInput) match.playerInput = createDefaultPlayerInput();
   const inp = match.playerInput;
@@ -4665,132 +4797,7 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     if (wantFire || wantGravityPull) {
       f.spawnProtection = 0;
       if (spec.kind === 'stream') {
-        // Continuous Flamethrower / Watergun stream
-        w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
-        const rayRes = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, spec.range, env);
-        let streamDist = rayRes.dist;
-        let hitAny = false;
-        let primaryHitId = null;
-
-        for (let fi = 0; fi < match.fighters.length; fi++) {
-          const cand = match.fighters[fi];
-          if (!cand || cand.id === f.id || cand.state === 'ko' || cand.state === 'grabbed') continue;
-          const toX = cand.x - nx;
-          const toY = (cand.y + 0.95) - ny;
-          const toZ = cand.z - nz;
-          const proj = toX * sdx + toY * sdy + toZ * sdz;
-          if (proj <= 0.15 || proj > rayRes.dist + 0.35) continue;
-          const cx = nx + sdx * proj;
-          const cy = ny + sdy * proj;
-          const cz = nz + sdz * proj;
-          const perpD = Math.hypot(cand.x - cx, cand.z - cz);
-          if (perpD <= spec.coneRadius && Math.abs((cand.y + 0.95) - cy) <= 1.35) {
-            hitAny = true;
-            if (primaryHitId == null) primaryHitId = cand.id;
-            streamDist = Math.min(streamDist, proj);
-
-            if (!f._burstHitCounted) {
-              f._burstHitCounted = true;
-              f.weaponHitsLanded++;
-              match.stats.weaponHits[w.type] = (match.stats.weaponHits[w.type] || 0) + 1;
-            }
-
-            if (w.type === WEAPON_TYPES.FLAMETHROWER) {
-              applyDamage(match, cand, f, spec.dps * dt, events, 'Flamethrower', w.type);
-              if (cand.wetTimer > 0) {
-                cand.wetTimer = Math.max(0, cand.wetTimer - dt * 4.5);
-              } else {
-                const wasBurning = cand.burnTimer > 0;
-                cand.burnTimer = Math.max(cand.burnTimer, 4.8);
-                if (!wasBurning) {
-                  match.stats.totalEnvHits++;
-                  f.envHitsLanded++;
-                  events.push({ type: 'fire_ignite', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                  setCommentary(match, events, `🔥 ${f.name} roasted ${cand.name} with the Flamethrower!`, f.id, 'fire');
-                }
-              }
-              cand.vx += sdx * spec.knockback * dt;
-              cand.vz += sdz * spec.knockback * dt;
-            } else {
-              applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Splash', w.type);
-              cand.wetTimer = Math.max(cand.wetTimer, 3.2);
-              if (cand.burnTimer > 0) {
-                cand.burnTimer = Math.max(0, cand.burnTimer - dt * 5.5);
-                if (cand.burnTimer === 0) {
-                  events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                  setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
-                }
-              }
-              cand.vx += sdx * spec.knockback * dt;
-              cand.vz += sdz * spec.knockback * dt;
-            }
-          }
-        }
-
-        if (!hitAny) {
-          f.hydroPressureTime = Math.max(0, f.hydroPressureTime - dt * 0.5);
-        }
-
-        const endX = nx + sdx * streamDist;
-        const endY = ny + sdy * streamDist;
-        const endZ = nz + sdz * streamDist;
-
-        if (w.type === WEAPON_TYPES.FLAMETHROWER && f._flamerFirePoolCooldown <= 0) {
-          f._flamerFirePoolCooldown = 0.45;
-          const gy = typeof env.getGroundY === 'function' ? env.getGroundY(endX, endY + 0.4, endZ) : -0.18;
-          spawnDeathmatchFire(match, endX, gy, endZ, {
-            radius: 1.55,
-            intensity: 1.0,
-            ttl: 6.5,
-            ownerId: f.id
-          });
-        } else if (w.type === WEAPON_TYPES.WATERGUN && Array.isArray(match.fireHazards)) {
-          for (let fhi = match.fireHazards.length - 1; fhi >= 0; fhi--) {
-            const fh = match.fireHazards[fhi];
-            if (dist2D(endX, endZ, fh.x, fh.z) <= (fh.radius ?? 1.75) + 1.2) {
-              if (fh.permanent) {
-                fh.intensity = Math.max(0.25, fh.intensity - dt * 1.4);
-              } else {
-                fh.ttl -= dt * 8.0;
-                if (fh.ttl <= 0) {
-                  events.push({ type: 'water_extinguish', fighterId: f.id, x: fh.x, y: fh.y + 0.5, z: fh.z });
-                  match.fireHazards.splice(fhi, 1);
-                }
-              }
-            }
-          }
-        }
-
-        f.firingWeapon = true;
-        f.weaponAimX = endX;
-        f.weaponAimY = endY;
-        f.weaponAimZ = endZ;
-
-        events.push({
-          type: 'weapon_stream',
-          fighterId: f.id,
-          targetId: primaryHitId,
-          weaponId: w.id,
-          weaponType: w.type,
-          x: nx,
-          y: ny,
-          z: nz,
-          endX,
-          endY,
-          endZ,
-          dirX: sdx,
-          dirY: sdy,
-          dirZ: sdz,
-          hitFighter: hitAny,
-          hitWall: rayRes.hitWall,
-          dt
-        });
-
-        if (w.ammo <= 0) {
-          const emptyName = w.name;
-          dropFighterWeapon(match, f, events, 0.75);
-          setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
-        }
+        stepStreamWeaponFire(match, f, w, spec, nx, ny, nz, sdx, sdy, sdz, dt, env, events);
       } else if (spec.kind === 'hitscan') {
         if (f.weaponCooldown <= 0) {
           fireHitscanWeapon(match, f, nearestOpp, w, spec, nx, ny, nz, sdx, sdy, sdz, env, events);
@@ -5715,133 +5722,9 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.weaponNozzleZ = nz;
 
         if (spec.kind === 'stream') {
-          // Continuous Flamethrower / Watergun stream
-          w.ammo = Math.max(0, w.ammo - spec.drainRate * dt);
-          const rayRes = computeWeaponRayEnd(nx, ny, nz, sdx, sdy, sdz, spec.range, env);
-          let streamDist = rayRes.dist;
-          let hitAny = false;
-          let primaryHitId = null;
-
-          for (let fi = 0; fi < match.fighters.length; fi++) {
-            const cand = match.fighters[fi];
-            if (!cand || cand.id === f.id || cand.state === 'ko' || cand.state === 'grabbed') continue;
-            const toX = cand.x - nx;
-            const toY = (cand.y + 0.95) - ny;
-            const toZ = cand.z - nz;
-            const proj = toX * sdx + toY * sdy + toZ * sdz;
-            if (proj <= 0.15 || proj > rayRes.dist + 0.35) continue;
-            const cx = nx + sdx * proj;
-            const cy = ny + sdy * proj;
-            const cz = nz + sdz * proj;
-            const perpD = Math.hypot(cand.x - cx, cand.z - cz);
-            if (perpD <= spec.coneRadius && Math.abs((cand.y + 0.95) - cy) <= 1.35) {
-              hitAny = true;
-              if (primaryHitId == null) primaryHitId = cand.id;
-              streamDist = Math.min(streamDist, proj);
-
-              if (!f._burstHitCounted) {
-                f._burstHitCounted = true;
-                f.weaponHitsLanded++;
-                match.stats.weaponHits[w.type] = (match.stats.weaponHits[w.type] || 0) + 1;
-              }
-
-              if (w.type === WEAPON_TYPES.FLAMETHROWER) {
-                applyDamage(match, cand, f, spec.dps * dt, events, 'Flamethrower', w.type);
-                if (cand.wetTimer > 0) {
-                  cand.wetTimer = Math.max(0, cand.wetTimer - dt * 4.5);
-                } else {
-                  const wasBurning = cand.burnTimer > 0;
-                  cand.burnTimer = Math.max(cand.burnTimer, 4.8);
-                  if (!wasBurning) {
-                    match.stats.totalEnvHits++;
-                    f.envHitsLanded++;
-                    events.push({ type: 'fire_ignite', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                    setCommentary(match, events, `🔥 ${f.name} roasted ${cand.name} with the Flamethrower!`, f.id, 'fire');
-                  }
-                }
-                cand.vx += sdx * spec.knockback * dt;
-                cand.vz += sdz * spec.knockback * dt;
-              } else {
-                applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Splash', w.type);
-                cand.wetTimer = Math.max(cand.wetTimer, 3.2);
-                if (cand.burnTimer > 0) {
-                  cand.burnTimer = Math.max(0, cand.burnTimer - dt * 5.5);
-                  if (cand.burnTimer === 0) {
-                    events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                    setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
-                  }
-                }
-                cand.vx += sdx * spec.knockback * dt;
-                cand.vz += sdz * spec.knockback * dt;
-              }
-            }
-          }
-
-          if (!hitAny) {
-            f.hydroPressureTime = Math.max(0, f.hydroPressureTime - dt * 0.5);
-          }
-
-          const endX = nx + sdx * streamDist;
-          const endY = ny + sdy * streamDist;
-          const endZ = nz + sdz * streamDist;
-
-          // Flamethrower leaves lingering burning fuel pools; Watergun extinguishes ground fires
-          if (w.type === WEAPON_TYPES.FLAMETHROWER && f._flamerFirePoolCooldown <= 0) {
-            f._flamerFirePoolCooldown = 0.45;
-            const gy = typeof env.getGroundY === 'function' ? env.getGroundY(endX, endY + 0.4, endZ) : -0.18;
-            spawnDeathmatchFire(match, endX, gy, endZ, {
-              radius: 1.55,
-              intensity: 1.0,
-              ttl: 6.5,
-              ownerId: f.id
-            });
-          } else if (w.type === WEAPON_TYPES.WATERGUN && Array.isArray(match.fireHazards)) {
-            for (let fhi = match.fireHazards.length - 1; fhi >= 0; fhi--) {
-              const fh = match.fireHazards[fhi];
-              if (dist2D(endX, endZ, fh.x, fh.z) <= (fh.radius ?? 1.75) + 1.2) {
-                if (fh.permanent) {
-                  fh.intensity = Math.max(0.25, fh.intensity - dt * 1.4);
-                } else {
-                  fh.ttl -= dt * 8.0;
-                  if (fh.ttl <= 0) {
-                    events.push({ type: 'water_extinguish', fighterId: f.id, x: fh.x, y: fh.y + 0.5, z: fh.z });
-                    match.fireHazards.splice(fhi, 1);
-                  }
-                }
-              }
-            }
-          }
-
-          f.firingWeapon = true;
-          f.weaponAimX = endX;
-          f.weaponAimY = endY;
-          f.weaponAimZ = endZ;
           f.actionLabel = `${spec.icon} ${spec.shortName}`;
-
-          events.push({
-            type: 'weapon_stream',
-            fighterId: f.id,
-            targetId: primaryHitId,
-            weaponId: w.id,
-            weaponType: w.type,
-            x: nx,
-            y: ny,
-            z: nz,
-            endX,
-            endY,
-            endZ,
-            dirX: sdx,
-            dirY: sdy,
-            dirZ: sdz,
-            hitFighter: hitAny,
-            hitWall: rayRes.hitWall,
-            dt
-          });
-
-          if (w.ammo <= 0) {
-            const emptyName = w.name;
-            dropFighterWeapon(match, f, events, 0.75);
-            setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran dry!`, f.id, 'weapon');
+          const ranDry = stepStreamWeaponFire(match, f, w, spec, nx, ny, nz, sdx, sdy, sdz, dt, env, events);
+          if (ranDry) {
             f.state = 'approach';
             f.stateTimer = 0;
           } else if (f.weaponFireTimer >= spec.burstDuration || horizDist > spec.range + 1.8) {

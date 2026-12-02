@@ -1478,14 +1478,16 @@ test('meteor descends diagonally, impacts target with crater vaporization, blast
 
 test('mobile HUD includes Flash Flood, Earthquake, and Meteor Strike buttons with responsive touch optimization', () => {
   const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  const css = fs.readFileSync(path.resolve('styles.css'), 'utf8');
   assert.ok(html.includes('id="btn-flood"'), 'Missing Flash Flood button');
   assert.ok(html.includes('id="btn-quake"'), 'Missing Earthquake button');
   assert.ok(html.includes('id="btn-meteor"'), 'Missing Meteor Strike button');
   assert.ok(html.includes('id="disaster-bar"'), 'Missing dedicated disaster bar container');
   assert.ok(html.includes('viewport-fit=cover'), 'Missing safe-area viewport-fit=cover meta');
-  assert.ok(html.includes('touch-action: manipulation'), 'Buttons should disable double-tap zoom delay on mobile');
-  assert.ok(html.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), 'Mobile disaster bar should use 4-column no-scroll grid');
-  assert.ok(html.includes('min-height: 48px'), 'Mobile disaster buttons must meet >=44px touch target sizing');
+  assert.ok(html.includes('styles.css'), 'index.html should link external styles.css');
+  assert.ok(css.includes('touch-action: manipulation'), 'Buttons should disable double-tap zoom delay on mobile');
+  assert.ok(css.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'), 'Mobile disaster bar should use 4-column no-scroll grid');
+  assert.ok(css.includes('min-height: 48px'), 'Mobile disaster buttons must meet >=44px touch target sizing');
 });
 
 test('WaterGrid tracks evaporative volume, advects foam with flow, and idles cleanly when dry', () => {
@@ -1877,7 +1879,8 @@ test('game modes define Sandbox and Deathmatch with 30-kill objective and HUD sc
   assert.ok(html.includes('id="btn-dm-restart"'), 'Missing Deathmatch restart button');
   assert.ok(html.includes('id="btn-dm-follow"'), 'Missing Deathmatch follow-cam button');
   assert.ok(html.includes('id="btn-dm-toggle-leaderboard"'), 'Missing Deathmatch hide/show leaderboard button');
-  assert.ok(html.includes('#dm-hud.leaderboard-hidden'), 'Missing collapsed leaderboard styles in index.html');
+  const css = fs.readFileSync(path.resolve('styles.css'), 'utf8');
+  assert.ok(css.includes('#dm-hud.leaderboard-hidden'), 'Missing collapsed leaderboard styles in styles.css');
   const mainSrc = fs.readFileSync(path.resolve('main.js'), 'utf8');
   assert.ok(mainSrc.includes("document.getElementById('btn-dm-toggle-leaderboard')"), 'main.js must bind Deathmatch leaderboard toggle button');
   assert.ok(mainSrc.includes('function setDeathmatchLeaderboardHidden('), 'main.js must define setDeathmatchLeaderboardHidden');
