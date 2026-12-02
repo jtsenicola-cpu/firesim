@@ -705,6 +705,15 @@ export function createFighter(config, spawn = {}) {
     coverUses: 0,
     peekShotsFired: 0,
 
+    // Apex/Titanfall movement tech: Momentum Slope Slide & Dynamic Vault/Mantle
+    slideTimer: 0,
+    slideCooldown: 0,
+    slideDirX: 0,
+    slideDirZ: 1,
+    slideSpeed: 0,
+    vaultCooldown: 0,
+    vaultData: null,
+
     targetFighterId: null,
     grabbedBy: null,
     grapplingTarget: null,
@@ -3506,6 +3515,25 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
         fighter.vy = Math.max(fighter.vy * 0.45, 2.0);
       }
     } else {
+      // AI parkour: smoothly vault over low street cover & barriers (never clipping into full building footprints!)
+      if (
+        !fighter.isPlayer &&
+        fighter.grounded &&
+        fighter.vaultCooldown <= 0 &&
+        !fighter.heldProp &&
+        fighter.state !== 'ko' &&
+        fighter.state !== 'in_cover' &&
+        ob.category !== 'building' &&
+        (ob.w ?? 1) < 4.5 &&
+        (ob.d ?? 1) < 4.5 &&
+        maxY <= fighter.y + 1.65 &&
+        maxY >= fighter.y + 0.45 &&
+        speed > 2.4
+      ) {
+        if (tryStartVault(fighter, fighter.vx, fighter.vz, env, match, events)) {
+          return;
+        }
+      }
       if (penX < penZ) {
         const sgn = dx >= 0 ? 1 : -1;
         fighter.x = ob.x + sgn * halfW;
@@ -4646,6 +4674,237 @@ function stepStreamWeaponFire(match, f, w, spec, nx, ny, nz, sdx, sdy, sdz, dt, 
   return false;
 }
 
+export function findVaultableLedge(fighter, dirX, dirZ, env = {}, match = null) {
+  if (!fighter || fighter.swimming) return null;
+  const len = Math.hypot(dirX, dirZ);
+  const dx = len > 1e-4 ? dirX / len : Math.sin(fighter.yaw || 0);
+  const dz = len > 1e-4 ? dirZ / len : Math.cos(fighter.yaw || 0);
+
+  const probeX = fighter.x + dx * 0.95;
+  const probeZ = fighter.z + dz * 0.95;
+  const minLedgeY = fighter.y + 0.42;
+  const maxLedgeY = fighter.y + 2.38;
+  let best = null;
+
+  const considerBox = (cx, cz, w, d, minY, maxY, name) => {
+    if (maxY < minLedgeY || maxY > maxLedgeY) return;
+    if (minY > fighter.y + 1.35) return;
+    const halfW = w * 0.5 + FIGHTER_RADIUS + 0.32;
+    const halfD = d * 0.5 + FIGHTER_RADIUS + 0.32;
+    if (Math.abs(probeX - cx) > halfW || Math.abs(probeZ - cz) > halfD) return;
+    const dist = Math.hypot(cx - fighter.x, cz - fighter.z);
+    if (!best || dist < best.dist) {
+      // Landing point just on top of the ledge edge in movement direction
+      const landDist = Math.min(1.55, Math.max(0.85, dist * 0.65));
+      best = {
+        name: name || 'Ledge',
+        dist,
+        topY: maxY,
+        endX: clamp(fighter.x + dx * landDist, ARENA_BOUNDS.minX + 0.6, ARENA_BOUNDS.maxX - 0.6),
+        endY: maxY + 0.04,
+        endZ: clamp(fighter.z + dz * landDist, ARENA_BOUNDS.minZ + 0.6, ARENA_BOUNDS.maxZ - 0.6),
+        dirX: dx,
+        dirZ: dz
+      };
+    }
+  };
+
+  const obstacles = env.obstacles || [];
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    if (!ob || ob.destroyed) continue;
+    const minY = ob.minY ?? ((ob.y ?? 1.0) - (ob.h ?? 2.0) * 0.5);
+    const maxY = ob.maxY ?? ((ob.y ?? 1.0) + (ob.h ?? 2.0) * 0.5);
+    considerBox(ob.x, ob.z, ob.w ?? 1.0, ob.d ?? 1.0, minY, maxY, ob.name || 'Cover');
+  }
+
+  const blocks = env.blocks || [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.destroyed || !b.isLoadBearing) continue;
+    const minY = (b.y ?? 1.0) - (b.h ?? 2.0) * 0.5;
+    const maxY = (b.y ?? 1.0) + (b.h ?? 2.0) * 0.5;
+    considerBox(b.x, b.z, b.w ?? 1.0, b.d ?? 0.35, minY, maxY, 'Wall');
+  }
+
+  const vehicles = match?.vehicles || [];
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v || v.destroyed || v.driverId === fighter.id) continue;
+    const maxY = v.y + (v.height ?? 1.75);
+    considerBox(v.x, v.z, v.width ?? 2.0, v.length ?? 4.2, v.y, maxY, v.name || 'Vehicle');
+  }
+
+  return best;
+}
+
+export function tryStartVault(fighter, dirX, dirZ, env, match, events = null) {
+  if (!fighter || fighter.vaultCooldown > 0 || fighter.swimming || fighter.heldProp) return false;
+  const ledge = findVaultableLedge(fighter, dirX, dirZ, env, match);
+  if (!ledge) return false;
+
+  fighter.state = 'vaulting';
+  fighter.stateTimer = 0;
+  fighter.grounded = false;
+  fighter.crouching = false;
+  fighter.firingWeapon = false;
+  fighter.aimingLaser = false;
+  fighter.vaultCooldown = 0.55;
+  fighter.vaultData = {
+    startX: fighter.x,
+    startY: fighter.y,
+    startZ: fighter.z,
+    endX: ledge.endX,
+    endY: ledge.endY,
+    endZ: ledge.endZ,
+    dirX: ledge.dirX,
+    dirZ: ledge.dirZ,
+    duration: 0.30,
+    elapsed: 0,
+    targetName: ledge.name
+  };
+  fighter.actionLabel = fighter.isPlayer ? `🧗 VAULT ${ledge.name.toUpperCase()}` : '🧗 VAULTING';
+  if (events) {
+    events.push({
+      type: 'vault_start',
+      fighterId: fighter.id,
+      x: fighter.x,
+      y: fighter.y,
+      z: fighter.z,
+      targetY: ledge.topY,
+      targetName: ledge.name
+    });
+  }
+  return true;
+}
+
+export function stepFighterVault(fighter, dt) {
+  const vd = fighter.vaultData;
+  if (!vd) {
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+    return false;
+  }
+  vd.elapsed += dt;
+  const t = clamp(vd.elapsed / vd.duration, 0, 1);
+  // Smooth ease-out-cubic horizontally, parabolic lift vertically
+  const ease = 1 - Math.pow(1 - t, 3);
+  const arcLift = Math.sin(t * Math.PI) * 0.38;
+
+  fighter.x = vd.startX + (vd.endX - vd.startX) * ease;
+  fighter.z = vd.startZ + (vd.endZ - vd.startZ) * ease;
+  fighter.y = vd.startY + (vd.endY - vd.startY) * ease + arcLift;
+  fighter.vx = vd.dirX * 5.4;
+  fighter.vz = vd.dirZ * 5.4;
+  fighter.vy = 0;
+  fighter.grounded = false;
+  fighter.actionLabel = fighter.isPlayer ? `🧗 VAULT ${vd.targetName.toUpperCase()}` : '🧗 VAULTING';
+
+  if (t >= 1) {
+    fighter.x = vd.endX;
+    fighter.y = vd.endY;
+    fighter.z = vd.endZ;
+    fighter.vx = vd.dirX * 5.6;
+    fighter.vz = vd.dirZ * 5.6;
+    fighter.vy = 1.2;
+    fighter.grounded = true;
+    fighter.vaultData = null;
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+  }
+  return true;
+}
+
+export function tryStartSlide(fighter, dirX, dirZ, horizSpd, events = null) {
+  if (!fighter || !fighter.grounded || fighter.swimming || fighter.heldProp || fighter.slideCooldown > 0) return false;
+  if (horizSpd < 5.0) return false;
+  const len = Math.hypot(dirX, dirZ);
+  const dx = len > 1e-4 ? dirX / len : Math.sin(fighter.yaw || 0);
+  const dz = len > 1e-4 ? dirZ / len : Math.cos(fighter.yaw || 0);
+
+  const boostSpeed = clamp(horizSpd * 1.38 + 2.4, 9.8, 13.8);
+  fighter.state = 'sliding';
+  fighter.stateTimer = 0;
+  fighter.crouching = true;
+  fighter.slideTimer = 0;
+  fighter.slideDirX = dx;
+  fighter.slideDirZ = dz;
+  fighter.slideSpeed = boostSpeed;
+  fighter.vx = dx * boostSpeed;
+  fighter.vz = dz * boostSpeed;
+  fighter.actionLabel = fighter.isPlayer ? '⚡ SLIDING' : '⚡ TACTICAL SLIDE';
+  if (events) {
+    events.push({
+      type: 'slide_start',
+      fighterId: fighter.id,
+      x: fighter.x,
+      y: fighter.y,
+      z: fighter.z,
+      vx: fighter.vx,
+      vz: fighter.vz
+    });
+  }
+  return true;
+}
+
+export function stepFighterSlide(fighter, dt, env = {}, options = {}) {
+  const { crouchHeld = true, jumpPressed = false } = options;
+  fighter.slideTimer = (fighter.slideTimer || 0) + dt;
+  fighter.crouching = true;
+
+  // Sample Barangay terrain slope along slide direction (downhill accelerates & extends slide!)
+  const eHere = typeof env.getGroundY === 'function'
+    ? env.getGroundY(fighter.x, fighter.y + 0.5, fighter.z)
+    : getBarangayElevation(fighter.x, fighter.z);
+  const eAhead = typeof env.getGroundY === 'function'
+    ? env.getGroundY(fighter.x + fighter.slideDirX * 1.2, fighter.y + 0.5, fighter.z + fighter.slideDirZ * 1.2)
+    : getBarangayElevation(fighter.x + fighter.slideDirX * 1.2, fighter.z + fighter.slideDirZ * 1.2);
+  const slopeGrade = clamp((eAhead - eHere) / 1.2, -0.55, 0.55); // negative = downhill!
+
+  if (slopeGrade < -0.025) {
+    // Downhill momentum boost (Apex Legends hill slide!)
+    fighter.slideSpeed = Math.min(16.2, fighter.slideSpeed + (-slopeGrade) * 18.5 * dt);
+  } else {
+    // Flat/uphill friction drag
+    const drag = 2.6 + Math.max(0, slopeGrade) * 9.5;
+    fighter.slideSpeed *= Math.exp(-drag * dt);
+  }
+
+  fighter.vx = fighter.slideDirX * fighter.slideSpeed;
+  fighter.vz = fighter.slideDirZ * fighter.slideSpeed;
+  fighter.actionLabel = slopeGrade < -0.04 ? '⚡ HILL SLIDE!' : (fighter.isPlayer ? '⚡ SLIDING' : '⚡ TACTICAL SLIDE');
+
+  // Keep sliding fighter hugged to downhill terrain slopes so they stay grounded & can Slide-Jump!
+  if (fighter.vy <= 0.1 && fighter.y - eHere <= 0.45 && fighter.y >= eHere - 0.15) {
+    fighter.y = eHere;
+    fighter.vy = 0;
+    fighter.grounded = true;
+  }
+
+  // Slide-Jump Boost (classic Titanfall / Apex bunny-hop!)
+  if (jumpPressed && fighter.grounded) {
+    const hopBoost = Math.min(16.8, fighter.slideSpeed * 1.12);
+    fighter.vx = fighter.slideDirX * hopBoost;
+    fighter.vz = fighter.slideDirZ * hopBoost;
+    fighter.vy = 8.9;
+    fighter.grounded = false;
+    fighter.crouching = false;
+    fighter.slideCooldown = 0.42;
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+    return false;
+  }
+
+  const maxDur = slopeGrade < -0.03 ? 1.85 : 0.92;
+  if (!fighter.grounded || !crouchHeld || fighter.slideSpeed < 4.1 || fighter.slideTimer >= maxDur) {
+    fighter.slideCooldown = 0.45;
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+    return false;
+  }
+  return true;
+}
+
 function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
   if (!match.playerInput) match.playerInput = createDefaultPlayerInput();
   const inp = match.playerInput;
@@ -4994,8 +5253,13 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     }
   }
 
-  // Normal Player Locomotion (WASD + Sprint + Crouch + Jump)
-  f.crouching = Boolean(inp.crouch) && f.grounded && !f.heldProp;
+  // Player-controlled Dynamic Vault / Mantle arc (skips normal gravity & obstacle push-out)
+  if (f.state === 'vaulting') {
+    stepFighterVault(f, dt);
+    return true;
+  }
+
+  // Normal Player Locomotion (WASD + Sprint + Crouch + Slope Slide + Vault/Mantle + Jump)
   const moveF = clamp(inp.moveForward || 0, -1, 1);
   const moveR = clamp(inp.moveRight || 0, -1, 1);
   let wishX = fwdX * moveF + screenRightX * moveR;
@@ -5006,39 +5270,67 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     wishZ /= wishLen;
   }
 
-  const sprinting = Boolean(inp.sprint) && wishLen > 0.15 && !f.crouching && !f.heldProp && f.stamina > 4;
-  if (sprinting) {
-    f.stamina = Math.max(0, f.stamina - 22.0 * dt);
-  }
-  const baseSpeed = f.swimming
-    ? 4.2
-    : (f.crouching
-      ? 3.7
-      : (f.heldProp ? 5.2 : (sprinting ? 9.1 : 6.9)));
-  const accel = f.swimming ? 8.5 : (f.grounded ? 14.5 : 5.5);
-  f.vx += (wishX * baseSpeed - f.vx) * clamp(dt * accel, 0, 1);
-  f.vz += (wishZ * baseSpeed - f.vz) * clamp(dt * accel, 0, 1);
-  const horizSpd = Math.hypot(f.vx, f.vz);
-  if (f.swimming) {
-    f.animPhase += dt * (4.6 + horizSpd * 1.8);
-    if (jumpPressed) {
-      f.vy = Math.max(f.vy, 5.8);
-      f.grounded = false;
-    }
-    f.state = 'swimming';
-    f.firingWeapon = false;
-    f.aimingLaser = false;
-    f.actionLabel = '🏊 SWIMMING';
-    return false;
-  }
-  if (horizSpd > 0.15) {
-    f.animPhase += dt * (horizSpd * 2.1);
+  const prevHorizSpd = Math.hypot(f.vx, f.vz);
+  // Trigger Apex-style Momentum Slide when pressing Crouch while moving fast/sprinting on ground
+  if (
+    f.state !== 'sliding' &&
+    Boolean(inp.crouch) &&
+    f.grounded &&
+    !f.heldProp &&
+    !f.swimming &&
+    f.slideCooldown <= 0 &&
+    prevHorizSpd >= 5.2
+  ) {
+    const sdx = wishLen > 0.15 ? wishX : f.vx;
+    const sdz = wishLen > 0.15 ? wishZ : f.vz;
+    tryStartSlide(f, sdx, sdz, prevHorizSpd, events);
   }
 
-  // Player Jump (keeps state='approach' so normal jumps don't cause ragdoll knockdown!)
-  if (jumpPressed && f.grounded && !f.crouching) {
-    f.vy = 8.4;
-    f.grounded = false;
+  if (f.state === 'sliding') {
+    stepFighterSlide(f, dt, env, { crouchHeld: Boolean(inp.crouch), jumpPressed });
+  } else {
+    f.crouching = Boolean(inp.crouch) && f.grounded && !f.heldProp;
+    const sprinting = Boolean(inp.sprint) && wishLen > 0.15 && !f.crouching && !f.heldProp && f.stamina > 4;
+    if (sprinting) {
+      f.stamina = Math.max(0, f.stamina - 22.0 * dt);
+    }
+    const baseSpeed = f.swimming
+      ? 4.2
+      : (f.crouching
+        ? 3.7
+        : (f.heldProp ? 5.2 : (sprinting ? 9.1 : 6.9)));
+    const accel = f.swimming ? 8.5 : (f.grounded ? 14.5 : 5.5);
+    f.vx += (wishX * baseSpeed - f.vx) * clamp(dt * accel, 0, 1);
+    f.vz += (wishZ * baseSpeed - f.vz) * clamp(dt * accel, 0, 1);
+    const horizSpd = Math.hypot(f.vx, f.vz);
+    if (f.swimming) {
+      f.animPhase += dt * (4.6 + horizSpd * 1.8);
+      if (jumpPressed) {
+        f.vy = Math.max(f.vy, 5.8);
+        f.grounded = false;
+      }
+      f.state = 'swimming';
+      f.firingWeapon = false;
+      f.aimingLaser = false;
+      f.actionLabel = '🏊 SWIMMING';
+      return false;
+    }
+    if (horizSpd > 0.15) {
+      f.animPhase += dt * (horizSpd * 2.1);
+    }
+
+    // Player Jump OR Dynamic Vault/Mantle onto nearby cover, walls, or Jeepneys!
+    if (jumpPressed && !f.crouching) {
+      const vDirX = wishLen > 0.15 ? wishX : fwdX;
+      const vDirZ = wishLen > 0.15 ? wishZ : fwdZ;
+      if (!f.heldProp && f.vaultCooldown <= 0 && tryStartVault(f, vDirX, vDirZ, env, match, events)) {
+        return true;
+      }
+      if (f.grounded) {
+        f.vy = 8.4;
+        f.grounded = false;
+      }
+    }
   }
 
   // Carrying an environmental prop -> hurl it on Fire or Interact!
@@ -5298,9 +5590,9 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
       f.firingWeapon = true;
     }
 
-    f.actionLabel = f.crouching
-      ? `🎮 🛡️ CROUCH`
-      : `🎮 ${spec.icon} ${spec.shortName}`;
+    f.actionLabel = f.state === 'sliding'
+      ? (f.firingWeapon ? `⚡ SLIDE ${spec.shortName}` : '⚡ SLIDING')
+      : (f.crouching ? `🎮 🛡️ CROUCH` : `🎮 ${spec.icon} ${spec.shortName}`);
   } else {
     if (w && w.ammo <= 0) {
       dropFighterWeapon(match, f, events, 0.7);
@@ -5318,7 +5610,9 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
       f.vz += fwdZ * 2.2;
       return false;
     }
-    f.actionLabel = f.crouching ? '🎮 🛡️ CROUCH' : '🎮 🥊 FISTS';
+    f.actionLabel = f.state === 'sliding'
+      ? '⚡ SLIDING'
+      : (f.crouching ? '🎮 🛡️ CROUCH' : '🎮 🥊 FISTS');
   }
 
   return false;
@@ -5695,8 +5989,10 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       }
     }
     f.repositionCooldown = Math.max(0, (f.repositionCooldown || 0) - dt);
+    f.slideCooldown = Math.max(0, (f.slideCooldown || 0) - dt);
+    f.vaultCooldown = Math.max(0, (f.vaultCooldown || 0) - dt);
     f.inCover = false;
-    f.crouching = false;
+    f.crouching = f.state === 'sliding';
     f.stamina = Math.min(f.maxStamina, f.stamina + 14.5 * dt);
 
     stepFighterEnvironmentalForces(match, f, dt, env, events);
@@ -5708,6 +6004,11 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     if (f.isPlayer && match.playerFighterId === f.id) {
       const skipKinematics = stepPlayerFighter(match, f, opp, dt, env, events);
       if (skipKinematics) continue;
+    } else if (f.state === 'vaulting') {
+      stepFighterVault(f, dt);
+      continue;
+    } else if (f.state === 'sliding') {
+      stepFighterSlide(f, dt, env, { crouchHeld: true, jumpPressed: false });
     } else {
     if (!opp) {
       f.vx *= Math.exp(-6 * dt);
@@ -7069,6 +7370,27 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     } else if (f.z > ARENA_BOUNDS.maxZ) {
       f.z = ARENA_BOUNDS.maxZ;
       f.vz = f.isPlayer ? Math.min(0, f.vz) : -Math.abs(f.vz) * 0.6 - 1.5;
+    }
+
+    // AI tactical downhill slope slide when sprinting downhill under fire or closing distance!
+    if (
+      !f.isPlayer &&
+      f.grounded &&
+      !f.swimming &&
+      !f.heldProp &&
+      f.slideCooldown <= 0 &&
+      (f.state === 'approach' || f.state === 'seek_cover')
+    ) {
+      const aiSpd = Math.hypot(f.vx, f.vz);
+      if (aiSpd >= 5.8) {
+        const dnx = f.vx / aiSpd;
+        const dnz = f.vz / aiSpd;
+        const eNow = getBarangayElevation(f.x, f.z);
+        const eFwd = getBarangayElevation(f.x + dnx * 1.4, f.z + dnz * 1.4);
+        if (eFwd - eNow < -0.10 || (f.underFireTimer > 0.3 && f.state === 'seek_cover' && Math.random() < dt * 2.5)) {
+          tryStartSlide(f, dnx, dnz, aiSpd, events);
+        }
+      }
     }
 
     resolveFighterWallAndEnvCollisions(match, f, opp, env, events);

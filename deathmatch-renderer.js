@@ -883,6 +883,49 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
     rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     rig.leftLeg.hip.rotation.set(-0.18, 0, -0.15);
     rig.rightLeg.hip.rotation.set(0.18, 0, 0.15);
+  } else if (st === 'sliding') {
+    // Apex Legends / Titanfall low momentum slide: leaned-back torso, front leg extended, rear knee tucked, weapon leveled!
+    rig.bodyPivot.position.y = 0.44;
+    rig.bodyPivot.rotation.set(-0.22, 0, -0.18);
+    rig.torsoPivot.rotation.set(-0.34, -0.16, 0.14);
+    rig.headPivot.rotation.set(0.42, 0.14, 0.04);
+    // Front (left) leg extended forward, rear (right) leg tucked sharply under pelvis
+    rig.leftLeg.hip.rotation.set(-1.32, 0, -0.12);
+    rig.leftLeg.knee.rotation.set(0.18, 0, 0);
+    rig.rightLeg.hip.rotation.set(0.35, 0, 0.28);
+    rig.rightLeg.knee.rotation.set(1.88, 0, 0);
+    if (hasWeapon) {
+      rig.rightArm.shoulder.rotation.set(-1.05, -0.1, 0.16);
+      rig.rightArm.elbow.rotation.set(-0.55, 0, 0);
+      rig.leftArm.shoulder.rotation.set(-1.18, 0.42, -0.24);
+      rig.leftArm.elbow.rotation.set(-0.62, 0, 0);
+      rig.weaponAnchor.position.set(0.22, 0.30, 0.34);
+      rig.weaponAnchor.rotation.set(0.28, 0.12, 0);
+    } else {
+      rig.leftArm.shoulder.rotation.set(-0.65, 0, -0.58);
+      rig.leftArm.elbow.rotation.set(-0.55, 0, 0);
+      rig.rightArm.shoulder.rotation.set(0.55, 0, 0.48);
+      rig.rightArm.elbow.rotation.set(-0.75, 0, 0);
+    }
+  } else if (st === 'vaulting') {
+    // Parkour ledge mantle & vault: hand-plant reach -> knee tuck -> clean push-off!
+    const vt = fighter.vaultData ? Math.min(1, (fighter.vaultData.elapsed || 0) / (fighter.vaultData.duration || 0.3)) : 0.5;
+    const tuck = Math.sin(vt * Math.PI);
+    rig.bodyPivot.position.y = 0.88 + tuck * 0.12;
+    rig.torsoPivot.rotation.set(0.52 * (1 - vt * 0.5), 0, -0.12 * tuck);
+    rig.headPivot.rotation.set(-0.34 * (1 - vt * 0.4), 0, 0);
+    rig.leftArm.shoulder.rotation.set(-1.85 + vt * 1.4, 0, -0.35);
+    rig.leftArm.elbow.rotation.set(-0.45 - tuck * 0.5, 0, 0);
+    rig.rightArm.shoulder.rotation.set(-1.65 + vt * 1.2, 0, 0.35);
+    rig.rightArm.elbow.rotation.set(-0.55 - tuck * 0.4, 0, 0);
+    rig.leftLeg.hip.rotation.set(-1.35 * tuck - 0.15, 0, -0.22);
+    rig.leftLeg.knee.rotation.set(1.85 * tuck + 0.25, 0, 0);
+    rig.rightLeg.hip.rotation.set(-0.95 * tuck + 0.1, 0, 0.22);
+    rig.rightLeg.knee.rotation.set(1.45 * tuck + 0.2, 0, 0);
+    if (hasWeapon) {
+      rig.weaponAnchor.position.set(0.18, 0.28, -0.18);
+      rig.weaponAnchor.rotation.set(0.25, 0, 0.55);
+    }
   } else if (st === 'in_cover' || (fighter.isPlayer && fighter.crouching && Math.hypot(fighter.vx, fighter.vz) < 0.8 && !fighter.firingWeapon)) {
     // Low tactical crouch behind building/jeepney/CHB cover!
     const breathe = Math.sin(elapsed * 4.5 + fighter.id) * 0.025;
@@ -1151,7 +1194,7 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
     }
 
     // 5. Analytical 2-Bone Hillside Foot IK (drops pelvis slightly & bends uphill knee accurately on slopes)
-    if (fighter.grounded && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower') {
+    if (fighter.grounded && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower' && st !== 'sliding' && st !== 'vaulting') {
       const rightX = Math.cos(fighter.yaw || 0);
       const rightZ = -Math.sin(fighter.yaw || 0);
       const eL = getBarangayElevation(fighter.x - rightX * 0.28, fighter.z - rightZ * 0.28);

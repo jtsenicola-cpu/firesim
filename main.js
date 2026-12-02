@@ -4642,6 +4642,20 @@ function handleDeathmatchEvents(events) {
         distanceScale: sp.distanceScale
       });
       addCameraShake(0.28);
+    } else if (ev.type === 'slide_start') {
+      const pt = new THREE.Vector3(ev.x, ev.y + 0.08, ev.z);
+      spawnDustBurst(pt, 0, 5, 0.75, 1.8);
+      if (playerId != null && playerId === ev.fighterId) {
+        addCameraShake(0.08);
+      }
+      audio.playDebrisImpact(0.32, 'wood');
+    } else if (ev.type === 'vault_start') {
+      const pt = new THREE.Vector3(ev.x, ev.y + 0.4, ev.z);
+      spawnDustBurst(pt, 0, 4, 0.65, 1.5);
+      if (playerId != null && playerId === ev.fighterId) {
+        addCameraShake(0.07);
+      }
+      audio.playDebrisImpact(0.28, 'metal');
     } else if (ev.type === 'fire_ignite') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       for (let k = 0; k < 10; k++) {

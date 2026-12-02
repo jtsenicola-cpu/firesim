@@ -3724,6 +3724,63 @@ test('Driveable Jeepneys/Tricycles, Health Pickups (Medkits), and Shootable Expl
   assert.ok(blastEvs.some((e) => e.type === 'weapon_explosion' && e.name === 'LPG Tank Blast'), 'LPG detonation should emit weapon_explosion');
 });
 
+test('Apex/Titanfall movement tech: Momentum Slope Slide (downhill boost & slide-jump) and Dynamic Vault/Mantle', () => {
+  const dm = createDeathmatchState({ fighterCount: 2, groundY: 0, weapons: [], fireHazards: [] });
+  joinDeathmatchAsFighter(dm, 0);
+  const f0 = dm.fighters[0];
+  const f1 = dm.fighters[1];
+  f0.x = 0; f0.y = 4.0; f0.z = 0; f0.yaw = 0; f0.vx = 0; f0.vz = 7.5; f0.grounded = true;
+  f1.x = 50; f1.y = 0; f1.z = 50; // keep opponent away
+
+  // Sloped downhill terrain along +Z (drops 0.35m per meter forward)
+  const hillEnv = {
+    getGroundY: (_x, _y, z) => Math.max(0, 4.0 - z * 0.35),
+    obstacles: [
+      { id: 'low_wall', name: 'CHB Wall', x: 0, y: 0.7, z: 18.0, w: 3.0, h: 1.4, d: 0.5, minY: 0, maxY: 1.4, destroyed: false }
+    ]
+  };
+
+  // 1. Trigger Momentum Slide by pressing Crouch while moving fast
+  setDeathmatchPlayerInput(dm, { moveForward: 1, sprint: true, crouch: true, yaw: 0 });
+  const slideEvs = stepDeathmatch(dm, 0.03, hillEnv);
+  assert.equal(f0.state, 'sliding', 'Crouching while sprinting should enter sliding state');
+  assert.equal(f0.crouching, true, 'Sliding fighter should keep low crouched hitbox');
+  assert.ok(slideEvs.some((e) => e.type === 'slide_start' && e.fighterId === f0.id), 'Should emit slide_start event');
+  const startSlideSpd = f0.slideSpeed;
+
+  // Step downhill — slide should accelerate on the slope!
+  for (let i = 0; i < 6; i++) {
+    setDeathmatchPlayerInput(dm, { moveForward: 1, crouch: true, yaw: 0 });
+    stepDeathmatch(dm, 0.03, hillEnv);
+  }
+  assert.ok(f0.slideSpeed > startSlideSpd, `Downhill slide should accelerate (start=${startSlideSpd.toFixed(2)}, now=${f0.slideSpeed.toFixed(2)})`);
+
+  // 2. Slide-Jump Boost mid-slide!
+  const preJumpSpd = f0.slideSpeed;
+  setDeathmatchPlayerInput(dm, { crouch: true, jump: true, yaw: 0 });
+  stepDeathmatch(dm, 0.03, hillEnv);
+  assert.equal(f0.grounded, false, 'Slide-jump should launch fighter airborne');
+  assert.ok(f0.vy > 7.5, 'Slide-jump should apply strong upward velocity');
+  assert.ok(Math.hypot(f0.vx, f0.vz) >= preJumpSpd, 'Slide-jump should preserve/boost horizontal momentum');
+
+  // 3. Dynamic Vault/Mantle onto a 1.4m CHB wall ledge
+  f0.state = 'approach';
+  f0.x = 0; f0.y = 0; f0.z = 16.9; f0.vx = 0; f0.vy = 0; f0.vz = 5.0; f0.yaw = 0; f0.grounded = true;
+  f0.vaultCooldown = 0;
+  setDeathmatchPlayerInput(dm, { moveForward: 1, crouch: false, jump: true, yaw: 0 });
+  const vaultEvs = stepDeathmatch(dm, 0.03, hillEnv);
+  assert.equal(f0.state, 'vaulting', 'Jumping near a 1.4m wall should trigger dynamic vault/mantle');
+  assert.ok(vaultEvs.some((e) => e.type === 'vault_start' && e.fighterId === f0.id), 'Should emit vault_start event');
+
+  // Finish the 0.30s vault arc and verify fighter lands on top of the wall (~1.44m)
+  for (let i = 0; i < 12; i++) {
+    setDeathmatchPlayerInput(dm, { moveForward: 1, crouch: false, yaw: 0 });
+    stepDeathmatch(dm, 0.03, hillEnv);
+  }
+  assert.notEqual(f0.state, 'vaulting', 'Vault should complete within ~0.3s');
+  assert.ok(f0.y >= 1.35, `Fighter should mantle onto top of 1.4m wall, got y=${f0.y.toFixed(2)}`);
+});
+
 
 
 
