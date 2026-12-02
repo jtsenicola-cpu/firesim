@@ -1179,39 +1179,58 @@ export function updateFighterRig(rig, fighter, elapsed) {
   }
 }
 
+const _sharedSoftCharGeom = new THREE.PlaneGeometry(2.5, 2.5);
+_sharedSoftCharGeom.rotateX(-Math.PI / 2);
+
+function createSoftCharMaterial(seed = 0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSeed: { value: seed },
+      uIntensity: { value: 1.0 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uSeed;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float ang = atan(p.y, p.x);
+        // Organic irregular scorch silhouette (no geometric circle edge!)
+        float wobble = 1.0 + 0.16 * sin(ang * 3.0 + uSeed) + 0.10 * cos(ang * 5.0 - uSeed * 1.6) + 0.06 * sin(ang * 7.0 + uSeed * 2.3);
+        float r = length(p) / wobble;
+        // Soft Gaussian-like feathered fade to 0 well before quad edge so post-process never draws an outline
+        float charAlpha = exp(-r * r * 3.2) * smoothstep(1.0, 0.25, r) * 0.62;
+        if (charAlpha < 0.006) discard;
+        float warmCore = exp(-r * r * 7.5) * clamp(uIntensity, 0.2, 1.4);
+        vec3 col = mix(vec3(0.09, 0.07, 0.06), vec3(0.55, 0.18, 0.03), warmCore * 0.55);
+        gl_FragColor = vec4(col, charAlpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1
+  });
+}
+
 function createFireHazardVisual(radius = 1.75) {
   const root = new THREE.Group();
   root.userData.noRaycast = true;
 
-  // Charred ember base disc
-  const scorchGeom = new THREE.CircleGeometry(1.0, 22);
-  scorchGeom.rotateX(-Math.PI / 2);
-  const scorchMat = new THREE.MeshBasicMaterial({
-    color: 0x1c120c,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false
-  });
-  const scorch = new THREE.Mesh(scorchGeom, scorchMat);
-  scorch.position.y = 0.03;
+  // Soft, organically feathered charred ground (zero hard circular edges or cartoon outlines)
+  const scorchMat = createSoftCharMaterial(Math.random() * 6.283);
+  const scorch = new THREE.Mesh(_sharedSoftCharGeom, scorchMat);
+  scorch.position.y = 0.025;
   root.add(scorch);
 
-  // Glowing coal/ember core ring
-  const emberGeom = new THREE.RingGeometry(0.18, 0.85, 22);
-  emberGeom.rotateX(-Math.PI / 2);
-  const emberMat = new THREE.MeshBasicMaterial({
-    color: 0xf97316,
-    transparent: true,
-    opacity: 0.72,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  });
-  const emberRing = new THREE.Mesh(emberGeom, emberMat);
-  emberRing.position.y = 0.045;
-  root.add(emberRing);
-
-  // 3 flickering volumetric additive flame cones
+  // 3 flickering organic volumetric additive flame cones
   const flames = [];
   const outerMat = new THREE.MeshBasicMaterial({
     color: 0xf97316,
@@ -1242,7 +1261,7 @@ function createFireHazardVisual(radius = 1.75) {
 
   root.scale.set(radius, 1, radius);
   root.traverse((c) => { c.userData.noRaycast = true; });
-  return { root, emberRing, emberMat, scorchMat, outerMat, innerMat, flames };
+  return { root, scorchMat, outerMat, innerMat, flames };
 }
 
 export class DeathmatchVisualManager {
@@ -1481,7 +1500,9 @@ export class DeathmatchVisualManager {
       const inten = Math.max(0.25, Math.min(1.6, fh.intensity ?? 1.0));
       vis.root.position.set(fh.x, fh.y, fh.z);
       vis.root.scale.set(rad, 0.75 + inten * 0.45, rad);
-      vis.emberMat.opacity = (0.55 + Math.sin(elapsed * 14 + fh.id) * 0.18) * Math.min(1, inten);
+      if (vis.scorchMat?.uniforms?.uIntensity) {
+        vis.scorchMat.uniforms.uIntensity.value = (0.75 + Math.sin(elapsed * 14 + fh.id) * 0.22) * Math.min(1.2, inten);
+      }
       vis.outerMat.opacity = (0.48 + Math.sin(elapsed * 22 + fh.id * 1.7) * 0.14) * Math.min(1, inten);
       vis.innerMat.opacity = (0.64 + Math.cos(elapsed * 28 + fh.id * 2.3) * 0.16) * Math.min(1, inten);
       for (let k = 0; k < vis.flames.length; k++) {
