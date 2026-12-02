@@ -5,6 +5,7 @@ import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../engine/fluid-grid.js';
 import { TerrainDeformer } from '../engine/terrain.js';
 import { ArticulatedRagdoll, RAGDOLL_NODES } from '../engine/ragdoll.js';
+import { EngineWorld, validateMapSchema } from '../engine/world.js';
 import { MatchEventDirector, MATCH_EVENT_CATALOG } from '../game/match-events.js';
 import { CombatJuiceManager } from '../game/combat-juice.js';
 import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../engine/thermal.js';
@@ -3546,6 +3547,70 @@ test('ArticulatedRagdoll preserves bone constraints under blast impulse, drapes 
   // Spine bone length (pelvis 0 -> chest 1, restLen = 0.50m) remains tightly constrained
   const spineLen = Math.hypot(rag.x[1] - rag.x[0], rag.y[1] - rag.y[0], rag.z[1] - rag.z[0]);
   assert.ok(Math.abs(spineLen - 0.50) < 0.05, `Expected spine length ~0.50m, got ${spineLen}`);
+});
+
+test('EngineWorld manages priority systems, prefabs/entities, event bus, hitstop, and JSON map loading/serialization', () => {
+  const world = new EngineWorld();
+  const order = [];
+  const eventsSeen = [];
+
+  world.on('map:loaded', (m) => eventsSeen.push(`map:${m.name}`));
+  world.on('entity:spawned', (e) => eventsSeen.push(`spawn:${e.type}`));
+
+  // Register custom prefab
+  world.registerPrefab('crate', ({ x, y, z, props }) => ({ x, y, z, hp: props.hp ?? 100 }));
+
+  // Priority-ordered systems
+  world.registerSystem('renderLate', { update: () => order.push('late') }, 10);
+  world.registerSystem('physicsFirst', { update: () => order.push('first') }, -5);
+
+  const mapSpec = validateMapSchema({
+    name: 'Test Arena',
+    bounds: { minX: -40, maxX: 40, minZ: -30, maxZ: 30 },
+    terrain: {
+      baseY: -0.2,
+      maxDepth: 5.0,
+      surfaces: [{ width: 60, depth: 60, segX: 16, segZ: 16, x: 0, y: -0.2, z: 0, color: 0x22c55e }]
+    },
+    spawns: [
+      { id: 'p1', type: 'player', x: -5, y: 0, z: 5 },
+      { id: 'w1', type: 'weapon', x: 5, y: 0, z: -5 }
+    ],
+    entities: [
+      { type: 'crate', x: 2, y: 0, z: 3, tags: ['destructible'], props: { hp: 50 } },
+      { type: 'box', x: -3, y: 0, z: 1, tags: ['cover'], props: { w: 2, h: 2, d: 1 } }
+    ]
+  });
+
+  world.loadMap(mapSpec);
+  assert.equal(world.getSpawns('player').length, 1);
+  assert.equal(world.getEntities('destructible').length, 1);
+  assert.equal(world.getEntities().length, 2);
+  assert.ok(world.terrain && world.terrain.surfaces.length === 1);
+  assert.ok(eventsSeen.includes('map:Test Arena'));
+  assert.ok(eventsSeen.includes('spawn:crate'));
+
+  // Deform terrain via loaded map
+  world.terrain.deformAt(0, 0, 2.5, 0.8);
+  assert.ok(world.terrain.getDeltaAt(0, 0) < -0.5);
+
+  // Step systems in priority order & test hitstop freeze
+  world.step(0.016);
+  assert.deepEqual(order, ['first', 'late']);
+  order.length = 0;
+  world.triggerHitstop(0.04);
+  world.step(0.016);
+  assert.deepEqual(order, [], 'Hitstop should freeze update systems');
+
+  // Round-trip map serialization
+  const saved = world.serializeMap();
+  assert.equal(saved.name, 'Test Arena');
+  assert.equal(saved.entities.length, 2);
+  assert.equal(saved.spawns.length, 2);
+
+  world.reset();
+  assert.equal(world.terrain.craters.length, 0);
+  assert.equal(world.elapsed, 0);
 });
 
 
