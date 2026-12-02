@@ -53,6 +53,7 @@ import {
 import {
   GAME_MODES,
   DEATHMATCH_KILL_LIMIT,
+  SWIM_WAIST_DEPTH,
   ARENA_AREA_SCALE,
   ARENA_BOUNDS,
   ARENA_CENTER,
@@ -1864,10 +1865,10 @@ test('upgraded procedural charring shader and building materials maintain Three.
   assert.ok(buildingSrc.includes('isRoof: true'), 'building.js should register roof in floorSurfaces for ceiling-jet charring');
 });
 
-test('game modes define Sandbox and Deathmatch with 30-kill objective and HUD scoreboard markup', () => {
+test('game modes define Sandbox and Deathmatch with 20-kill objective and HUD scoreboard markup', () => {
   assert.equal(GAME_MODES.SANDBOX, 'sandbox');
   assert.equal(GAME_MODES.DEATHMATCH, 'deathmatch');
-  assert.equal(DEATHMATCH_KILL_LIMIT, 30);
+  assert.equal(DEATHMATCH_KILL_LIMIT, 20);
   assert.equal(normalizeGameMode('deathmatch'), 'deathmatch');
   assert.equal(normalizeGameMode('DEATHMATCH'), 'deathmatch');
   assert.equal(normalizeGameMode('duel'), 'deathmatch');
@@ -1878,7 +1879,7 @@ test('game modes define Sandbox and Deathmatch with 30-kill objective and HUD sc
   assert.ok(html.includes('id="btn-mode-sandbox"'), 'Missing Sandbox mode toggle button');
   assert.ok(html.includes('id="btn-mode-deathmatch"'), 'Missing Deathmatch mode toggle button');
   assert.ok(html.includes('id="dm-hud"'), 'Missing Deathmatch scoreboard HUD');
-  assert.ok(html.includes('30 KILLS'), 'Missing 30-kill objective display in Deathmatch HUD');
+  assert.ok(html.includes('20 KILLS'), 'Missing 20-kill objective display in Deathmatch HUD');
   assert.ok(html.includes('id="btn-dm-restart"'), 'Missing Deathmatch restart button');
   assert.ok(html.includes('id="btn-dm-follow"'), 'Missing Deathmatch follow-cam button');
   assert.ok(html.includes('id="btn-dm-toggle-leaderboard"'), 'Missing Deathmatch hide/show leaderboard button');
@@ -2039,9 +2040,9 @@ test('Deathmatch fighters react to fire ignition, water extinguishing, and torna
   assert.ok(caught, 'Active tornado should lift fighter off the ground');
 });
 
-test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pistol, assault rifle, grenades, sniper rifle) and enforces 30-kill win objective', () => {
+test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pistol, assault rifle, grenades, sniper rifle) and enforces 20-kill win objective', () => {
   const dm = createDeathmatchState({ anchorX: 15.9, anchorZ: 5.8 });
-  assert.equal(dm.killLimit, 30, 'Default Deathmatch kill objective should be 30 kills');
+  assert.equal(dm.killLimit, 20, 'Default Deathmatch kill objective should be 20 kills');
   assert.equal(dm.fighters.length, 4, 'Default Deathmatch should spawn 4 free-for-all fighters');
 
   // Verify every single one of the 7 requested weapon types spawns on the ground!
@@ -2067,13 +2068,13 @@ test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pisto
   assert.equal(normalizeWeaponType('sniper'), WEAPON_TYPES.SNIPER_RIFLE);
   assert.equal(normalizeWeaponType('ar'), WEAPON_TYPES.ASSAULT_RIFLE);
 
-  // Verify reaching 30 kills triggers matchOver victory!
+  // Verify reaching 20 kills triggers matchOver victory!
   const winDm = createDeathmatchState({ anchorX: 6.0, anchorZ: 5.6, fighterCount: 2, weapons: [] });
   const sniper = spawnDeathmatchWeapon(winDm, WEAPON_TYPES.SNIPER_RIFLE, 3.0, -0.18, 5.6);
   const f0 = winDm.fighters[0];
   const f1 = winDm.fighters[1];
-  f0.kills = 29;
-  winDm.kills[0] = 29;
+  f0.kills = 19;
+  winDm.kills[0] = 19;
   f0.x = 2.0; f0.z = 5.6; f0.yaw = Math.PI * 0.5;
   f1.x = 12.0; f1.z = 5.6; f1.hp = 35;
   sniper.heldBy = f0.id;
@@ -2102,13 +2103,13 @@ test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pisto
   }
 
   assert.equal(sawSniperShot, true, 'Sniper Rifle should fire ballistic shot');
-  assert.equal(sawMatchOver, true, 'Reaching 30 kills should emit match_over event');
-  assert.ok(winDm.matchOver && winDm.matchOver.winnerId === 0 && winDm.matchOver.kills === 30, 'Vanguard should win at 30 kills');
+  assert.equal(sawMatchOver, true, 'Reaching 20 kills should emit match_over event');
+  assert.ok(winDm.matchOver && winDm.matchOver.winnerId === 0 && winDm.matchOver.kills === 20, 'Vanguard should win at 20 kills');
 
   // Restarting resets kills to 0 and increments matchNumber
   const fresh = restartDeathmatch(winDm);
   assert.equal(fresh.matchNumber, 2);
-  assert.equal(fresh.killLimit, 30);
+  assert.equal(fresh.killLimit, 20);
   assert.equal(fresh.totalKills, 0);
   assert.equal(fresh.matchOver, null);
 });
@@ -3476,6 +3477,46 @@ test('CombatJuiceManager hitstop & recoil and MatchEventDirector mid-match disas
 
   director.reset();
   assert.equal(director.getStatus().eventsTriggered, 0);
+});
+
+test('Waist-deep water puts fighters into swimming state and disables all attacks while submerged', () => {
+  const dm = createDeathmatchState({ anchorX: 10, anchorZ: 8, fighterCount: 2, weapons: [] });
+  joinDeathmatchAsFighter(dm, 0);
+  const f0 = dm.fighters[0];
+  const f1 = dm.fighters[1];
+  const rifle = spawnDeathmatchWeapon(dm, WEAPON_TYPES.ASSAULT_RIFLE, 10, 0, 8);
+  rifle.heldBy = f0.id;
+  f0.weapon = rifle;
+  f0.x = 10; f0.z = 8; f0.y = -0.18;
+  f1.x = 12; f1.z = 8; f1.y = -0.18;
+
+  const deepWaterEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: SWIM_WAIST_DEPTH + 0.35, surfaceY: -0.18 + SWIM_WAIST_DEPTH + 0.35, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  setDeathmatchPlayerInput(dm, { fire: true, grapple: true, moveForward: 1, yaw: Math.PI * 0.5, pitch: 0 });
+  const ammoBefore = rifle.ammo;
+  let sawAttackEvent = false;
+  for (let i = 0; i < 20; i++) {
+    const evs = stepDeathmatch(dm, 0.03, deepWaterEnv);
+    for (const ev of evs) {
+      if (ev.type === 'weapon_shot' || ev.type === 'strike_hit' || ev.type === 'grapple_start') {
+        sawAttackEvent = true;
+      }
+    }
+  }
+  assert.equal(f0.swimming, true, 'Player should be swimming in waist-deep water');
+  assert.equal(f0.state, 'swimming');
+  assert.equal(f1.swimming, true, 'AI fighter should be swimming in waist-deep water');
+  assert.equal(f1.state, 'swimming');
+  assert.equal(sawAttackEvent, false, 'Fighters must not fire, punch, or grapple while swimming');
+  assert.equal(rifle.ammo, ammoBefore, 'Ammo must not decrease while submerged and swimming');
 });
 
 

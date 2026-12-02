@@ -4280,6 +4280,7 @@ function buildDeathmatchEnvSnapshot() {
     blocks,
     obstacles: townObstacles,
     townObjects,
+    townState: filipinoTownState,
     windows: wins,
     props,
     hazards: {

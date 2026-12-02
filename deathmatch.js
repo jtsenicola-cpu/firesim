@@ -6,7 +6,7 @@
  */
 
 import { computeTornadoBodyForce } from './engine/tornado.js';
-import { computeFloodBodyForce } from './engine/disasters.js';
+import { computeFloodBodyForce, computeFloodSurfaceAt } from './engine/disasters.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH } from './filipino-town.js';
 
@@ -23,7 +23,8 @@ export function normalizeGameMode(mode) {
   return GAME_MODES.SANDBOX;
 }
 
-export const DEATHMATCH_KILL_LIMIT = 30;
+export const DEATHMATCH_KILL_LIMIT = 20;
+export const SWIM_WAIST_DEPTH = 0.78;
 export const FIGHTER_HEIGHT = 1.82;
 export const FIGHTER_RADIUS = 0.42;
 export const FIGHTER_MASS = 82.0;
@@ -2255,6 +2256,10 @@ function respawnFighter(match, fighter, env, events) {
   fighter.rage = 0;
   fighter.burnTimer = 0;
   fighter.wetTimer = 0;
+  fighter.waterDepth = 0;
+  fighter.swimming = false;
+  fighter.onWatchtower = false;
+  fighter.climbingWatchtower = false;
   fighter.inFire = false;
   fighter._fireBurnSourceId = null;
   fighter.stunTimer = 0;
@@ -3835,10 +3840,14 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
     ? match.fighters[f.launchedById]
     : (f.lastAttackerId != null ? match.fighters[f.lastAttackerId] : null);
 
-  // 1. Water & Flood extinguishing / drag
+  // 1. Water & Flood extinguishing / drag / waist-deep swimming detection
+  let submergedDepth = 0;
+  let waterSurfaceY = f.y;
   if (typeof env.getWaterAt === 'function') {
     const w = env.getWaterAt(f.x, f.y, f.z);
     if (w && w.depth > 0.04) {
+      submergedDepth = Math.max(submergedDepth, w.depth);
+      if (Number.isFinite(w.surfaceY)) waterSurfaceY = Math.max(waterSurfaceY, w.surfaceY);
       f.wetTimer = Math.max(f.wetTimer, 4.5);
       if (f.burnTimer > 0) {
         f.burnTimer = 0;
@@ -3848,6 +3857,54 @@ function stepFighterEnvironmentalForces(match, f, dt, env, events) {
       f.vx += (w.flowX || 0) * 1.4 * dt;
       f.vz += (w.flowZ || 0) * 1.4 * dt;
     }
+  }
+  const floodCheck = env.hazards?.flashFlood;
+  if (floodCheck && floodCheck.active && floodCheck.intensity > 0.05) {
+    const fSurf = computeFloodSurfaceAt(floodCheck, f.x, f.z);
+    if (fSurf && fSurf.depth > 0.04) {
+      const fSub = fSurf.surfaceY - f.y;
+      if (fSub > submergedDepth) {
+        submergedDepth = fSub;
+        waterSurfaceY = Math.max(waterSurfaceY, fSurf.surfaceY);
+      }
+    }
+  }
+  f.waterDepth = submergedDepth;
+  const wasSwimming = Boolean(f.swimming);
+  f.swimming = !f.onWatchtower && !f.climbingWatchtower && f.state !== 'ko' && submergedDepth >= SWIM_WAIST_DEPTH;
+  if (f.swimming) {
+    f.wetTimer = Math.max(f.wetTimer, 4.5);
+    f.firingWeapon = false;
+    f.aimingLaser = false;
+    f.gravityHeld = null;
+    if (f.heldProp) f.heldProp = null;
+    if (f.grapplingTarget != null) {
+      const gt = match.fighters[f.grapplingTarget];
+      if (gt && gt.grabbedBy === f.id) {
+        gt.grabbedBy = null;
+        gt.state = 'recover';
+      }
+      f.grapplingTarget = null;
+    }
+    // Gentle buoyancy keeps swimming fighters floating near chest/waist level
+    const targetSwimY = waterSurfaceY - 0.92;
+    if (f.y < targetSwimY) {
+      const buoyAccel = clamp((targetSwimY - f.y) * 18.0, 0, 24.0);
+      f.vy += buoyAccel * dt;
+      f.vy *= Math.exp(-5.0 * dt);
+      f.grounded = false;
+    }
+    // Water drag
+    const drag = Math.exp(-2.6 * dt);
+    f.vx *= drag;
+    f.vz *= drag;
+    if (!wasSwimming && f.state !== 'airborne') {
+      f.state = 'swimming';
+      f.stateTimer = 0;
+    }
+  } else if (wasSwimming && f.state === 'swimming') {
+    f.state = 'approach';
+    f.stateTimer = 0;
   }
 
   // 2. Active Fires (both building fires & ground fire hazards) & Extreme Room Temperature
@@ -4671,13 +4728,27 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
   if (sprinting) {
     f.stamina = Math.max(0, f.stamina - 22.0 * dt);
   }
-  const baseSpeed = f.crouching
-    ? 3.7
-    : (f.heldProp ? 5.2 : (sprinting ? 9.1 : 6.9));
-  const accel = f.grounded ? 14.5 : 5.5;
+  const baseSpeed = f.swimming
+    ? 4.2
+    : (f.crouching
+      ? 3.7
+      : (f.heldProp ? 5.2 : (sprinting ? 9.1 : 6.9)));
+  const accel = f.swimming ? 8.5 : (f.grounded ? 14.5 : 5.5);
   f.vx += (wishX * baseSpeed - f.vx) * clamp(dt * accel, 0, 1);
   f.vz += (wishZ * baseSpeed - f.vz) * clamp(dt * accel, 0, 1);
   const horizSpd = Math.hypot(f.vx, f.vz);
+  if (f.swimming) {
+    f.animPhase += dt * (4.6 + horizSpd * 1.8);
+    if (jumpPressed) {
+      f.vy = Math.max(f.vy, 5.8);
+      f.grounded = false;
+    }
+    f.state = 'swimming';
+    f.firingWeapon = false;
+    f.aimingLaser = false;
+    f.actionLabel = '🏊 SWIMMING';
+    return false;
+  }
   if (horizSpd > 0.15) {
     f.animPhase += dt * (horizSpd * 2.1);
   }
@@ -5080,8 +5151,13 @@ export function stepDeathmatch(match, rawDt, env = {}) {
 
     // Barangay Sniper Watchtower perch & ladder climb: snipers climb the south access ladder
     // rung-by-rung onto the elevated crow's nest to scope targets, and tumble down if 2+ joints fail!
-    const wtObj = env.townState?.byId?.get(WATCHTOWER_PERCH.id) ?? null;
-    const wtIntact = wtObj ? (!wtObj.destroyed && !wtObj.upperDestroyed) : !env.watchtowerDestroyed;
+    const wtObj = env.townState?.byId?.get(WATCHTOWER_PERCH.id)
+      ?? (Array.isArray(env.townObjects) ? env.townObjects.find((o) => o.id === WATCHTOWER_PERCH.id) : null)
+      ?? null;
+    const wtDeck = wtObj?.parts?.find((p) => p.partKey === 'upper_deck') ?? null;
+    const wtIntact = wtObj
+      ? (!wtObj.destroyed && !wtObj.upperDestroyed && !(wtDeck && (wtDeck.destroyed || wtDeck.collapsing)))
+      : !env.watchtowerDestroyed;
     const distToTower = Math.hypot(f.x - WATCHTOWER_PERCH.x, f.z - WATCHTOWER_PERCH.z);
     if (f.climbingWatchtower) {
       if (!wtIntact || f.state === 'ko') {
@@ -5089,7 +5165,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.grounded = false;
         if (f.state !== 'ko') {
           f.state = 'airborne';
-          f.vy = -1.8;
+          f.vy = -2.2;
           f.vx += (Math.random() - 0.5) * 3.2;
           f.vz += (Math.random() - 0.5) * 3.2;
           f.stunTimer = Math.max(f.stunTimer, 0.9);
@@ -5126,7 +5202,9 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       if (!wtIntact) {
         f.onWatchtower = false;
         f.grounded = false;
-        f.vy = -1.8;
+        f.state = 'airborne';
+        f.stateTimer = 0;
+        f.vy = -2.2;
         f.vx += (Math.random() - 0.5) * 3.2;
         f.vz += (Math.random() - 0.5) * 3.2;
         f.stunTimer = Math.max(f.stunTimer, 0.9);
@@ -5228,7 +5306,23 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     };
 
     // State machine
-    if (f.state === 'grabbed') {
+    if (f.swimming) {
+      // Submerged at waist depth: fighters must swim and cannot attack until reaching shallower ground!
+      f.state = 'swimming';
+      f.firingWeapon = false;
+      f.aimingLaser = false;
+      f.actionLabel = '🏊 SWIMMING';
+      const goalX = opp ? opp.x : ARENA_CENTER.x;
+      const goalZ = opp ? opp.z : ARENA_CENTER.z;
+      const sdx = goalX - f.x;
+      const sdz = goalZ - f.z;
+      const sdist = Math.hypot(sdx, sdz) || 1;
+      const swimSpd = 3.8;
+      f.vx += ((sdx / sdist) * swimSpd - f.vx) * clamp(dt * 5.0, 0, 1);
+      f.vz += ((sdz / sdist) * swimSpd - f.vz) * clamp(dt * 5.0, 0, 1);
+      f.yaw = lerpAngle(f.yaw, Math.atan2(f.vx, f.vz), clamp(dt * 8, 0, 1));
+      f.animPhase = (f.animPhase || 0) + dt * (4.6 + Math.hypot(f.vx, f.vz) * 1.8);
+    } else if (f.state === 'grabbed') {
       const grappler = f.grabbedBy != null ? match.fighters[f.grabbedBy] : null;
       if (!grappler || grappler.state !== 'grappling' || grappler.grapplingTarget !== f.id) {
         f.state = 'recover';
@@ -5250,9 +5344,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.actionLabel = 'GRABBED!';
       }
       continue;
-    }
-
-    if (f.state === 'grappling') {
+    } else if (f.state === 'grappling') {
       const target = f.grapplingTarget != null ? match.fighters[f.grapplingTarget] : null;
       if (!target || target.state !== 'grabbed') {
         f.state = 'approach';

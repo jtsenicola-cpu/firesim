@@ -910,6 +910,35 @@ export function updateFighterRig(rig, fighter, elapsed) {
       rig.leftLeg.hip.rotation.set(0.15, 0, -0.18);
       rig.rightLeg.hip.rotation.set(0.12, 0, 0.2);
     }
+  } else if (st === 'swimming') {
+    // Waist-deep swimming animation: forward crawl stroke when moving, buoyant treading water when stationary
+    const horizSpd = Math.hypot(fighter.vx || 0, fighter.vz || 0);
+    const moveBlend = Math.min(1, horizSpd / 2.2);
+    const stroke = Math.sin(p);
+    const kick = Math.sin(p * 2.1);
+    const bob = Math.sin(elapsed * 4.2 + fighter.id * 1.3) * 0.05;
+    rig.bodyPivot.position.y = 0.86 + bob - moveBlend * 0.08;
+    rig.bodyPivot.rotation.set(0.24 + moveBlend * 0.62, 0, stroke * 0.14 * moveBlend);
+    rig.torsoPivot.rotation.set(0.08, stroke * 0.22 * moveBlend, 0);
+    // Keep head lifted above the waterline
+    rig.headPivot.rotation.set(-(0.20 + moveBlend * 0.56), -stroke * 0.12 * moveBlend, 0);
+    // Alternating freestyle crawl arms (wide breaststroke sweep when treading)
+    const armSweepL = moveBlend > 0.25 ? (-2.1 + stroke * 1.15) : (-1.1 + stroke * 0.45);
+    const armSweepR = moveBlend > 0.25 ? (-2.1 - stroke * 1.15) : (-1.1 - stroke * 0.45);
+    rig.leftArm.shoulder.rotation.set(armSweepL, 0, -0.45 - Math.max(0, -stroke) * 0.35);
+    rig.leftArm.elbow.rotation.set(-0.55 - Math.max(0, stroke) * 0.45, 0, 0);
+    rig.rightArm.shoulder.rotation.set(armSweepR, 0, 0.45 + Math.max(0, stroke) * 0.35);
+    rig.rightArm.elbow.rotation.set(-0.55 - Math.max(0, -stroke) * 0.45, 0, 0);
+    // Rhythmic flutter kicks
+    rig.leftLeg.hip.rotation.set(0.22 + kick * 0.48, 0, -0.1);
+    rig.leftLeg.knee.rotation.set(0.32 + Math.max(0, -kick) * 0.35, 0, 0);
+    rig.rightLeg.hip.rotation.set(0.22 - kick * 0.48, 0, 0.1);
+    rig.rightLeg.knee.rotation.set(0.32 + Math.max(0, kick) * 0.35, 0, 0);
+    if (hasWeapon) {
+      // Sling weapon across back while swimming (cannot attack while submerged!)
+      rig.weaponAnchor.position.set(0, 0.34, -0.22);
+      rig.weaponAnchor.rotation.set(0.22, 0, 0.68);
+    }
   } else if (st === 'climbing_tower') {
     // Rhythmic rung-by-rung ladder climbing pose (alternating arm reach + opposite knee drive)
     const climb = Math.sin(p);
