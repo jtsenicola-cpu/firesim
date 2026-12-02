@@ -4480,8 +4480,28 @@ function buildDeathmatchEnvSnapshot() {
   };
 }
 
+function computeSpatialAudio(x, y, z) {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return { pan: 0, distanceScale: 1.0 };
+  const cx = camera.position.x;
+  const cy = camera.position.y;
+  const cz = camera.position.z;
+  const dx = x - cx;
+  const dy = (Number.isFinite(y) ? y : 1.0) - cy;
+  const dz = z - cz;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 1e-3) return { pan: 0, distanceScale: 1.0 };
+  const m = camera.matrixWorld.elements;
+  const rx = m[0];
+  const ry = m[1];
+  const rz = m[2];
+  const pan = Math.max(-0.85, Math.min(0.85, ((dx * rx + dy * ry + dz * rz) / dist) * 0.85));
+  const distanceScale = Math.max(0.26, Math.min(1.0, 1.0 / (1.0 + Math.max(0, dist - 7.0) * 0.038)));
+  return { pan, distanceScale };
+}
+
 function handleDeathmatchEvents(events) {
   const playerId = activeDeathmatch?.playerFighterId;
+  const isSpectator = playerId == null;
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (
@@ -4490,6 +4510,8 @@ function handleDeathmatchEvents(events) {
         (ev.type === 'weapon_shot' && ev.fighterId === playerId && ev.hitFighter) ||
         (ev.type === 'weapon_stream' && ev.fighterId === playerId && ev.hitFighter) ||
         (ev.type === 'strike_hit' && ev.attackerId === playerId) ||
+        (ev.type === 'prop_impact' && ev.attackerId === playerId && ev.hitFighter) ||
+        (ev.type === 'weapon_explosion' && ev.attackerId === playerId && (ev.hitCount || 0) > 0) ||
         (ev.type === 'kill' && ev.killerId === playerId)
       )
     ) {
@@ -4619,6 +4641,37 @@ function handleDeathmatchEvents(events) {
         addCameraShake(ev.hitFighter ? 0.3 : 0.15);
       }
 
+      if (ev.hitFighter) {
+        const hitSpatial = computeSpatialAudio(ev.x, ev.y, ev.z);
+        const isPlayerAttacker = playerId != null && ev.attackerId === playerId;
+        const isPlayerTarget = playerId != null && ev.targetId === playerId;
+        audio.playMeleeBlow({
+          kind: 'prop',
+          heavy: Boolean(ev.explosive || ev.burning || ev.propKind === 'furniture'),
+          intensity: 0.9,
+          pan: hitSpatial.pan,
+          isPlayer: isPlayerAttacker,
+          distanceScale: hitSpatial.distanceScale
+        });
+        if (isPlayerAttacker || isSpectator) {
+          audio.playHitConfirm({
+            weaponType: 'prop',
+            heavy: Boolean(ev.explosive || ev.burning),
+            damage: ev.explosive ? 28 : 14,
+            isPlayer: isPlayerAttacker,
+            pan: hitSpatial.pan,
+            distanceScale: hitSpatial.distanceScale
+          });
+        }
+        if (isPlayerTarget) {
+          audio.playDamageTaken({
+            heavy: Boolean(ev.explosive || ev.burning),
+            damage: ev.explosive ? 28 : 14,
+            weaponType: 'prop'
+          });
+        }
+      }
+
       if (ev.burning || ev.explosive) {
         for (let fi = 0; fi < flammables.length; fi++) {
           const item = flammables[fi];
@@ -4645,14 +4698,28 @@ function handleDeathmatchEvents(events) {
       }
       audio.playImpactCrunch();
       addCameraShake(0.18);
+    } else if (ev.type === 'grapple_start') {
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
+      audio.playGrappleGrab(sp.pan, sp.distanceScale);
     } else if (ev.type === 'throw_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
       spawnDustBurst(pt, 0, 5, 0.8, 2.2);
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 1.1), ev.z, 0xfb923c, 2.4);
-      audio.playImpactCrunch();
+      audio.playMeleeBlow({
+        kind: 'slam',
+        heavy: false,
+        intensity: 0.78,
+        pan: sp.pan,
+        isPlayer: playerId != null && ev.attackerId === playerId,
+        distanceScale: sp.distanceScale
+      });
       addCameraShake(0.2);
     } else if (ev.type === 'strike_hit') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
+      const isPlayerAttacker = playerId != null && ev.attackerId === playerId;
+      const isPlayerTarget = playerId != null && ev.targetId === playerId;
       for (let k = 0; k < (ev.heavy ? 12 : 6); k++) {
         spawnParticle(
           'spark',
@@ -4668,9 +4735,44 @@ function handleDeathmatchEvents(events) {
         dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.9), ev.z, 0xfb923c, 2.2);
       }
       if (ev.weaponType === 'fists') {
-        audio.playFistPunch(Boolean(ev.heavy));
+        audio.playFistPunch(Boolean(ev.heavy), sp.pan, ev.comboStep ?? 0, {
+          launch: Boolean(ev.launch),
+          isPlayer: isPlayerAttacker,
+          distanceScale: sp.distanceScale
+        });
+        if (isPlayerAttacker) {
+          audio.playHitConfirm({
+            weaponType: 'fists',
+            heavy: Boolean(ev.heavy || ev.launch),
+            damage: ev.damage ?? 12,
+            isPlayer: true,
+            comboStep: ev.comboStep ?? 0
+          });
+        }
       } else {
-        audio.playImpactCrunch();
+        audio.playMeleeBlow({
+          kind: 'ram',
+          heavy: Boolean(ev.heavy),
+          intensity: 1.0,
+          pan: sp.pan,
+          isPlayer: isPlayerAttacker,
+          distanceScale: sp.distanceScale
+        });
+        if (isPlayerAttacker) {
+          audio.playHitConfirm({
+            weaponType: ev.weaponType || 'shoulder_ram',
+            heavy: Boolean(ev.heavy),
+            damage: ev.damage ?? 14,
+            isPlayer: true
+          });
+        }
+      }
+      if (isPlayerTarget) {
+        audio.playDamageTaken({
+          heavy: Boolean(ev.heavy || ev.launch),
+          damage: ev.damage ?? 12,
+          weaponType: ev.weaponType
+        });
       }
       addCameraShake(ev.heavy ? 0.28 : 0.1);
     } else if (ev.type === 'fire_damage') {
@@ -4702,10 +4804,17 @@ function handleDeathmatchEvents(events) {
       addCameraShake(0.26);
     } else if (ev.type === 'ground_slam') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
       spawnDustBurst(pt, 0, 7, 1.0, 2.5);
       dmVisuals.spawnShockwave(ev.x, ev.y, ev.z, 0xe2e8f0, 2.6);
       physics.applyImpulseAtPoint(pt, 2.6, 1.5, 0.4);
-      audio.playImpactCrunch();
+      audio.playMeleeBlow({
+        kind: 'slam',
+        heavy: (ev.speed ?? 10) >= 8,
+        intensity: Math.min(1.15, (ev.speed ?? 10) / 11),
+        pan: sp.pan,
+        distanceScale: sp.distanceScale
+      });
       addCameraShake(0.28);
     } else if (ev.type === 'fire_ignite') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
@@ -4731,6 +4840,7 @@ function handleDeathmatchEvents(events) {
     } else if (ev.type === 'weapon_shot') {
       // Ballistic tracer beam + muzzle flash sparks + bullet impact sparks!
       const isSniper = ev.weaponType === WEAPON_TYPES.SNIPER_RIFLE;
+      const shotSp = computeSpatialAudio(ev.x, ev.y, ev.z);
       dmVisuals.spawnTracer(
         ev.x, ev.y, ev.z,
         ev.endX, ev.endY, ev.endZ,
@@ -4738,7 +4848,7 @@ function handleDeathmatchEvents(events) {
         ev.tracerThickness ?? 0.032,
         isSniper ? 0.28 : 0.12
       );
-      audio.playGunshot(ev.weaponType);
+      audio.playGunshot(ev.weaponType, shotSp.pan);
       const muzPt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const hitPt = new THREE.Vector3(ev.endX, ev.endY, ev.endZ);
       const dir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0, ev.dirZ || 1).normalize();
@@ -4746,7 +4856,27 @@ function handleDeathmatchEvents(events) {
       for (let k = 0; k < (isSniper ? 5 : 2); k++) {
         spawnParticle('spark', muzPt.clone(), dir.clone().multiplyScalar(5.5 + Math.random() * 3.5).add(new THREE.Vector3((Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.8)), 0, 0.11, 1.1, -1);
       }
-      // Impact sparks / dust
+      // Impact sparks / dust & blow hit-confirm SFX
+      if (ev.hitFighter) {
+        const hitSp = computeSpatialAudio(ev.endX, ev.endY, ev.endZ);
+        const isPlayerShooter = playerId != null && ev.fighterId === playerId;
+        const isPlayerTarget = playerId != null && ev.targetId === playerId;
+        audio.playHitConfirm({
+          weaponType: ev.weaponType,
+          heavy: isSniper,
+          damage: ev.damage ?? (isSniper ? 68 : 15),
+          isPlayer: isPlayerShooter,
+          pan: hitSp.pan,
+          distanceScale: hitSp.distanceScale
+        });
+        if (isPlayerTarget) {
+          audio.playDamageTaken({
+            heavy: isSniper,
+            damage: ev.damage ?? (isSniper ? 68 : 15),
+            weaponType: ev.weaponType
+          });
+        }
+      }
       if (ev.hitFighter || ev.hitWall) {
         for (let k = 0; k < (isSniper ? 10 : 5); k++) {
           spawnParticle('spark', hitPt.clone(), new THREE.Vector3((Math.random() - 0.5) * 4.2, 0.8 + Math.random() * 2.2, (Math.random() - 0.5) * 4.2), 0, 0.12, 1.0, -1);
@@ -4758,8 +4888,9 @@ function handleDeathmatchEvents(events) {
       }
     } else if (ev.type === 'weapon_projectile_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const launchSp = computeSpatialAudio(ev.x, ev.y, ev.z);
       if (ev.weaponType === WEAPON_TYPES.RPG) {
-        audio.playRocketLaunch();
+        audio.playRocketLaunch(launchSp.pan);
         addCameraShake(0.22);
         // Backblast smoke & fire plume!
         const back = new THREE.Vector3(-(ev.dirX || 0), 0.25, -(ev.dirZ || 1)).normalize();
@@ -4767,18 +4898,36 @@ function handleDeathmatchEvents(events) {
           spawnParticle(k % 2 === 0 ? 'fire' : 'smoke', pt.clone(), back.clone().multiplyScalar(3.5 + Math.random() * 3.0).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, Math.random() * 1.4, (Math.random() - 0.5) * 1.4)), 0, 0.65, 1.1, -1);
         }
       } else {
-        audio.playWoodSnap();
+        audio.playWoodSnap(launchSp.pan);
       }
     } else if (ev.type === 'grenade_bounce') {
-      audio.playGrenadeBounce();
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
+      audio.playGrenadeBounce(sp.pan);
     } else if (ev.type === 'weapon_explosion') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const expSp = computeSpatialAudio(ev.x, ev.y, ev.z);
       const h = getHouseAt(ev.x, ev.z);
       const f = h ? Math.max(0, Math.min(NUM_FLOORS - 1, Math.floor((ev.y + 0.2) / FLOOR_HEIGHT))) : 0;
       const hIdx = h ? h.index : -1;
       const isRpg = ev.weaponType === WEAPON_TYPES.RPG;
 
-      audio.playExplosion();
+      audio.playExplosion(expSp.pan);
+      if ((ev.hitCount || 0) > 0) {
+        const isPlayerAttacker = playerId != null && ev.attackerId === playerId;
+        if (isPlayerAttacker || isSpectator) {
+          audio.playHitConfirm({
+            weaponType: ev.weaponType,
+            heavy: true,
+            damage: 55,
+            isPlayer: isPlayerAttacker,
+            pan: expSp.pan,
+            distanceScale: expSp.distanceScale
+          });
+        }
+      }
+      if (playerId != null && Array.isArray(ev.hitFighterIds) && ev.hitFighterIds.includes(playerId)) {
+        audio.playDamageTaken({ heavy: true, damage: 55, weaponType: ev.weaponType });
+      }
       addCameraShake(isRpg ? 0.92 : 0.72);
       physics.applyImpulseAtPoint(pt, ev.radius ?? 4.4, isRpg ? 4.8 : 3.8, 0.65);
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.2), ev.z, isRpg ? 0xef4444 : 0xfacc15, (ev.radius ?? 4.2) * 1.15);
@@ -4930,13 +5079,41 @@ function handleDeathmatchEvents(events) {
           }
         }
       }
+      if (ev.hitFighter) {
+        const isPlayerShooter = playerId != null && ev.fighterId === playerId;
+        const isPlayerTarget = playerId != null && ev.targetId === playerId;
+        if (isPlayerShooter || isSpectator) {
+          const hitSp = computeSpatialAudio(ev.endX, ev.endY, ev.endZ);
+          audio.playHitConfirm({
+            weaponType: ev.weaponType,
+            isPlayer: isPlayerShooter,
+            pan: hitSp.pan,
+            distanceScale: hitSp.distanceScale
+          });
+        }
+        if (isPlayerTarget) {
+          audio.playDamageTaken({ heavy: false, damage: 10, weaponType: ev.weaponType });
+        }
+      }
     } else if (ev.type === 'kill') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
+      const isPlayerKiller = playerId != null && ev.killerId === playerId;
+      const isPlayerVictim = playerId != null && ev.victimId === playerId;
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.7), ev.z, 0xfef08a, 3.4);
       for (let k = 0; k < 14; k++) {
         spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 5.2, 1.4 + Math.random() * 3.0, (Math.random() - 0.5) * 5.2), 0, 0.14, 1.2, -1);
       }
-      addCameraShake(0.32);
+      audio.playElimination({
+        isPlayerKiller,
+        isPlayerVictim,
+        isSpectator,
+        streak: ev.killerStreak ?? 1,
+        weaponType: ev.weaponType,
+        pan: sp.pan,
+        distanceScale: sp.distanceScale
+      });
+      addCameraShake(isPlayerKiller || isPlayerVictim ? 0.42 : 0.32);
     } else if (ev.type === 'fighter_respawn') {
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, 0x38bdf8, 2.5);
     } else if (ev.type === 'match_over') {
@@ -4945,7 +5122,7 @@ function handleDeathmatchEvents(events) {
       for (let k = 0; k < 26; k++) {
         spawnParticle('spark', pt.clone(), new THREE.Vector3((Math.random() - 0.5) * 6.5, 2.0 + Math.random() * 4.0, (Math.random() - 0.5) * 6.5), 0, 0.16, 1.4, -1);
       }
-      audio.playExplosion();
+      audio.playMatchVictory(playerId != null && ev.winnerId === playerId);
       addCameraShake(0.65);
       showDisasterHint(ev.message, 4500);
     }
@@ -5109,7 +5286,10 @@ function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
 }
 
 document.getElementById('btn-mode-sandbox')?.addEventListener('click', () => setGameMode(GAME_MODES.SANDBOX));
-document.getElementById('btn-mode-deathmatch')?.addEventListener('click', () => setGameMode(GAME_MODES.DEATHMATCH));
+document.getElementById('btn-mode-deathmatch')?.addEventListener('click', () => {
+  audio.unlock();
+  setGameMode(GAME_MODES.DEATHMATCH);
+});
 _dmJoinBtn?.addEventListener('click', () => {
   audio.unlock();
   if (isDeathmatchPlayerActive()) {
@@ -5163,6 +5343,7 @@ window.addEventListener('keydown', (e) => {
   if (!isDeathmatchPlayerActive()) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  audio.unlock();
   dmProgrammaticInputOverride = false;
   const code = e.code;
   if (

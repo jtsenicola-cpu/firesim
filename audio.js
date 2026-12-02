@@ -20,6 +20,7 @@ export class FireAudioEngine {
     this.floodGain = null;
     this.quakeGain = null;
     this.noiseBuffer = null;
+    this.whiteNoiseBuffer = null;
     this.lastSteamTime = 0;
     this.lastCreakTime = 0;
     this.lastImpactTime = 0;
@@ -30,6 +31,12 @@ export class FireAudioEngine {
     this.lastCollapseTime = 0;
     this.lastFlamerTime = 0;
     this.lastGunshotTime = 0;
+    this.lastBlowTime = 0;
+    this.lastHitConfirmTime = 0;
+    this.lastStreamHitTime = 0;
+    this.lastDamageTakenTime = 0;
+    this.lastGrappleTime = 0;
+    this.lastKillTime = 0;
     this._mutedApplied = false;
     this._prev = {
       fire: -1,
@@ -76,6 +83,16 @@ export class FireAudioEngine {
         data[i] = (lastOut + 0.04 * white) / 1.04;
         lastOut = data[i];
         data[i] *= 3.2;
+      }
+    }
+
+    // 1-second stereo white noise buffer for crisp high-frequency hit transients, slaps, and cracks
+    const whiteLen = sampleRate;
+    this.whiteNoiseBuffer = this.ctx.createBuffer(2, whiteLen, sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = this.whiteNoiseBuffer.getChannelData(ch);
+      for (let i = 0; i < whiteLen; i++) {
+        data[i] = Math.random() * 2 - 1;
       }
     }
 
@@ -783,37 +800,733 @@ export class FireAudioEngine {
     osc.stop(now + 0.09);
   }
 
-  playFistPunch(heavy = false, pan = 0) {
+  _getWhiteNoise() {
+    return this.whiteNoiseBuffer || this.noiseBuffer;
+  }
+
+  _playNoiseBurst({
+    buffer,
+    startTime,
+    dur,
+    filterType = 'bandpass',
+    freqStart = 1200,
+    freqEnd = null,
+    Q = 1.0,
+    gainPeak = 0.2,
+    attack = 0.002,
+    pan = 0
+  }) {
+    if (!buffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = filterType;
+    filt.frequency.setValueAtTime(Math.max(20, freqStart), startTime);
+    if (freqEnd != null && freqEnd > 20) {
+      filt.frequency.exponentialRampToValueAtTime(freqEnd, startTime + dur);
+    }
+    if (Q != null) filt.Q.value = Q;
+    const g = this.ctx.createGain();
+    const peak = Math.max(0.002, gainPeak);
+    if (attack > 0.003) {
+      g.gain.setValueAtTime(0.001, startTime);
+      g.gain.linearRampToValueAtTime(peak, startTime + attack);
+    } else {
+      g.gain.setValueAtTime(peak, startTime);
+    }
+    g.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    src.connect(filt).connect(g);
+    const p = this._connectOutput(g, pan);
+    this._autoCleanup(src, p ? [src, filt, g, p] : [src, filt, g]);
+    const bufDur = buffer.duration || 1.0;
+    const maxOffset = Math.max(0, bufDur - dur - 0.05);
+    src.start(startTime, Math.random() * maxOffset, dur + 0.02);
+  }
+
+  _playTone({
+    type = 'sine',
+    startTime,
+    dur,
+    freqStart,
+    freqEnd = null,
+    gainPeak = 0.2,
+    attack = 0.002,
+    filterFreq = null,
+    filterEndFreq = null,
+    pan = 0
+  }) {
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freqStart), startTime);
+    if (freqEnd != null && freqEnd > 20) {
+      osc.frequency.exponentialRampToValueAtTime(freqEnd, startTime + dur);
+    }
+    const g = this.ctx.createGain();
+    const peak = Math.max(0.002, gainPeak);
+    if (attack > 0.003) {
+      g.gain.setValueAtTime(0.001, startTime);
+      g.gain.linearRampToValueAtTime(peak, startTime + attack);
+    } else {
+      g.gain.setValueAtTime(peak, startTime);
+    }
+    g.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+
+    const nodes = [osc, g];
+    if (filterFreq != null) {
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(Math.max(40, filterFreq), startTime);
+      if (filterEndFreq != null && filterEndFreq > 40) {
+        filt.frequency.exponentialRampToValueAtTime(filterEndFreq, startTime + dur);
+      }
+      osc.connect(filt).connect(g);
+      nodes.push(filt);
+    } else {
+      osc.connect(g);
+    }
+    const p = this._connectOutput(g, pan);
+    if (p) nodes.push(p);
+    this._autoCleanup(osc, nodes);
+    osc.start(startTime);
+    osc.stop(startTime + dur + 0.02);
+  }
+
+  playFistPunch(heavy = false, pan = 0, comboStep = 0, options = {}) {
     if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastBlowTime < 0.03) return;
+    this.lastBlowTime = now;
 
-    // Punchy leather-glove thump
-    const osc = this.ctx.createOscillator();
-    const og = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(heavy ? 135 : 175, now);
-    osc.frequency.exponentialRampToValueAtTime(heavy ? 36 : 52, now + (heavy ? 0.14 : 0.09));
-    og.gain.setValueAtTime(heavy ? 0.28 : 0.18, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.15 : 0.10));
-    osc.connect(og);
-    const op = this._connectOutput(og, pan);
-    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
-    osc.start(now);
-    osc.stop(now + (heavy ? 0.16 : 0.11));
+    const step = Math.max(0, Math.min(3, Number(comboStep) || 0));
+    const isLaunch = Boolean(options?.launch || step >= 3);
+    const isHeavy = Boolean(heavy || isLaunch);
+    const isPlayer = Boolean(options?.isPlayer);
+    const rawScale = isPlayer ? 1.15 : (options?.distanceScale ?? 1.0);
+    const presence = Math.max(0.24, Math.min(1.25, rawScale));
+    const outPan = isPlayer ? pan * 0.25 : pan;
+    const jitter = 0.94 + Math.random() * 0.12;
+    const stepPitch = 1 + step * 0.075;
 
-    // Short flesh/armor snap noise burst
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(heavy ? 950 : 1400, now);
-    bp.Q.value = 1.2;
-    const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(heavy ? 0.2 : 0.12, now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.10 : 0.06));
-    src.connect(bp).connect(ng);
-    const np = this._connectOutput(ng, pan);
-    this._autoCleanup(src, np ? [src, bp, ng, np] : [src, bp, ng]);
-    src.start(now, Math.random() * 2.5, heavy ? 0.11 : 0.07);
+    // 1. Deep punchy chest/body sub-bass thump
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: isLaunch ? 0.22 : (isHeavy ? 0.16 : 0.105),
+      freqStart: (isLaunch ? 195 : (isHeavy ? 155 : 178)) * jitter,
+      freqEnd: isLaunch ? 28 : (isHeavy ? 34 : 48),
+      gainPeak: (isLaunch ? 0.42 : (isHeavy ? 0.34 : 0.24)) * presence,
+      pan: outPan
+    });
+
+    // 2. Midrange punch body harmonic (ensures punch hits hard on laptop/phone speakers too)
+    this._playTone({
+      type: 'triangle',
+      startTime: now,
+      dur: isHeavy ? 0.095 : 0.065,
+      freqStart: (isHeavy ? 255 : 295) * stepPitch * jitter,
+      freqEnd: 68,
+      gainPeak: (isHeavy ? 0.20 : 0.13) * presence,
+      pan: outPan
+    });
+
+    // 3. Crisp leather/flesh slap crack ("THWACK!")
+    this._playNoiseBurst({
+      buffer: this._getWhiteNoise(),
+      startTime: now,
+      dur: isHeavy ? 0.068 : 0.044,
+      filterType: 'bandpass',
+      freqStart: (isHeavy ? 1700 : 2150) * stepPitch * jitter,
+      freqEnd: 680,
+      Q: 1.05,
+      gainPeak: (isHeavy ? 0.32 : 0.22) * presence,
+      pan: outPan
+    });
+
+    // 4. Meaty body crunch layer
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: isHeavy ? 0.13 : 0.075,
+      filterType: 'bandpass',
+      freqStart: (isHeavy ? 720 : 1050) * jitter,
+      freqEnd: 320,
+      Q: 0.95,
+      gainPeak: (isHeavy ? 0.26 : 0.16) * presence,
+      pan: outPan
+    });
+
+    // 5. Heavy hook / Uppercut secondary snap + kinetic lift ring
+    if (isHeavy) {
+      this._playNoiseBurst({
+        buffer: this._getWhiteNoise(),
+        startTime: now + 0.014,
+        dur: 0.042,
+        filterType: 'highpass',
+        freqStart: 2300,
+        Q: 0.8,
+        gainPeak: (isLaunch ? 0.24 : 0.16) * presence,
+        pan: outPan
+      });
+    }
+    if (isLaunch) {
+      this._playTone({
+        type: 'triangle',
+        startTime: now + 0.01,
+        dur: 0.18,
+        freqStart: 320,
+        freqEnd: 640,
+        gainPeak: 0.12 * presence,
+        filterFreq: 1850,
+        pan: outPan
+      });
+    }
+  }
+
+  playMeleeBlow(options = {}) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastBlowTime < 0.03) return;
+    this.lastBlowTime = now;
+
+    const kind = options.kind || 'ram';
+    const heavy = options.heavy !== false;
+    const isPlayer = Boolean(options.isPlayer);
+    const intensity = Math.max(0.3, Math.min(1.2, options.intensity ?? (heavy ? 0.95 : 0.65)));
+    const distScale = isPlayer ? 1.12 : (options.distanceScale ?? 1.0);
+    const scale = Math.max(0.24, Math.min(1.25, intensity * distScale));
+    const pan = isPlayer ? (options.pan || 0) * 0.25 : (options.pan || 0);
+    const jitter = 0.93 + Math.random() * 0.14;
+
+    // 1. Deep kinetic slam sub-thump
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: heavy ? 0.24 : 0.14,
+      freqStart: (kind === 'ram' ? 148 : 132) * jitter,
+      freqEnd: heavy ? 26 : 42,
+      gainPeak: (heavy ? 0.42 : 0.28) * scale,
+      pan
+    });
+
+    // 2. Heavy body/armor crunch
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: heavy ? 0.21 : 0.13,
+      filterType: 'lowpass',
+      freqStart: (kind === 'prop' ? 1150 : 860) * jitter,
+      freqEnd: 240,
+      gainPeak: (heavy ? 0.36 : 0.24) * scale,
+      pan
+    });
+
+    // 3. Crisp impact snap transient
+    this._playNoiseBurst({
+      buffer: this._getWhiteNoise(),
+      startTime: now,
+      dur: 0.062,
+      filterType: 'bandpass',
+      freqStart: 1950 * jitter,
+      freqEnd: 780,
+      Q: 1.15,
+      gainPeak: 0.26 * scale,
+      pan
+    });
+
+    // 4. Mid-punch resonant grit
+    this._playTone({
+      type: 'sawtooth',
+      startTime: now,
+      dur: 0.11,
+      freqStart: 215 * jitter,
+      freqEnd: 62,
+      gainPeak: 0.15 * scale,
+      filterFreq: 640,
+      pan
+    });
+  }
+
+  playHitConfirm(options = {}) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const weaponType = options.weaponType || 'pistol';
+    const isStream = weaponType === 'flamethrower' || weaponType === 'watergun';
+
+    if (isStream) {
+      if (now - this.lastStreamHitTime < 0.115) return;
+      this.lastStreamHitTime = now;
+    } else {
+      if (now - this.lastHitConfirmTime < 0.035) return;
+      this.lastHitConfirmTime = now;
+    }
+
+    const isPlayer = options.isPlayer !== false;
+    const heavy = Boolean(options.heavy || weaponType === 'sniper_rifle' || (options.damage ?? 0) >= 45);
+    const distScale = options.distanceScale ?? 1.0;
+    const scale = isPlayer ? 1.0 : Math.max(0.18, Math.min(0.65, distScale * 0.55));
+    const pan = isPlayer ? 0 : (options.pan || 0);
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    if (weaponType === 'flamethrower') {
+      // Crisp sear/sizzle hit tick
+      this._playNoiseBurst({
+        buffer: this._getWhiteNoise(),
+        startTime: now,
+        dur: 0.055,
+        filterType: 'bandpass',
+        freqStart: 3400 * jitter,
+        freqEnd: 1600,
+        Q: 1.7,
+        gainPeak: 0.13 * scale,
+        pan
+      });
+      this._playTone({
+        type: 'triangle',
+        startTime: now,
+        dur: 0.032,
+        freqStart: 940 * jitter,
+        freqEnd: 580,
+        gainPeak: 0.075 * scale,
+        pan
+      });
+      return;
+    }
+
+    if (weaponType === 'watergun') {
+      // Pressurized hydro-slap hit tick
+      this._playNoiseBurst({
+        buffer: this.noiseBuffer,
+        startTime: now,
+        dur: 0.068,
+        filterType: 'bandpass',
+        freqStart: 1250 * jitter,
+        freqEnd: 500,
+        Q: 1.1,
+        gainPeak: 0.15 * scale,
+        pan
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: now,
+        dur: 0.048,
+        freqStart: 430 * jitter,
+        freqEnd: 190,
+        gainPeak: 0.095 * scale,
+        pan
+      });
+      return;
+    }
+
+    if (heavy) {
+      // Heavy impact / Sniper rifle / Explosive splash hit-confirm: visceral crack + resonant double-tick
+      this._playNoiseBurst({
+        buffer: this._getWhiteNoise(),
+        startTime: now,
+        dur: 0.072,
+        filterType: 'bandpass',
+        freqStart: 2650 * jitter,
+        freqEnd: 880,
+        Q: 0.9,
+        gainPeak: 0.30 * scale,
+        pan
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: now,
+        dur: 0.13,
+        freqStart: 168 * jitter,
+        freqEnd: 42,
+        gainPeak: 0.30 * scale,
+        pan
+      });
+      this._playTone({
+        type: 'triangle',
+        startTime: now,
+        dur: 0.038,
+        freqStart: 1780 * jitter,
+        freqEnd: 1180,
+        gainPeak: 0.17 * scale,
+        pan
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: now + 0.018,
+        dur: 0.06,
+        freqStart: 2360 * jitter,
+        freqEnd: 1760,
+        gainPeak: 0.11 * scale,
+        pan
+      });
+      return;
+    }
+
+    // Crisp tactile bullet / blow hit-confirm ("THWIP-TICK") + compact body thud
+    const comboBoost = 1 + Math.max(0, Math.min(3, Number(options.comboStep) || 0)) * 0.06;
+    this._playTone({
+      type: 'triangle',
+      startTime: now,
+      dur: 0.03,
+      freqStart: 1520 * jitter * comboBoost,
+      freqEnd: 780,
+      gainPeak: 0.15 * scale,
+      pan
+    });
+    this._playNoiseBurst({
+      buffer: this._getWhiteNoise(),
+      startTime: now,
+      dur: 0.024,
+      filterType: 'highpass',
+      freqStart: 2700,
+      Q: 0.7,
+      gainPeak: 0.14 * scale,
+      pan
+    });
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: 0.058,
+      freqStart: 185 * jitter,
+      freqEnd: 62,
+      gainPeak: 0.16 * scale,
+      pan
+    });
+  }
+
+  playDamageTaken(options = {}) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastDamageTakenTime < 0.085) return;
+    this.lastDamageTakenTime = now;
+
+    const heavy = Boolean(options.heavy || (options.damage ?? 0) >= 30);
+    const sev = Math.max(0.45, Math.min(1.25, ((options.damage ?? 12) / 24) + (heavy ? 0.32 : 0)));
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    // 1. Muffled chest thud
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: heavy ? 0.17 : 0.12,
+      freqStart: 102 * jitter,
+      freqEnd: 30,
+      gainPeak: 0.28 * sev,
+      pan: 0
+    });
+
+    // 2. Low-pass armor/fabric impact brush
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: 0.11,
+      filterType: 'lowpass',
+      freqStart: 560,
+      freqEnd: 180,
+      gainPeak: 0.22 * sev,
+      pan: 0
+    });
+
+    // 3. Brief tense mid-low sting
+    this._playTone({
+      type: 'triangle',
+      startTime: now,
+      dur: 0.095,
+      freqStart: 245 * jitter,
+      freqEnd: 148,
+      gainPeak: 0.09 * sev,
+      filterFreq: 760,
+      pan: 0
+    });
+  }
+
+  playGrappleGrab(pan = 0, distanceScale = 1.0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastGrappleTime < 0.09) return;
+    this.lastGrappleTime = now;
+
+    const scale = Math.max(0.25, Math.min(1.1, distanceScale));
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: 0.08,
+      freqStart: 140,
+      freqEnd: 54,
+      gainPeak: 0.22 * scale,
+      pan
+    });
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: 0.075,
+      filterType: 'bandpass',
+      freqStart: 880,
+      freqEnd: 360,
+      Q: 1.0,
+      gainPeak: 0.18 * scale,
+      pan
+    });
+  }
+
+  playElimination(options = {}) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const isPlayerKiller = Boolean(options.isPlayerKiller);
+    const isPlayerVictim = Boolean(options.isPlayerVictim);
+    const isSpectator = Boolean(options.isSpectator);
+
+    // Never rate-limit the player's own kill confirm or own elimination
+    if (!isPlayerKiller && !isPlayerVictim) {
+      if (now - this.lastKillTime < 0.06) return;
+    }
+    this.lastKillTime = now;
+
+    const pan = options.pan || 0;
+    const distScale = Math.max(0.22, Math.min(1.0, options.distanceScale ?? 1.0));
+    const weaponType = options.weaponType || null;
+
+    // A. Human player was eliminated: heavy dramatic KO bass drop + descending power-down chord
+    if (isPlayerVictim) {
+      this._playTone({
+        type: 'sine',
+        startTime: now,
+        dur: 0.56,
+        freqStart: 122,
+        freqEnd: 22,
+        gainPeak: 0.48,
+        pan: 0
+      });
+      this._playNoiseBurst({
+        buffer: this.noiseBuffer,
+        startTime: now,
+        dur: 0.42,
+        filterType: 'lowpass',
+        freqStart: 1250,
+        freqEnd: 170,
+        gainPeak: 0.34,
+        pan: 0
+      });
+      this._playTone({
+        type: 'triangle',
+        startTime: now + 0.015,
+        dur: 0.52,
+        freqStart: 392,
+        freqEnd: 185,
+        gainPeak: 0.16,
+        filterFreq: 1150,
+        filterEndFreq: 260,
+        pan: -0.15
+      });
+      this._playTone({
+        type: 'triangle',
+        startTime: now + 0.045,
+        dur: 0.52,
+        freqStart: 311.13,
+        freqEnd: 138.59,
+        gainPeak: 0.14,
+        filterFreq: 950,
+        filterEndFreq: 220,
+        pan: 0.15
+      });
+      return;
+    }
+
+    // B. Satisfying Elimination Confirm (player scored the KO, or spectator mode)
+    if (isPlayerKiller || isSpectator) {
+      const presence = isPlayerKiller ? 1.0 : Math.max(0.45, Math.min(0.86, 0.82 * distScale));
+      const outPan = isPlayerKiller ? 0 : pan * 0.65;
+      const streak = Math.max(1, Math.min(6, Math.floor(options.streak) || 1));
+      const roots = [587.33, 659.25, 783.99, 880.0, 987.77, 1174.66]; // D5, E5, G5, A5, B5, D6
+      const rootFreq = roots[streak - 1];
+      const fifthFreq = rootFreq * 1.498;
+      const octFreq = rootFreq * 2.0;
+
+      // 1. Decisive finishing blow crunch & deep KO sub-drop
+      this._playTone({
+        type: 'sine',
+        startTime: now,
+        dur: 0.32,
+        freqStart: 158,
+        freqEnd: 29,
+        gainPeak: 0.46 * presence,
+        pan: outPan
+      });
+      this._playNoiseBurst({
+        buffer: this._getWhiteNoise(),
+        startTime: now,
+        dur: 0.09,
+        filterType: 'bandpass',
+        freqStart: 2250,
+        freqEnd: 680,
+        Q: 0.85,
+        gainPeak: 0.30 * presence,
+        pan: outPan
+      });
+      this._playNoiseBurst({
+        buffer: this.noiseBuffer,
+        startTime: now,
+        dur: 0.18,
+        filterType: 'lowpass',
+        freqStart: 540,
+        freqEnd: 160,
+        gainPeak: 0.24 * presence,
+        pan: outPan
+      });
+
+      // 2. Signature crystalline elimination chime (ascending perfect fifth with bell overtone)
+      this._playTone({
+        type: 'triangle',
+        startTime: now + 0.008,
+        dur: 0.25,
+        freqStart: rootFreq,
+        freqEnd: rootFreq * 0.996,
+        gainPeak: 0.20 * presence,
+        pan: outPan
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: now + 0.008,
+        dur: 0.18,
+        freqStart: rootFreq * 2.0,
+        gainPeak: 0.085 * presence,
+        pan: outPan
+      });
+
+      this._playTone({
+        type: 'sine',
+        startTime: now + 0.072,
+        dur: 0.44,
+        freqStart: fifthFreq,
+        freqEnd: fifthFreq * 0.998,
+        gainPeak: 0.22 * presence,
+        pan: outPan
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: now + 0.072,
+        dur: 0.32,
+        freqStart: fifthFreq * 2.0,
+        gainPeak: 0.08 * presence,
+        pan: outPan
+      });
+
+      // 3. Streak escalation sparkle (2x+ adds octave shimmer, 3x+ adds radiant upper harmonic)
+      if (streak >= 2) {
+        this._playTone({
+          type: 'sine',
+          startTime: now + 0.145,
+          dur: 0.48,
+          freqStart: octFreq,
+          gainPeak: (streak >= 3 ? 0.17 : 0.11) * presence,
+          pan: outPan
+        });
+      }
+      if (streak >= 3) {
+        this._playTone({
+          type: 'triangle',
+          startTime: now + 0.21,
+          dur: 0.45,
+          freqStart: octFreq * 1.25,
+          gainPeak: 0.10 * presence,
+          filterFreq: 4200,
+          pan: outPan
+        });
+      }
+
+      // 4. Heavy/Melee/Sniper/Explosive KO resonant anvil-punch body ring
+      if (
+        weaponType === 'fists' ||
+        weaponType === 'sniper_rifle' ||
+        weaponType === 'rpg' ||
+        weaponType === 'grenade'
+      ) {
+        this._playTone({
+          type: 'triangle',
+          startTime: now + 0.012,
+          dur: 0.28,
+          freqStart: rootFreq * 0.5,
+          freqEnd: rootFreq * 0.48,
+          gainPeak: 0.13 * presence,
+          filterFreq: 1600,
+          pan: outPan
+        });
+      }
+
+      // 5. Airy crystalline shimmer tail
+      this._playNoiseBurst({
+        buffer: this._getWhiteNoise(),
+        startTime: now + 0.015,
+        dur: 0.24,
+        filterType: 'bandpass',
+        freqStart: 4200,
+        freqEnd: 1900,
+        Q: 2.0,
+        gainPeak: 0.065 * presence,
+        pan: outPan
+      });
+      return;
+    }
+
+    // C. Distant AI-vs-AI elimination while human player is actively fighting
+    const scale = Math.max(0.16, Math.min(0.50, distScale * 0.46));
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: 0.19,
+      freqStart: 128,
+      freqEnd: 36,
+      gainPeak: 0.24 * scale,
+      pan
+    });
+    this._playTone({
+      type: 'sine',
+      startTime: now + 0.02,
+      dur: 0.24,
+      freqStart: 660,
+      gainPeak: 0.10 * scale,
+      pan
+    });
+  }
+
+  playMatchVictory(isPlayerWinner = false) {
+    if (!this.initialized || !this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const boost = isPlayerWinner ? 1.05 : 0.85;
+
+    // Celebratory bass boom
+    this._playTone({
+      type: 'sine',
+      startTime: now,
+      dur: 0.62,
+      freqStart: 120,
+      freqEnd: 30,
+      gainPeak: 0.40 * boost,
+      pan: 0
+    });
+
+    // Bright ascending major-triad fanfare arpeggio (C5 -> E5 -> G5 -> C6)
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < notes.length; i++) {
+      const t = now + i * 0.085;
+      const isTop = i === notes.length - 1;
+      const dur = isTop ? 0.85 : 0.42;
+      const freq = notes[i];
+      this._playTone({
+        type: 'triangle',
+        startTime: t,
+        dur,
+        freqStart: freq,
+        gainPeak: (isTop ? 0.22 : 0.16) * boost,
+        filterFreq: 3600,
+        pan: (i - 1.5) * 0.16
+      });
+      this._playTone({
+        type: 'sine',
+        startTime: t,
+        dur: dur * 0.85,
+        freqStart: freq * 2.0,
+        gainPeak: (isTop ? 0.10 : 0.06) * boost,
+        pan: (i - 1.5) * 0.16
+      });
+    }
   }
 }

@@ -2413,6 +2413,7 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
       killerId: killer ? killer.id : null,
       victimId: victim.id,
       killerKills: killer ? killer.kills : 0,
+      killerStreak: killer ? killer.streak : 0,
       killLimit: match.killLimit,
       weaponType,
       reason,
@@ -2488,7 +2489,7 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
   const reason = weaponType === WEAPON_TYPES.RPG ? 'RPG Blast' : 'Frag Grenade';
 
   match.stats.totalExplosions++;
-  events.push({
+  const explosionEvent = {
     type: 'weapon_explosion',
     attackerId: owner ? owner.id : null,
     weaponType,
@@ -2497,8 +2498,11 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
     y,
     z,
     radius,
-    wallDamage: wallDmg
-  });
+    wallDamage: wallDmg,
+    hitCount: 0,
+    hitFighterIds: []
+  };
+  events.push(explosionEvent);
 
   // RPG explosions leave a lingering burning fuel pool on the ground
   if (weaponType === WEAPON_TYPES.RPG) {
@@ -2523,6 +2527,7 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
     const selfScale = owner && f.id === owner.id ? 0.42 : 1.0;
     const dmg = (isDirect && weaponType === WEAPON_TYPES.RPG ? spec.damage : splashDmg * falloff) * selfScale;
 
+    explosionEvent.hitFighterIds.push(f.id);
     if (owner && f.id !== owner.id) {
       hitCount++;
       owner.weaponHitsLanded++;
@@ -2542,6 +2547,7 @@ function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events,
       launchFighter(f, owner, (dx / hlen) * kb, 5.2 + 4.0 * falloff, (dz / hlen) * kb, 1.25, match, events);
     }
   }
+  explosionEvent.hitCount = hitCount;
 
   // Shatter unbroken windows inside blast radius
   if (env.windows) {
@@ -2869,6 +2875,7 @@ function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
     weaponId: w.id,
     weaponType: w.type,
     name: spec.name,
+    damage: spec.damage,
     x: nx,
     y: ny,
     z: nz,
@@ -4453,6 +4460,7 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
         type: 'strike_hit',
         attackerId: f.id,
         targetId: hitTarget.id,
+        weaponType: 'shoulder_ram',
         heavy: true,
         damage: dmg,
         x: (f.x + hitTarget.x) * 0.5,
@@ -4546,6 +4554,7 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
           hand: move.hand,
           comboStep: moveIdx,
           heavy,
+          launch: Boolean(move.launch),
           damage: dmg,
           x: (f.x + target.x) * 0.5,
           y: f.y + 1.15,
@@ -5973,6 +5982,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
             type: 'strike_hit',
             attackerId: f.id,
             targetId: opp.id,
+            weaponType: 'shoulder_ram',
             heavy: true,
             damage: dmg,
             x: (f.x + opp.x) * 0.5,
@@ -6052,6 +6062,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
             hand: move.hand,
             comboStep: moveIdx,
             heavy,
+            launch: Boolean(move.launch),
             damage: dmg,
             x: (f.x + opp.x) * 0.5,
             y: f.y + 1.15,
