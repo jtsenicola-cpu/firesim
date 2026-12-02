@@ -4970,6 +4970,11 @@ function handleDeathmatchEvents(events) {
         combatJuice.triggerHitstop(0.048);
         combatJuice.showKillCallout(`☠️ KO'D BY ${ev.killerName || 'HAZARD'}`, '#fb7185');
       }
+    } else if (ev.type === 'pickup_heal') {
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.5), ev.z, 0x34d399, 2.4);
+      if (playerId != null && ev.fighterId === playerId) {
+        combatJuice.showKillCallout(`💚 ${ev.label} (+${Math.round(ev.healed || 45)} HP)`, '#6ee7b7');
+      }
     } else if (ev.type === 'fighter_respawn') {
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, 0x38bdf8, 2.5);
     } else if (ev.type === 'match_over') {
@@ -4996,6 +5001,18 @@ function stepDeathmatchMode(dt, elapsed) {
   const events = stepDeathmatch(activeDeathmatch, dt, env);
   if (events.length > 0) {
     handleDeathmatchEvents(events);
+  }
+  // Sync live driveable Barangay Jeepneys & Tricycles to their 3D town meshes
+  if (Array.isArray(activeDeathmatch.vehicles) && filipinoTown?.visualsById) {
+    for (let vi = 0; vi < activeDeathmatch.vehicles.length; vi++) {
+      const v = activeDeathmatch.vehicles[vi];
+      const vis = filipinoTown.visualsById.get(v.propId);
+      if (!vis || !vis.group || v.destroyed) continue;
+      if (v.driverId != null || v.speed > 0.02 || !v.grounded) {
+        vis.group.position.set(v.x, v.y, v.z);
+        vis.group.rotation.set(v.pitch || 0, v.yaw || 0, v.roll || 0);
+      }
+    }
   }
   matchEventDirector.step(dt, { matchOver: Boolean(activeDeathmatch.matchOver) });
 

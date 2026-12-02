@@ -3649,6 +3649,81 @@ test('Normal bullets (pistol, assault rifle, sniper) cannot tear down structural
   }
 });
 
+test('Driveable Jeepneys/Tricycles, Health Pickups (Medkits), and Shootable Explosive Red LPG Tanks', () => {
+  const dm = createDeathmatchState({ anchorX: 10, anchorZ: 8, fighterCount: 2, weapons: [] });
+  assert.ok(dm.vehicles.length >= 2, 'Deathmatch should expose driveable jeepneys & tricycles');
+  assert.equal(dm.pickups.length, 6, 'Deathmatch should spawn 6 landmark health pickups');
+  assert.equal(dm.lpgTanks.length, 8, 'Deathmatch should spawn 8 shootable red LPG tanks');
+
+  joinDeathmatchAsFighter(dm, 0);
+  const f0 = dm.fighters[0];
+  const f1 = dm.fighters[1];
+  const flatEnv = {
+    getGroundY: () => -0.18,
+    getWaterAt: () => ({ depth: 0, surfaceY: -0.18, flowX: 0, flowZ: 0 }),
+    getTempAt: () => 22,
+    blocks: [],
+    windows: [],
+    props: [],
+    hazards: { lampPosts: [], trees: [], fires: [], tornadoes: [] }
+  };
+
+  // 1. Enter Jeepney with [E], accelerate forward, ram rival fighter, then exit (ghost-ride)
+  const jeep = dm.vehicles.find((v) => v.kind === 'jeepney');
+  assert.ok(jeep);
+  jeep.x = 0; jeep.z = 8; jeep.yaw = Math.PI * 0.5;
+  f0.x = 0.8; f0.z = 8.4; f0.y = -0.18;
+  f1.x = 7.5; f1.z = 8.0; f1.y = -0.18; f1.hp = 100;
+
+  const inter = findNearbyPlayerInteractable(dm, f0, flatEnv, 3.0);
+  assert.equal(inter?.kind, 'vehicle', 'Nearby jeepney should be interactable');
+  setDeathmatchPlayerInput(dm, { interactPressed: true, moveForward: 1 });
+  stepDeathmatch(dm, 0.03, flatEnv);
+  assert.equal(f0.vehicleId, jeep.id, 'Player should be driving the jeepney');
+  assert.equal(jeep.driverId, f0.id);
+
+  // Accelerate into f1
+  setDeathmatchPlayerInput(dm, { interactPressed: false, moveForward: 1 });
+  let rammed = false;
+  for (let i = 0; i < 45; i++) {
+    const evs = stepDeathmatch(dm, 0.03, flatEnv);
+    if (evs.some((e) => e.type === 'strike_hit' && e.weaponType === 'vehicle_ram')) rammed = true;
+  }
+  assert.equal(rammed, true, 'Speeding jeepney should ram rival fighter');
+  assert.ok(f1.hp < 100, 'Rammed fighter should take damage');
+  assert.ok(jeep.speed > 5.0, 'Jeepney should reach driving speed');
+
+  // Exit jeepney -> ghost-ride continues moving!
+  setDeathmatchPlayerInput(dm, { interactPressed: true });
+  stepDeathmatch(dm, 0.03, flatEnv);
+  assert.equal(f0.vehicleId, null, 'Player should exit vehicle on [E]');
+  assert.ok(jeep.speed > 3.0, 'Exited vehicle should keep rolling (ghost-ride)');
+
+  // 2. Health pickup heals wounded fighter & extinguishes fire
+  const med = dm.pickups[0];
+  f0.hp = 40;
+  f0.burnTimer = 4.0;
+  f0.x = med.x; f0.z = med.z; f0.y = med.y;
+  setDeathmatchPlayerInput(dm, { interact: false, moveForward: 0 });
+  const healEvs = stepDeathmatch(dm, 0.03, flatEnv);
+  assert.ok(healEvs.some((e) => e.type === 'pickup_heal'), 'Touching medkit should emit pickup_heal');
+  assert.equal(f0.hp, 85, 'Medkit should restore +45 HP');
+  assert.equal(f0.burnTimer, 0, 'Medkit should extinguish active fire');
+  assert.equal(med.active, false, 'Consumed medkit should enter respawn cooldown');
+
+  // 3. Shootable red LPG tank detonates on a single pistol shot!
+  const tank = dm.lpgTanks[0];
+  const pistol = spawnDeathmatchWeapon(dm, WEAPON_TYPES.PISTOL, tank.x - 4, tank.y, tank.z);
+  pistol.heldBy = f0.id;
+  f0.weapon = pistol;
+  f0.weaponCooldown = 0;
+  f0.x = tank.x - 4.0; f0.z = tank.z; f0.y = tank.y; f0.yaw = Math.PI * 0.5;
+  setDeathmatchPlayerInput(dm, { fire: true, yaw: Math.PI * 0.5, pitch: 0 });
+  const blastEvs = stepDeathmatch(dm, 0.03, flatEnv);
+  assert.equal(tank.active, false, 'Shot red LPG tank should detonate');
+  assert.ok(blastEvs.some((e) => e.type === 'weapon_explosion' && e.name === 'LPG Tank Blast'), 'LPG detonation should emit weapon_explosion');
+});
+
 
 
 

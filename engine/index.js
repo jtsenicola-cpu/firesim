@@ -14,10 +14,11 @@ export * from './terrain-mesh.js';
 export * from './fracture-geoms.js';
 export * from './hose-fx.js';
 
-// Core Physics, Terrain, Ragdoll & Impact
+// Core Physics, Terrain, Ragdoll, Vehicles & Impact
 export * from './physics.js';
 export * from './terrain.js';
 export * from './ragdoll.js';
+export * from './vehicle.js';
 export * from './impact.js';
 
 // Fluids & Buoyancy

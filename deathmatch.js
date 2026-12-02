@@ -8,8 +8,10 @@
 import { computeTornadoBodyForce } from './engine/tornado.js';
 import { computeFloodBodyForce, computeFloodSurfaceAt } from './engine/disasters.js';
 import { ArticulatedRagdoll, RAGDOLL_NODES } from './engine/ragdoll.js';
+import { createVehicleState, stepVehicle } from './engine/vehicle.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
-import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH } from './filipino-town.js';
+import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH, FILIPINO_PROPS } from './filipino-town.js';
+import { getBarangayElevation } from './game/topography.js';
 
 export const GAME_MODES = Object.freeze({
   SANDBOX: 'sandbox',
@@ -26,6 +28,26 @@ export function normalizeGameMode(mode) {
 
 export const DEATHMATCH_KILL_LIMIT = 20;
 export const SWIM_WAIST_DEPTH = 0.78;
+
+export const HEALTH_PICKUP_SPOTS = Object.freeze([
+  { id: 'med_fire_station', label: 'BFP Medkit', x: -37.0, z: -11.5 },
+  { id: 'med_karinderya', label: 'Karinderya Halo-Halo', x: -18.8, z: 16.5 },
+  { id: 'med_panaderia', label: 'Hot Pandesal', x: 47.2, z: 15.2 },
+  { id: 'med_school', label: 'Clinic Medkit', x: 63.5, z: 16.0 },
+  { id: 'med_warehouse', label: 'First-Aid Kit', x: 64.0, z: -10.5 },
+  { id: 'med_kiosko', label: 'Plaza Medkit', x: 24.5, z: -11.2 }
+]);
+
+export const LPG_TANK_SPOTS = Object.freeze([
+  { id: 'lpg_gas_station', x: -33.2, z: 17.5 },
+  { id: 'lpg_karinderya', x: -15.2, z: 18.2 },
+  { id: 'lpg_sari_sari', x: -8.2, z: 1.5 },
+  { id: 'lpg_palengke', x: 39.2, z: 1.8 },
+  { id: 'lpg_warehouse', x: 62.0, z: -14.2 },
+  { id: 'lpg_simbahan', x: -18.2, z: -3.2 },
+  { id: 'lpg_pisonet', x: 12.0, z: 26.2 },
+  { id: 'lpg_court', x: 23.8, z: 18.2 }
+]);
 export const FIGHTER_HEIGHT = 1.82;
 export const FIGHTER_RADIUS = 0.42;
 export const FIGHTER_MASS = 82.0;
@@ -816,6 +838,49 @@ export function createDeathmatchState(options = {}) {
   const weaponHits = {};
   for (const wt of ALL_WEAPON_TYPES) weaponHits[wt] = 0;
 
+  // Driveable Barangay jeepneys & tricycles
+  const vehicles = [];
+  let nextVehId = 1;
+  for (let i = 0; i < FILIPINO_PROPS.length; i++) {
+    const p = FILIPINO_PROPS[i];
+    if (p.kind !== 'jeepney' && p.kind !== 'tricycle') continue;
+    const vy = groundY + getBarangayElevation(p.x, p.z);
+    vehicles.push(createVehicleState({
+      id: nextVehId++,
+      propId: `prop_${p.id}`,
+      kind: p.kind,
+      name: p.name,
+      x: p.x,
+      y: vy,
+      z: p.z,
+      yaw: p.rotY || 0
+    }));
+  }
+
+  // Strategic landmark health pickups (+45 HP + extinguish fire)
+  const pickups = HEALTH_PICKUP_SPOTS.map((sp) => ({
+    id: sp.id,
+    kind: 'medkit',
+    label: sp.label,
+    x: sp.x,
+    y: groundY + getBarangayElevation(sp.x, sp.z),
+    z: sp.z,
+    heal: 45,
+    active: true,
+    respawnTimer: 0
+  }));
+
+  // Shootable / rammable explosive red LPG gas cylinders
+  const lpgTanks = LPG_TANK_SPOTS.map((sp) => ({
+    id: sp.id,
+    x: sp.x,
+    y: groundY + getBarangayElevation(sp.x, sp.z),
+    z: sp.z,
+    radius: 0.45,
+    active: true,
+    respawnTimer: 0
+  }));
+
   const state = {
     active: true,
     mode: GAME_MODES.DEATHMATCH,
@@ -832,6 +897,9 @@ export function createDeathmatchState(options = {}) {
     matchOver: null, // { winnerId, winnerName, kills, killLimit, timer, rematchDelay, message }
     fighters,
     weapons,
+    vehicles,
+    pickups,
+    lpgTanks,
     nextWeaponId: nextWeaponRef.id,
     weaponRespawns: [],
     fireHazards,
@@ -1007,6 +1075,42 @@ export function setDeathmatchPlayerInput(match, patch = {}) {
  */
 export function findNearbyPlayerInteractable(match, fighter, env = {}, maxDist = 2.25) {
   if (!match || !fighter || fighter.state === 'ko') return null;
+
+  // Currently driving -> [E] Exit Vehicle
+  if (fighter.vehicleId != null && Array.isArray(match.vehicles)) {
+    const curVeh = match.vehicles.find((vh) => vh.id === fighter.vehicleId);
+    if (curVeh) {
+      return {
+        kind: 'vehicle_exit',
+        vehicle: curVeh,
+        dist: 0,
+        label: `[E] Exit ${curVeh.icon} ${curVeh.name}`
+      };
+    }
+  }
+
+  // Nearby intact driveable vehicle (Jeepney / Tricycle)
+  if (Array.isArray(match.vehicles)) {
+    let bestVeh = null;
+    let bestVehDist = Math.max(3.4, maxDist + 1.1);
+    for (let i = 0; i < match.vehicles.length; i++) {
+      const vh = match.vehicles[i];
+      if (!vh || vh.destroyed || vh.driverId != null) continue;
+      const d = dist2D(fighter.x, fighter.z, vh.x, vh.z);
+      if (d < bestVehDist && Math.abs((vh.y ?? fighter.y) - fighter.y) < 2.2) {
+        bestVehDist = d;
+        bestVeh = vh;
+      }
+    }
+    if (bestVeh) {
+      return {
+        kind: 'vehicle',
+        vehicle: bestVeh,
+        dist: bestVehDist,
+        label: `[E] Drive ${bestVeh.icon} ${bestVeh.name}`
+      };
+    }
+  }
   let bestWeapon = null;
   let bestWeaponDist = maxDist;
   const weapons = match.weapons || [];
@@ -2262,6 +2366,7 @@ function respawnFighter(match, fighter, env, events) {
   fighter.onWatchtower = false;
   fighter.climbingWatchtower = false;
   fighter.ragdoll = null;
+  fighter.vehicleId = null;
   fighter.flinchPitch = 0;
   fighter.flinchRoll = 0;
   fighter.flinchVelPitch = 0;
@@ -2385,6 +2490,11 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     victim.stateTimer = 0;
     victim.respawnTimer = 2.6;
     victim.actionLabel = 'ELIMINATED';
+    if (victim.vehicleId != null && Array.isArray(match.vehicles)) {
+      const vh = match.vehicles.find((v) => v.id === victim.vehicleId);
+      if (vh && vh.driverId === victim.id) vh.driverId = null;
+      victim.vehicleId = null;
+    }
 
     // Ragdoll knockback & tumble impulse away from killer or blast
     let kbX = 0;
@@ -2609,6 +2719,58 @@ function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0, match = 
   });
   rag.applySpinImpulse(clamp(victim.tumbleVx * 0.25, -4.5, 4.5), clamp(victim.tumbleVz * 0.25, -4.5, 4.5));
   victim.ragdoll = rag;
+}
+
+function detonateLpgTank(match, tank, attacker, env, events) {
+  if (!tank || !tank.active) return;
+  tank.active = false;
+  tank.respawnTimer = 28.0;
+  const radius = 5.2;
+  const maxDmg = 78;
+
+  match.stats.totalExplosions++;
+  let hitCount = 0;
+  for (let i = 0; i < match.fighters.length; i++) {
+    const f = match.fighters[i];
+    if (!f || f.state === 'ko') continue;
+    const d = Math.hypot(f.x - tank.x, f.z - tank.z);
+    if (d > radius) continue;
+    const falloff = clamp(1 - d / radius, 0.22, 1.0);
+    const dmg = maxDmg * falloff;
+    hitCount++;
+    applyDamage(match, f, attacker, dmg, events, 'LPG Tank Blast', WEAPON_TYPES.RPG);
+    if (f.state !== 'ko') {
+      const dx = f.x - tank.x;
+      const dz = f.z - tank.z;
+      const len = Math.hypot(dx, dz) || 1;
+      launchFighter(f, attacker, (dx / len) * 13.5 * falloff, 5.6 + falloff * 3.8, (dz / len) * 13.5 * falloff, 1.15, match, events);
+    }
+  }
+
+  events.push({
+    type: 'weapon_explosion',
+    attackerId: attacker ? attacker.id : null,
+    weaponType: WEAPON_TYPES.RPG,
+    name: 'LPG Tank Blast',
+    x: tank.x,
+    y: tank.y + 0.55,
+    z: tank.z,
+    radius,
+    wallDamage: 1.05,
+    hitCount
+  });
+  setCommentary(match, events, `💥🔥 ${attacker ? attacker.name : 'An explosion'} detonated an LPG tank!`, attacker?.id ?? null, 'explosion');
+
+  // Chain-detonate any neighboring active LPG tanks within blast radius
+  if (Array.isArray(match.lpgTanks)) {
+    for (let i = 0; i < match.lpgTanks.length; i++) {
+      const other = match.lpgTanks[i];
+      if (!other || !other.active) continue;
+      if (dist2D(tank.x, tank.z, other.x, other.z) <= radius) {
+        detonateLpgTank(match, other, attacker, env, events);
+      }
+    }
+  }
 }
 
 function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events, directHitFighter = null) {
@@ -2918,6 +3080,27 @@ function fireHitscanWeapon(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, s
           dirZ: dz,
           speed: 18.0
         });
+      }
+    }
+  }
+
+  // Check if bullet hits any active explosive red LPG tank along the ray
+  if (Array.isArray(match.lpgTanks)) {
+    for (let ti = 0; ti < match.lpgTanks.length; ti++) {
+      const tank = match.lpgTanks[ti];
+      if (!tank || !tank.active) continue;
+      const toX = tank.x - nx;
+      const toY = (tank.y + 0.52) - ny;
+      const toZ = tank.z - nz;
+      const proj = toX * dx + toY * dy + toZ * dz;
+      if (proj <= 0.1 || proj >= bestDist) continue;
+      const cx = nx + dx * proj;
+      const cy = ny + dy * proj;
+      const cz = nz + dz * proj;
+      if (Math.hypot(tank.x - cx, tank.z - cz) < (tank.radius + 0.35) && Math.abs((tank.y + 0.52) - cy) < 0.85) {
+        bestDist = proj;
+        detonateLpgTank(match, tank, fighter, env, events);
+        break;
       }
     }
   }
@@ -4757,6 +4940,48 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     return false;
   }
 
+  // Currently driving a Barangay Jeepney or Tricycle!
+  if (f.vehicleId != null && Array.isArray(match.vehicles)) {
+    const v = match.vehicles.find((vh) => vh.id === f.vehicleId);
+    if (!v || v.destroyed || interactPressed) {
+      if (v) {
+        v.driverId = null;
+        // Step out cleanly to the side; vehicle keeps rolling (ghost-riding!)
+        f.x = clamp(v.x + Math.cos(v.yaw) * 1.9, ARENA_BOUNDS.minX + 1, ARENA_BOUNDS.maxX - 1);
+        f.z = clamp(v.z - Math.sin(v.yaw) * 1.9, ARENA_BOUNDS.minZ + 1, ARENA_BOUNDS.maxZ - 1);
+        f.y = typeof env.getGroundY === 'function' ? env.getGroundY(f.x, v.y + 0.8, f.z) : v.y;
+      }
+      f.vehicleId = null;
+      f.state = 'approach';
+      f.stateTimer = 0;
+      return false;
+    }
+
+    stepVehicle(v, dt, {
+      throttle: inp.moveForward || 0,
+      steer: -(inp.moveRight || 0),
+      handbrake: Boolean(inp.jump)
+    }, {
+      getGroundY: env.getGroundY,
+      getWaterAt: env.getWaterAt,
+      bounds: ARENA_BOUNDS,
+      gravity: GRAVITY
+    });
+    f.x = v.x;
+    f.y = v.y + 0.35;
+    f.z = v.z;
+    f.yaw = v.yaw;
+    f.vx = v.vx;
+    f.vz = v.vz;
+    f.vy = v.vy;
+    f.grounded = v.grounded;
+    f.state = 'driving';
+    f.firingWeapon = false;
+    f.aimingLaser = false;
+    f.actionLabel = `${v.icon} ${Math.round(v.speed * 3.6)} KM/H`;
+    return true;
+  }
+
   // Recover smoothly back to active player locomotion
   if (f.state === 'recover') {
     f.tumbleX *= Math.exp(-12 * dt);
@@ -4894,10 +5119,23 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     }
   }
 
-  // Explicit [E] Interact: Swap weapon OR grab nearby throwable prop
+  // Explicit [E] Interact: Enter vehicle, swap weapon, OR grab nearby throwable prop
   if (interactPressed) {
     const nearby = findNearbyPlayerInteractable(match, f, env, 2.35);
-    if (nearby && nearby.kind === 'weapon') {
+    if (nearby && nearby.kind === 'vehicle') {
+      const vh = nearby.vehicle;
+      vh.driverId = f.id;
+      vh.lastDriverId = f.id;
+      f.vehicleId = vh.id;
+      f.state = 'driving';
+      f.stateTimer = 0;
+      f.firingWeapon = false;
+      f.aimingLaser = false;
+      f.heldProp = null;
+      f.actionLabel = `${vh.icon} DRIVING`;
+      setCommentary(match, events, `${vh.icon} ${f.name} hopped into the ${vh.name}!`, f.id, 'env');
+      return true;
+    } else if (nearby && nearby.kind === 'weapon') {
       if (f.weapon) {
         dropFighterWeapon(match, f, events, 0.85);
       }
@@ -5094,6 +5332,140 @@ export function stepDeathmatch(match, rawDt, env = {}) {
   const events = [];
   if (!match || !match.active) return events;
   const dt = clamp(rawDt, 0.001, 0.05);
+
+  // Step coasting/ghost-riding vehicles & handle vehicle ramming (fighters, LPG tanks, destructible cover)
+  if (Array.isArray(match.vehicles)) {
+    for (let vi = 0; vi < match.vehicles.length; vi++) {
+      const v = match.vehicles[vi];
+      if (!v || v.destroyed) continue;
+      if (v.driverId == null && (v.speed > 0.05 || !v.grounded)) {
+        stepVehicle(v, dt, null, {
+          getGroundY: env.getGroundY,
+          getWaterAt: env.getWaterAt,
+          bounds: ARENA_BOUNDS,
+          gravity: GRAVITY
+        });
+      }
+      if (v.speed > 4.6) {
+        const driver = v.driverId != null
+          ? match.fighters[v.driverId]
+          : (v.lastDriverId != null ? match.fighters[v.lastDriverId] : null);
+        // 1. Ram rival fighters into Euphoria-lite active ragdolls!
+        if (v.ramCooldown <= 0) {
+          for (let fi = 0; fi < match.fighters.length; fi++) {
+            const target = match.fighters[fi];
+            if (!target || target.state === 'ko' || target.id === v.driverId) continue;
+            const d = dist2D(v.x, v.z, target.x, target.z);
+            if (d < Math.max(v.halfW, v.halfL) + 0.65 && Math.abs(v.y - target.y) < 1.8) {
+              const dmg = clamp(v.speed * 3.1 * v.ramMass, 22, 72);
+              applyDamage(match, target, driver, dmg, events, `${v.name} Ram`);
+              if (target.state !== 'ko') {
+                const dirX = v.vx / (v.speed || 1);
+                const dirZ = v.vz / (v.speed || 1);
+                launchFighter(target, driver, dirX * (v.speed * 0.95 + 4.5), 5.2 + v.speed * 0.18, dirZ * (v.speed * 0.95 + 4.5), 1.25, match, events);
+              }
+              events.push({
+                type: 'strike_hit',
+                attackerId: driver ? driver.id : null,
+                targetId: target.id,
+                weaponType: 'vehicle_ram',
+                heavy: true,
+                damage: dmg,
+                x: target.x,
+                y: target.y + 1.0,
+                z: target.z
+              });
+              setCommentary(match, events, `${v.icon}💥 ${driver ? driver.name : 'A runaway ' + v.name} plowed into ${target.name}!`, driver?.id ?? null, 'strike');
+              v.ramCooldown = 0.35;
+              break;
+            }
+          }
+        }
+        // 2. Detonate LPG tanks on ram!
+        if (Array.isArray(match.lpgTanks)) {
+          for (let ti = 0; ti < match.lpgTanks.length; ti++) {
+            const tank = match.lpgTanks[ti];
+            if (!tank || !tank.active) continue;
+            if (dist2D(v.x, v.z, tank.x, tank.z) < Math.max(v.halfW, v.halfL) + tank.radius + 0.3) {
+              detonateLpgTank(match, tank, driver, env, events);
+            }
+          }
+        }
+        // 3. Smash through destructible cover obstacles at high speed!
+        if (v.speed > 7.5 && Array.isArray(env.obstacles)) {
+          for (let oi = 0; oi < env.obstacles.length; oi++) {
+            const ob = env.obstacles[oi];
+            if (!ob || ob.destroyed || ob.id === v.propId || ob.destructible === false) continue;
+            if (dist2D(v.x, v.z, ob.x, ob.z) < Math.max(v.halfW, v.halfL) + Math.max(ob.w || 1, ob.d || 1) * 0.45) {
+              events.push({
+                type: 'town_damage',
+                fighterId: driver ? driver.id : null,
+                townObjectId: ob.id,
+                name: ob.name || 'Cover',
+                x: ob.x,
+                y: v.y + 0.8,
+                z: ob.z,
+                dirX: v.vx / (v.speed || 1),
+                dirY: 0.15,
+                dirZ: v.vz / (v.speed || 1),
+                damage: 0.95 * v.ramMass,
+                reason: 'vehicle_ram',
+                subtle: false
+              });
+              v.vx *= 0.68;
+              v.vz *= 0.68;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Step Health Pickups (+45 HP + extinguish fire) & respawns
+  if (Array.isArray(match.pickups)) {
+    for (let pi = 0; pi < match.pickups.length; pi++) {
+      const pk = match.pickups[pi];
+      if (!pk) continue;
+      if (!pk.active) {
+        pk.respawnTimer = Math.max(0, pk.respawnTimer - dt);
+        if (pk.respawnTimer <= 0) pk.active = true;
+        continue;
+      }
+      for (let fi = 0; fi < match.fighters.length; fi++) {
+        const f = match.fighters[fi];
+        if (!f || f.state === 'ko' || (f.hp >= f.maxHp - 0.5 && f.burnTimer <= 0)) continue;
+        if (dist2D(f.x, f.z, pk.x, pk.z) < 1.55 && Math.abs(f.y - pk.y) < 1.8) {
+          const healed = Math.min(pk.heal, f.maxHp - f.hp);
+          f.hp = Math.min(f.maxHp, f.hp + pk.heal);
+          f.burnTimer = 0;
+          pk.active = false;
+          pk.respawnTimer = 18.0;
+          events.push({
+            type: 'pickup_heal',
+            fighterId: f.id,
+            label: pk.label,
+            healed,
+            x: pk.x,
+            y: pk.y + 0.8,
+            z: pk.z
+          });
+          setCommentary(match, events, `💚 ${f.name} grabbed ${pk.label} (+${Math.round(healed)} HP)!`, f.id, 'env');
+          break;
+        }
+      }
+    }
+  }
+
+  // Step LPG Tank respawns
+  if (Array.isArray(match.lpgTanks)) {
+    for (let ti = 0; ti < match.lpgTanks.length; ti++) {
+      const tank = match.lpgTanks[ti];
+      if (!tank || tank.active) continue;
+      tank.respawnTimer = Math.max(0, tank.respawnTimer - dt);
+      if (tank.respawnTimer <= 0) tank.active = true;
+    }
+  }
   match.elapsed += dt;
   match.commentaryAge += dt;
 

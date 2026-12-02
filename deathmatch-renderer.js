@@ -893,6 +893,12 @@ export function updateFighterRig(rig, fighter, elapsed) {
   const hasWeapon = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
   const wType = hasWeapon ? fighter.weapon.type : null;
 
+  if (st === 'driving') {
+    rig.root.visible = false;
+    return;
+  }
+  rig.root.visible = true;
+
   if (fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown')) {
     // Live 13-node articulated Euphoria-lite ragdoll pose (drapes into craters, stairs, debris & water)
     applyRagdollToRig(fighter.ragdoll, rig);
@@ -1320,6 +1326,47 @@ function createFireHazardVisual(radius = 1.75) {
   return { root, scorchMat, outerMat, innerMat, flames };
 }
 
+function createMedkitVisual() {
+  const root = new THREE.Group();
+  const boxMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0x10b981, emissiveIntensity: 0.25, roughness: 0.32 });
+  const crossMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+  const caseMesh = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.36, 0.38), boxMat);
+  caseMesh.position.y = 0.45;
+  caseMesh.castShadow = true;
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.42), crossMat);
+  crossV.position.y = 0.45;
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.42), crossMat);
+  crossH.position.y = 0.45;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 20), ringMat);
+  ring.rotation.x = -Math.PI * 0.5;
+  ring.position.y = 0.04;
+  root.add(caseMesh, crossV, crossH, ring);
+  root.traverse((c) => { c.userData.noRaycast = true; });
+  return { root, caseMesh, crossV, crossH };
+}
+
+function createLpgTankVisual() {
+  const root = new THREE.Group();
+  const tankMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0x7f1d1d, emissiveIntensity: 0.18, roughness: 0.38, metalness: 0.32 });
+  const collarMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.42, metalness: 0.25 });
+  const valveMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.72 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.72, 12), tankMat);
+  body.position.y = 0.38;
+  body.castShadow = true;
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), tankMat);
+  dome.position.y = 0.74;
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.295, 0.295, 0.11, 12), collarMat);
+  band.position.y = 0.56;
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.16, 10, 1, true), tankMat);
+  collar.position.y = 0.96;
+  const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 8), valveMat);
+  valve.position.y = 0.95;
+  root.add(body, dome, band, collar, valve);
+  root.traverse((c) => { c.userData.noRaycast = true; });
+  return { root };
+}
+
 export class DeathmatchVisualManager {
   constructor(scene) {
     this.scene = scene;
@@ -1330,6 +1377,8 @@ export class DeathmatchVisualManager {
     this.rigs = [];
     this.streamVisuals = [];
     this.weaponPickups = new Map();
+    this.healthPickups = new Map();
+    this.lpgTankVisuals = new Map();
     this.fireHazardVisuals = new Map();
     this.projectileMeshes = new Map();
     this.shockwaves = [];
@@ -1508,6 +1557,46 @@ export class DeathmatchVisualManager {
       }
     }
 
+    // Sync landmark Health Pickups (Medkits)
+    const pickups = match.pickups || [];
+    for (let i = 0; i < pickups.length; i++) {
+      const pk = pickups[i];
+      let vis = this.healthPickups.get(pk.id);
+      if (!vis) {
+        vis = createMedkitVisual();
+        this.group.add(vis.root);
+        this.healthPickups.set(pk.id, vis);
+      }
+      vis.root.visible = Boolean(pk.active);
+      if (pk.active) {
+        const bob = Math.sin(elapsed * 3.6 + i * 1.4) * 0.09;
+        vis.root.position.set(pk.x, pk.y, pk.z);
+        vis.caseMesh.position.y = 0.48 + bob;
+        vis.crossV.position.y = 0.48 + bob;
+        vis.crossH.position.y = 0.48 + bob;
+        const rot = elapsed * 1.6 + i;
+        vis.caseMesh.rotation.y = rot;
+        vis.crossV.rotation.y = rot;
+        vis.crossH.rotation.y = rot;
+      }
+    }
+
+    // Sync shootable explosive Red LPG Tanks
+    const lpgTanks = match.lpgTanks || [];
+    for (let i = 0; i < lpgTanks.length; i++) {
+      const tank = lpgTanks[i];
+      let vis = this.lpgTankVisuals.get(tank.id);
+      if (!vis) {
+        vis = createLpgTankVisual();
+        this.group.add(vis.root);
+        this.lpgTankVisuals.set(tank.id, vis);
+      }
+      vis.root.visible = Boolean(tank.active);
+      if (tank.active) {
+        vis.root.position.set(tank.x, tank.y, tank.z);
+      }
+    }
+
     // Sync all 7 ground weapon pickup types
     const activeWeaponIds = new Set();
     const weapons = match.weapons || [];
@@ -1657,6 +1746,14 @@ export class DeathmatchVisualManager {
       this.group.remove(vis.root);
     }
     this.weaponPickups.clear();
+    for (const vis of this.healthPickups.values()) {
+      this.group.remove(vis.root);
+    }
+    this.healthPickups.clear();
+    for (const vis of this.lpgTankVisuals.values()) {
+      this.group.remove(vis.root);
+    }
+    this.lpgTankVisuals.clear();
     for (const vis of this.fireHazardVisuals.values()) {
       this.group.remove(vis.root);
     }
