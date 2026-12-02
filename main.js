@@ -30,6 +30,7 @@ import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater } fr
 import { CharField } from './char-field.js';
 import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, computeWallHoleSubBoxes, stepStructuralIntegrity } from './destruction.js';
 import { FireAudioEngine } from './audio.js';
+import { TerrainDeformer } from './terrain.js';
 import { PhysicsWorld } from './physics.js';
 import { WATER_DENSITY, computeBuoyancyStep, shouldFloatRelease } from './buoyancy.js';
 import {
@@ -197,10 +198,39 @@ const grassTex = createGrassTextures([48, 36]);
 const concreteTex = createConcreteTextures([6, 2]);
 const asphaltTex = createAsphaltTextures([28, 2]);
 
-const stageGround = new THREE.Mesh(
-  new THREE.PlaneGeometry(320, 240),
+const terrainDeformer = new TerrainDeformer({ baseY: -0.185, maxDepth: 2.2, maxCraters: 48 });
+
+const outerGroundSkirt = new THREE.Mesh(
+  new THREE.PlaneGeometry(340, 260),
   new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map: grassTex.map,
+    roughness: 0.88,
+    metalness: 0.0
+  })
+);
+outerGroundSkirt.rotation.x = -Math.PI / 2;
+outerGroundSkirt.position.set(NEIGHBORHOOD_CENTER_X, -0.195, NEIGHBORHOOD_CENTER_Z);
+outerGroundSkirt.receiveShadow = true;
+outerGroundSkirt.userData.noRaycast = true;
+scene.add(outerGroundSkirt);
+
+// Subdivided deformable arena ground mesh (144m x 80m, 128 x 72 grid) for explosive blast craters
+const GROUND_DEFORM_W = 144;
+const GROUND_DEFORM_D = 80;
+const stageGroundGeom = new THREE.PlaneGeometry(GROUND_DEFORM_W, GROUND_DEFORM_D, 128, 72);
+stageGroundGeom.rotateX(-Math.PI / 2);
+{
+  const vCount = stageGroundGeom.attributes.position.count;
+  const colors = new Float32Array(vCount * 3);
+  colors.fill(1.0);
+  stageGroundGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+const stageGround = new THREE.Mesh(
+  stageGroundGeom,
+  new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
     map: grassTex.map,
     bumpMap: grassTex.bumpMap,
     bumpScale: 0.015,
@@ -208,10 +238,66 @@ const stageGround = new THREE.Mesh(
     metalness: 0.0
   })
 );
-stageGround.rotation.x = -Math.PI / 2;
 stageGround.position.set(NEIGHBORHOOD_CENTER_X, -0.185, NEIGHBORHOOD_CENTER_Z);
 stageGround.receiveShadow = true;
 scene.add(stageGround);
+
+function syncDeformedGroundRegion(cx, cz, radius) {
+  const posAttr = stageGroundGeom.attributes.position;
+  const colAttr = stageGroundGeom.attributes.color;
+  const affectR = radius * 1.48;
+  const affectR2 = affectR * affectR;
+  let dirty = false;
+  for (let i = 0; i < posAttr.count; i++) {
+    const wx = posAttr.getX(i) + NEIGHBORHOOD_CENTER_X;
+    const wz = posAttr.getZ(i) + NEIGHBORHOOD_CENTER_Z;
+    const dx = wx - cx;
+    const dz = wz - cz;
+    if (dx * dx + dz * dz > affectR2) continue;
+    const dy = terrainDeformer.getDeltaAt(wx, wz);
+    const scorch = terrainDeformer.getScorchAt(wx, wz);
+    posAttr.setY(i, dy);
+    // Blend grass tint to charred/exposed earth inside crater bowls & dusty soil on rim
+    const rCol = 1.0 - scorch * 0.68;
+    const gCol = 1.0 - scorch * 0.76;
+    const bCol = 1.0 - scorch * 0.80;
+    colAttr.setXYZ(i, rCol, gCol, bCol);
+    dirty = true;
+  }
+  if (dirty) {
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    stageGroundGeom.computeVertexNormals();
+  }
+}
+
+function deformTerrainAt(wx, wz, radius = 2.6, depth = 0.52) {
+  const crater = terrainDeformer.carveCrater(wx, wz, radius, depth);
+  if (!crater) return null;
+  syncDeformedGroundRegion(crater.x, crater.z, crater.radius);
+  if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
+    refreshOutdoorWaterBed();
+  }
+  renderer.shadowMap.needsUpdate = true;
+  return crater;
+}
+
+function resetTerrainDeformation() {
+  if (terrainDeformer.craters.length === 0) return;
+  terrainDeformer.reset();
+  const posAttr = stageGroundGeom.attributes.position;
+  const colAttr = stageGroundGeom.attributes.color;
+  for (let i = 0; i < posAttr.count; i++) {
+    posAttr.setY(i, 0);
+    colAttr.setXYZ(i, 1, 1, 1);
+  }
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  stageGroundGeom.computeVertexNormals();
+  if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
+    refreshOutdoorWaterBed();
+  }
+}
 
 const lotPadMat = new THREE.MeshStandardMaterial({
   color: 0xf4f8fc,
@@ -718,31 +804,35 @@ const outdoorWater = new FloorWaterSystem(
 );
 outdoorWater.setOpenEdges({ left: true, right: true, back: true, front: true });
 
-// Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalks & crowned-road heights
-outdoorWater.setBedElevationFn((wx, wz) => {
-  let elev = 0.0;
-  // North & south sidewalk strips (top y = -0.1325 -> +0.0525 above grass base -0.185)
-  if (((wz >= 3.62 && wz <= 5.08) || (wz >= 12.32 && wz <= 13.78)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
-    elev = Math.max(elev, 0.0525);
-  }
-  // Asphalt street (top y = -0.163 -> +0.022 base + subtle 1.2cm road crown draining to curb gutters)
-  if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
-    const roadNorm = (wz - 8.7) / 3.6;
-    const crown = Math.max(0, 1.0 - roadNorm * roadNorm) * 0.012;
-    elev = Math.max(elev, 0.022 + crown);
-  }
-  // Per-house concrete lot pads, front entry walkways, and porch steps
-  for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
-    const cfg = HOUSE_CONFIGS[i];
-    if (Math.abs(wx - cfg.offsetX) <= 4.45 && Math.abs(wz - cfg.offsetZ) <= 3.25) {
-      elev = Math.max(elev, 0.030);
+// Match outdoor water bed elevation to exact yard, lot-pad, walkway, sidewalks, crowned road & blast craters
+function refreshOutdoorWaterBed() {
+  outdoorWater.setBedElevationFn((wx, wz) => {
+    const tDelta = terrainDeformer.getDeltaAt(wx, wz);
+    let elev = tDelta;
+    // North & south sidewalk strips (top y = -0.1325 -> +0.0525 above grass base -0.185)
+    if (((wz >= 3.62 && wz <= 5.08) || (wz >= 12.32 && wz <= 13.78)) && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+      elev = Math.max(elev, 0.0525 + Math.min(0, tDelta));
     }
-    if (Math.abs(wx - (cfg.offsetX + 3.075)) <= 0.65 && Math.abs(wz - (cfg.offsetZ + 3.55)) <= 0.70) {
-      elev = Math.max(elev, 0.033);
+    // Asphalt street (top y = -0.163 -> +0.022 base + subtle 1.2cm road crown draining to curb gutters)
+    if (wz >= 5.10 && wz <= 12.30 && Math.abs(wx - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
+      const roadNorm = (wz - 8.7) / 3.6;
+      const crown = Math.max(0, 1.0 - roadNorm * roadNorm) * 0.012;
+      elev = Math.max(elev, 0.022 + crown + Math.min(0, tDelta));
     }
-  }
-  return elev;
-});
+    // Per-house concrete lot pads, front entry walkways, and porch steps
+    for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
+      const cfg = HOUSE_CONFIGS[i];
+      if (Math.abs(wx - cfg.offsetX) <= 4.45 && Math.abs(wz - cfg.offsetZ) <= 3.25) {
+        elev = Math.max(elev, 0.030);
+      }
+      if (Math.abs(wx - (cfg.offsetX + 3.075)) <= 0.65 && Math.abs(wz - (cfg.offsetZ + 3.55)) <= 0.70) {
+        elev = Math.max(elev, 0.033);
+      }
+    }
+    return elev;
+  });
+}
+refreshOutdoorWaterBed();
 
 // Block interior footprints of all 4 houses & solid Filipino town buildings so outdoor water flows cleanly around them
 for (const house of houses) {
@@ -898,9 +988,9 @@ glassShardInstMesh.count = 0;
 scene.add(glassShardInstMesh);
 
 function getSupportingFloorY(x, y, z) {
-  // Outside every house footprint, only the stage ground (-0.18) supports falling debris
+  // Outside every house footprint, deformed terrain ground supports falling debris & fighters
   const house = getHouseAt(x, z);
-  if (!house) return -0.18;
+  if (!house) return terrainDeformer.getHeightAt(x, z) + 0.005;
   const lx = x - house.offsetX;
   const lz = z - house.offsetZ;
 
@@ -3487,6 +3577,7 @@ function clearAllMeteors() {
     scene.remove(c.mesh);
     c.mat.dispose();
   }
+  resetTerrainDeformation();
   meteorDescentLight.intensity = 0;
   meteorImpactLight.intensity = 0;
   meteorFlashAtmosphere = 0;
@@ -4601,7 +4692,13 @@ function handleDeathmatchEvents(events) {
           ref.bodyId = null;
         }
       }
-      audio.playWoodSnap();
+      const pickupFighter = activeDeathmatch?.fighters?.find((f) => f.id === ev.fighterId);
+      if (pickupFighter?.weapon?.type === WEAPON_TYPES.GRAVITY_GUN) {
+        const gpSp = computeSpatialAudio(ev.x, ev.y, ev.z);
+        audio.playGravityPull(gpSp.pan, gpSp.distanceScale);
+      } else {
+        audio.playWoodSnap();
+      }
     } else if (ev.type === 'prop_impact') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const dir = new THREE.Vector3(ev.dirX || 0, 0.2, ev.dirZ || 1).normalize();
@@ -4685,6 +4782,7 @@ function handleDeathmatchEvents(events) {
       }
     } else if (ev.type === 'gravity_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      const gSp = computeSpatialAudio(ev.x, ev.y, ev.z);
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0x38bdf8, 2.6);
       for (let k = 0; k < 10; k++) {
         spawnParticle(
@@ -4697,8 +4795,8 @@ function handleDeathmatchEvents(events) {
           -1
         );
       }
-      audio.playImpactCrunch();
-      addCameraShake(0.18);
+      audio.playGravityLaunch(gSp.pan, gSp.distanceScale);
+      addCameraShake(0.22);
     } else if (ev.type === 'grapple_start') {
       const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
       audio.playGrappleGrab(sp.pan, sp.distanceScale);
@@ -4849,7 +4947,7 @@ function handleDeathmatchEvents(events) {
         ev.tracerThickness ?? 0.032,
         isSniper ? 0.28 : 0.12
       );
-      audio.playGunshot(ev.weaponType, shotSp.pan);
+      audio.playGunshot(ev.weaponType, shotSp.pan, shotSp.distanceScale);
       const muzPt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const hitPt = new THREE.Vector3(ev.endX, ev.endY, ev.endZ);
       const dir = new THREE.Vector3(ev.dirX || 0, ev.dirY || 0, ev.dirZ || 1).normalize();
@@ -4891,7 +4989,7 @@ function handleDeathmatchEvents(events) {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const launchSp = computeSpatialAudio(ev.x, ev.y, ev.z);
       if (ev.weaponType === WEAPON_TYPES.RPG) {
-        audio.playRocketLaunch(launchSp.pan);
+        audio.playRocketLaunch(launchSp.pan, launchSp.distanceScale);
         addCameraShake(0.22);
         // Backblast smoke & fire plume!
         const back = new THREE.Vector3(-(ev.dirX || 0), 0.25, -(ev.dirZ || 1)).normalize();
@@ -4899,7 +4997,7 @@ function handleDeathmatchEvents(events) {
           spawnParticle(k % 2 === 0 ? 'fire' : 'smoke', pt.clone(), back.clone().multiplyScalar(3.5 + Math.random() * 3.0).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, Math.random() * 1.4, (Math.random() - 0.5) * 1.4)), 0, 0.65, 1.1, -1);
         }
       } else {
-        audio.playWoodSnap(launchSp.pan);
+        audio.playGrenadeThrow(launchSp.pan, launchSp.distanceScale);
       }
     } else if (ev.type === 'grenade_bounce') {
       const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
@@ -4932,6 +5030,9 @@ function handleDeathmatchEvents(events) {
       addCameraShake(isRpg ? 0.92 : 0.72);
       physics.applyImpulseAtPoint(pt, ev.radius ?? 4.4, isRpg ? 4.8 : 3.8, 0.65);
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.2), ev.z, isRpg ? 0xef4444 : 0xfacc15, (ev.radius ?? 4.2) * 1.15);
+      if (ev.y < 2.2) {
+        deformTerrainAt(ev.x, ev.z, isRpg ? 3.2 : 2.3, isRpg ? 0.65 : 0.38);
+      }
 
       for (let k = 0; k < (isRpg ? 28 : 22); k++) {
         const ang = Math.random() * Math.PI * 2;
@@ -7194,6 +7295,7 @@ function executeMeteorImpact(meteor) {
   const craterSupportY = getSupportingFloorY(origin.x, origin.y + 0.25, origin.z);
   const craterY = Math.min(origin.y, craterSupportY);
   spawnCraterDecal(origin.x, craterY, origin.z, meteor.craterRadius);
+  deformTerrainAt(origin.x, origin.z, meteor.craterRadius * 1.25, 1.45);
   if (vis) {
     vis.ringMesh.position.set(origin.x, Math.max(-0.12, craterY + 0.14), origin.z);
   }
@@ -9489,6 +9591,7 @@ window.__firesim = {
       } : null,
       activeMeteors: activeMeteors.length,
       craterCount: impactCraters.length,
+      terrainCraters: terrainDeformer.craters.length,
       intactBlocks: structuralBlocks.filter((b) => !b.destroyed).length,
       totalBlocks: structuralBlocks.length,
       avgWallStress: Number(avgWallStress.toFixed(3)),

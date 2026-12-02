@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../fluid-grid.js';
+import { TerrainDeformer } from '../terrain.js';
 import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../thermal.js';
 import { CharField } from '../char-field.js';
 import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, computeWallHoleSubBoxes, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../destruction.js';
@@ -3385,6 +3386,31 @@ test('Watergun is rebalanced to handheld size and Gravity Gun pulls eligible obj
   assert.equal(launched, true, 'Gravity Gun should launch pulled object toward the enemy');
   assert.equal(f0.gravityHeld, null, 'Gravity Gun should release held object upon launch');
   assert.equal(f0.weapon.ammo, gg.maxAmmo - 1, 'Launching an object should consume 1 Gravity Gun charge');
+});
+
+test('TerrainDeformer carves ground blast craters with raised rims, scorch, depth clamping, and clean reset', () => {
+  const td = new TerrainDeformer({ baseY: -0.185, maxDepth: 2.2 });
+  assert.equal(td.getDeltaAt(10, 5), 0);
+  assert.equal(td.getHeightAt(10, 5), -0.185);
+
+  const crater = td.carveCrater(10, 5, 3.2, 0.65);
+  assert.ok(crater);
+  // Center is depressed by ~0.65m
+  assert.ok(td.getDeltaAt(10, 5) < -0.60, `Expected deep crater bowl at center, got ${td.getDeltaAt(10, 5)}`);
+  assert.ok(td.getHeightAt(10, 5) < -0.78);
+  // Raised earthen ejecta rim around u ~ 1.19 * R (3.8m away)
+  assert.ok(td.getDeltaAt(13.8, 5) > 0.02, `Expected raised earthen rim outside bowl, got ${td.getDeltaAt(13.8, 5)}`);
+  // Scorch intensity is high inside crater and 0 far away
+  assert.ok(td.getScorchAt(10, 5) > 0.7);
+  assert.equal(td.getScorchAt(40, 40), 0);
+
+  // Repeated overlapping blasts clamp cleanly at -maxDepth
+  for (let i = 0; i < 6; i++) td.carveCrater(10, 5, 3.2, 1.0);
+  assert.ok(td.getDeltaAt(10, 5) >= -2.2 - 1e-6, 'Cumulative crater depth should clamp at -maxDepth');
+
+  td.reset();
+  assert.equal(td.craters.length, 0);
+  assert.equal(td.getDeltaAt(10, 5), 0);
 });
 
 

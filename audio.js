@@ -705,82 +705,216 @@ export class FireAudioEngine {
     src.start(now, Math.random() * 2.8, 0.30);
   }
 
-  playGunshot(weaponType = 'pistol', pan = 0) {
+  playGunshot(weaponType = 'pistol', pan = 0, distanceScale = 1.0) {
     if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const minGap = weaponType === 'assault_rifle' ? 0.05 : 0.09;
+    const minGap = weaponType === 'assault_rifle' ? 0.045 : 0.08;
     if (now - this.lastGunshotTime < minGap) return;
     this.lastGunshotTime = now;
 
+    const dScale = Math.max(0.28, Math.min(1.25, distanceScale));
     const isSniper = weaponType === 'sniper_rifle';
     const isRifle = weaponType === 'assault_rifle';
-    const dur = isSniper ? 0.36 : (isRifle ? 0.14 : 0.16);
+    const whiteBuf = this._getWhiteNoise();
 
-    // Filtered noise crack
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(isSniper ? 1650 : (isRifle ? 1200 : 1900), now);
-    bp.frequency.exponentialRampToValueAtTime(isSniper ? 260 : 480, now + dur);
-    bp.Q.value = isSniper ? 0.7 : 1.1;
+    // Layer 1: Ultra-crisp supersonic muzzle crack (white noise transient)
+    this._playNoiseBurst({
+      buffer: whiteBuf,
+      startTime: now,
+      dur: isSniper ? 0.14 : (isRifle ? 0.065 : 0.075),
+      filterType: 'highpass',
+      freqStart: isSniper ? 1850 : (isRifle ? 2400 : 2800),
+      freqEnd: isSniper ? 720 : 1100,
+      Q: 0.85,
+      gainPeak: (isSniper ? 0.44 : (isRifle ? 0.28 : 0.30)) * dScale,
+      attack: 0.001,
+      pan
+    });
 
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(isSniper ? 0.34 : (isRifle ? 0.18 : 0.2), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(bp).connect(g);
-    const p = this._connectOutput(g, pan);
-    this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
-    src.start(now, Math.random() * 2.5, dur + 0.02);
+    // Layer 2: Explosive mid-range gunpowder chamber bark
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: isSniper ? 0.38 : (isRifle ? 0.15 : 0.17),
+      filterType: 'bandpass',
+      freqStart: isSniper ? 1450 : (isRifle ? 1350 : 1750),
+      freqEnd: isSniper ? 220 : 410,
+      Q: isSniper ? 0.65 : 1.05,
+      gainPeak: (isSniper ? 0.46 : (isRifle ? 0.28 : 0.30)) * dScale,
+      attack: 0.0015,
+      pan
+    });
 
-    // Low punchy chamber thump
-    const osc = this.ctx.createOscillator();
-    const og = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(isSniper ? 180 : 145, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + (isSniper ? 0.22 : 0.09));
-    og.gain.setValueAtTime(isSniper ? 0.32 : 0.14, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + (isSniper ? 0.24 : 0.1));
-    osc.connect(og);
-    const op = this._connectOutput(og, pan);
-    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
-    osc.start(now);
-    osc.stop(now + (isSniper ? 0.25 : 0.11));
+    // Layer 3: Punchy low-end chest recoil thump
+    this._playTone({
+      type: isSniper ? 'sawtooth' : 'triangle',
+      freqStart: isSniper ? 210 : (isRifle ? 168 : 185),
+      freqEnd: isSniper ? 36 : 46,
+      startTime: now,
+      dur: isSniper ? 0.26 : (isRifle ? 0.10 : 0.11),
+      gainPeak: (isSniper ? 0.48 : (isRifle ? 0.26 : 0.24)) * dScale,
+      attack: 0.0015,
+      pan
+    });
+
+    // Layer 4: Mechanical slide/bolt click + sniper canyon echo tail
+    if (isSniper) {
+      this._playNoiseBurst({
+        buffer: this.noiseBuffer,
+        startTime: now + 0.075,
+        dur: 0.52,
+        filterType: 'lowpass',
+        freqStart: 780,
+        freqEnd: 170,
+        Q: 0.7,
+        gainPeak: 0.24 * dScale,
+        attack: 0.015,
+        pan: pan * 0.6
+      });
+      this._playTone({
+        type: 'triangle',
+        freqStart: 2200,
+        freqEnd: 1100,
+        startTime: now + 0.19,
+        dur: 0.045,
+        gainPeak: 0.09 * dScale,
+        attack: 0.002,
+        pan
+      });
+    } else {
+      this._playTone({
+        type: 'square',
+        freqStart: isRifle ? 2900 : 3400,
+        freqEnd: 1450,
+        startTime: now + 0.032,
+        dur: 0.028,
+        gainPeak: 0.065 * dScale,
+        attack: 0.001,
+        pan
+      });
+    }
   }
 
-  playRocketLaunch(pan = 0) {
+  playRocketLaunch(pan = 0, distanceScale = 1.0) {
     if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    const dScale = Math.max(0.3, Math.min(1.2, distanceScale));
+    // Hollow tube ignition THOOMP
+    this._playTone({
+      type: 'sawtooth',
+      freqStart: 165,
+      freqEnd: 42,
+      startTime: now,
+      dur: 0.28,
+      gainPeak: 0.34 * dScale,
+      attack: 0.003,
+      pan
+    });
+    // Roaring solid-rocket motor ignition tail
+    this._playNoiseBurst({
+      buffer: this.noiseBuffer,
+      startTime: now,
+      dur: 0.52,
+      filterType: 'bandpass',
+      freqStart: 320,
+      freqEnd: 1120,
+      Q: 0.85,
+      gainPeak: 0.36 * dScale,
+      attack: 0.035,
+      pan
+    });
+  }
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(280, now);
-    bp.frequency.exponentialRampToValueAtTime(980, now + 0.14);
-    bp.frequency.exponentialRampToValueAtTime(240, now + 0.44);
-    bp.Q.value = 0.9;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.04, now);
-    g.gain.linearRampToValueAtTime(0.28, now + 0.05);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
-    src.connect(bp).connect(g);
-    const p = this._connectOutput(g, pan);
-    this._autoCleanup(src, p ? [src, bp, g, p] : [src, bp, g]);
-    src.start(now, Math.random() * 2.2, 0.48);
+  playGrenadeThrow(pan = 0, distanceScale = 1.0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dScale = Math.max(0.3, Math.min(1.2, distanceScale));
+    this._playTone({
+      type: 'triangle',
+      freqStart: 3600,
+      freqEnd: 2400,
+      startTime: now,
+      dur: 0.045,
+      gainPeak: 0.11 * dScale,
+      attack: 0.001,
+      pan
+    });
+    this._playNoiseBurst({
+      buffer: this._getWhiteNoise(),
+      startTime: now + 0.03,
+      dur: 0.16,
+      filterType: 'bandpass',
+      freqStart: 640,
+      freqEnd: 1450,
+      Q: 1.2,
+      gainPeak: 0.15 * dScale,
+      attack: 0.02,
+      pan
+    });
+  }
 
-    const osc = this.ctx.createOscillator();
-    const og = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(52, now + 0.24);
-    og.gain.setValueAtTime(0.22, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-    osc.connect(og);
-    const op = this._connectOutput(og, pan);
-    this._autoCleanup(osc, op ? [osc, og, op] : [osc, og]);
-    osc.start(now);
-    osc.stop(now + 0.28);
+  playGravityPull(pan = 0, distanceScale = 1.0) {
+    if (!this.initialized || !this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const dScale = Math.max(0.3, Math.min(1.2, distanceScale));
+    this._playTone({
+      type: 'sine',
+      freqStart: 170,
+      freqEnd: 490,
+      startTime: now,
+      dur: 0.24,
+      gainPeak: 0.22 * dScale,
+      attack: 0.015,
+      pan
+    });
+    this._playTone({
+      type: 'triangle',
+      freqStart: 520,
+      freqEnd: 980,
+      startTime: now + 0.02,
+      dur: 0.18,
+      gainPeak: 0.12 * dScale,
+      attack: 0.01,
+      pan
+    });
+  }
+
+  playGravityLaunch(pan = 0, distanceScale = 1.0) {
+    if (!this.initialized || !this.ctx || this.muted || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dScale = Math.max(0.3, Math.min(1.2, distanceScale));
+    this._playTone({
+      type: 'sawtooth',
+      freqStart: 420,
+      freqEnd: 46,
+      startTime: now,
+      dur: 0.30,
+      gainPeak: 0.38 * dScale,
+      attack: 0.002,
+      pan
+    });
+    this._playTone({
+      type: 'sine',
+      freqStart: 150,
+      freqEnd: 34,
+      startTime: now,
+      dur: 0.32,
+      gainPeak: 0.36 * dScale,
+      attack: 0.002,
+      pan
+    });
+    this._playNoiseBurst({
+      buffer: this._getWhiteNoise(),
+      startTime: now,
+      dur: 0.16,
+      filterType: 'bandpass',
+      freqStart: 2600,
+      freqEnd: 680,
+      Q: 1.1,
+      gainPeak: 0.26 * dScale,
+      attack: 0.001,
+      pan
+    });
   }
 
   playGrenadeBounce(pan = 0) {
