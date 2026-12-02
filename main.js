@@ -200,34 +200,67 @@ const asphaltTex = createAsphaltTextures([28, 2]);
 
 const terrainDeformer = new TerrainDeformer({ baseY: -0.185, maxDepth: 2.2, maxCraters: 48 });
 
-const outerGroundSkirt = new THREE.Mesh(
-  new THREE.PlaneGeometry(340, 260),
-  new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: grassTex.map,
-    roughness: 0.88,
-    metalness: 0.0
-  })
-);
-outerGroundSkirt.rotation.x = -Math.PI / 2;
-outerGroundSkirt.position.set(NEIGHBORHOOD_CENTER_X, -0.195, NEIGHBORHOOD_CENTER_Z);
-outerGroundSkirt.receiveShadow = true;
-outerGroundSkirt.userData.noRaycast = true;
-scene.add(outerGroundSkirt);
-
-// Subdivided deformable arena ground mesh (144m x 80m, 128 x 72 grid) for explosive blast craters
+// 4 outer horizon grass skirt strips framing OUTSIDE the 144m x 80m deformable arena
+// (never placed underneath stageGround so deep blast craters are never occluded!)
 const GROUND_DEFORM_W = 144;
 const GROUND_DEFORM_D = 80;
-const stageGroundGeom = new THREE.PlaneGeometry(GROUND_DEFORM_W, GROUND_DEFORM_D, 128, 72);
-stageGroundGeom.rotateX(-Math.PI / 2);
-{
-  const vCount = stageGroundGeom.attributes.position.count;
+const outerSkirtMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  map: grassTex.map,
+  roughness: 0.88,
+  metalness: 0.0
+});
+const outerSkirtSpecs = [
+  // North & South strips
+  [340, 90, NEIGHBORHOOD_CENTER_X, NEIGHBORHOOD_CENTER_Z - (GROUND_DEFORM_D * 0.5 + 45)],
+  [340, 90, NEIGHBORHOOD_CENTER_X, NEIGHBORHOOD_CENTER_Z + (GROUND_DEFORM_D * 0.5 + 45)],
+  // West & East strips
+  [98, GROUND_DEFORM_D, NEIGHBORHOOD_CENTER_X - (GROUND_DEFORM_W * 0.5 + 49), NEIGHBORHOOD_CENTER_Z],
+  [98, GROUND_DEFORM_D, NEIGHBORHOOD_CENTER_X + (GROUND_DEFORM_W * 0.5 + 49), NEIGHBORHOOD_CENTER_Z]
+];
+for (let i = 0; i < outerSkirtSpecs.length; i++) {
+  const [sw, sd, sx, sz] = outerSkirtSpecs[i];
+  const skirt = new THREE.Mesh(new THREE.PlaneGeometry(sw, sd), outerSkirtMat);
+  skirt.rotation.x = -Math.PI / 2;
+  skirt.position.set(sx, -0.186, sz);
+  skirt.receiveShadow = true;
+  skirt.userData.noRaycast = true;
+  scene.add(skirt);
+}
+
+const deformableSurfaces = [];
+function createDeformableGroundSurface(w, d, segX, segZ, cx, baseY, cz, material, noRaycast = false) {
+  const geom = new THREE.PlaneGeometry(w, d, segX, segZ);
+  geom.rotateX(-Math.PI / 2);
+  const vCount = geom.attributes.position.count;
   const colors = new Float32Array(vCount * 3);
   colors.fill(1.0);
-  stageGroundGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const mesh = new THREE.Mesh(geom, material);
+  mesh.position.set(cx, baseY, cz);
+  mesh.receiveShadow = true;
+  if (noRaycast) mesh.userData.noRaycast = true;
+  scene.add(mesh);
+  deformableSurfaces.push({
+    mesh,
+    geom,
+    cx,
+    cz,
+    halfW: w * 0.5,
+    halfD: d * 0.5
+  });
+  return mesh;
 }
-const stageGround = new THREE.Mesh(
-  stageGroundGeom,
+
+// Subdivided deformable arena ground mesh (144m x 80m, 128 x 72 grid) for explosive blast craters
+const stageGround = createDeformableGroundSurface(
+  GROUND_DEFORM_W,
+  GROUND_DEFORM_D,
+  128,
+  72,
+  NEIGHBORHOOD_CENTER_X,
+  -0.185,
+  NEIGHBORHOOD_CENTER_Z,
   new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
@@ -236,38 +269,48 @@ const stageGround = new THREE.Mesh(
     bumpScale: 0.015,
     roughness: 0.86,
     metalness: 0.0
-  })
+  }),
+  false
 );
-stageGround.position.set(NEIGHBORHOOD_CENTER_X, -0.185, NEIGHBORHOOD_CENTER_Z);
-stageGround.receiveShadow = true;
-scene.add(stageGround);
 
 function syncDeformedGroundRegion(cx, cz, radius) {
-  const posAttr = stageGroundGeom.attributes.position;
-  const colAttr = stageGroundGeom.attributes.color;
   const affectR = radius * 1.48;
   const affectR2 = affectR * affectR;
-  let dirty = false;
-  for (let i = 0; i < posAttr.count; i++) {
-    const wx = posAttr.getX(i) + NEIGHBORHOOD_CENTER_X;
-    const wz = posAttr.getZ(i) + NEIGHBORHOOD_CENTER_Z;
-    const dx = wx - cx;
-    const dz = wz - cz;
-    if (dx * dx + dz * dz > affectR2) continue;
-    const dy = terrainDeformer.getDeltaAt(wx, wz);
-    const scorch = terrainDeformer.getScorchAt(wx, wz);
-    posAttr.setY(i, dy);
-    // Blend grass tint to charred/exposed earth inside crater bowls & dusty soil on rim
-    const rCol = 1.0 - scorch * 0.68;
-    const gCol = 1.0 - scorch * 0.76;
-    const bCol = 1.0 - scorch * 0.80;
-    colAttr.setXYZ(i, rCol, gCol, bCol);
-    dirty = true;
+  for (let s = 0; s < deformableSurfaces.length; s++) {
+    const surf = deformableSurfaces[s];
+    if (
+      Math.abs(cx - surf.cx) > surf.halfW + affectR ||
+      Math.abs(cz - surf.cz) > surf.halfD + affectR
+    ) {
+      continue;
+    }
+    const posAttr = surf.geom.attributes.position;
+    const colAttr = surf.geom.attributes.color;
+    let dirty = false;
+    for (let i = 0; i < posAttr.count; i++) {
+      const wx = posAttr.getX(i) + surf.cx;
+      const wz = posAttr.getZ(i) + surf.cz;
+      const dx = wx - cx;
+      const dz = wz - cz;
+      if (dx * dx + dz * dz > affectR2) continue;
+      const dy = terrainDeformer.getDeltaAt(wx, wz);
+      const scorch = terrainDeformer.getScorchAt(wx, wz);
+      posAttr.setY(i, dy);
+      // Darken grass/asphalt/concrete to charred earth & blast soot inside crater bowls
+      const rCol = 1.0 - scorch * 0.68;
+      const gCol = 1.0 - scorch * 0.74;
+      const bCol = 1.0 - scorch * 0.78;
+      colAttr.setXYZ(i, rCol, gCol, bCol);
+      dirty = true;
+    }
+    if (dirty) {
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      surf.geom.computeVertexNormals();
+    }
   }
-  if (dirty) {
-    posAttr.needsUpdate = true;
-    colAttr.needsUpdate = true;
-    stageGroundGeom.computeVertexNormals();
+  if (typeof syncRoadStripesToTerrain === 'function') {
+    syncRoadStripesToTerrain();
   }
 }
 
@@ -285,15 +328,21 @@ function deformTerrainAt(wx, wz, radius = 2.6, depth = 0.52) {
 function resetTerrainDeformation() {
   if (terrainDeformer.craters.length === 0) return;
   terrainDeformer.reset();
-  const posAttr = stageGroundGeom.attributes.position;
-  const colAttr = stageGroundGeom.attributes.color;
-  for (let i = 0; i < posAttr.count; i++) {
-    posAttr.setY(i, 0);
-    colAttr.setXYZ(i, 1, 1, 1);
+  for (let s = 0; s < deformableSurfaces.length; s++) {
+    const surf = deformableSurfaces[s];
+    const posAttr = surf.geom.attributes.position;
+    const colAttr = surf.geom.attributes.color;
+    for (let i = 0; i < posAttr.count; i++) {
+      posAttr.setY(i, 0);
+      colAttr.setXYZ(i, 1, 1, 1);
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    surf.geom.computeVertexNormals();
   }
-  posAttr.needsUpdate = true;
-  colAttr.needsUpdate = true;
-  stageGroundGeom.computeVertexNormals();
+  if (typeof syncRoadStripesToTerrain === 'function') {
+    syncRoadStripesToTerrain();
+  }
   if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
     refreshOutdoorWaterBed();
   }
@@ -301,6 +350,7 @@ function resetTerrainDeformation() {
 
 const lotPadMat = new THREE.MeshStandardMaterial({
   color: 0xf4f8fc,
+  vertexColors: true,
   map: concreteTex.map,
   bumpMap: concreteTex.bumpMap,
   bumpScale: 0.008,
@@ -309,19 +359,32 @@ const lotPadMat = new THREE.MeshStandardMaterial({
 });
 const walkwayMat = new THREE.MeshStandardMaterial({
   color: 0xffffff,
+  vertexColors: true,
   map: concreteTex.map,
   roughness: 0.78,
   metalness: 0.02
 });
 for (const cfg of HOUSE_CONFIGS) {
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.03, 6.5), lotPadMat);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.03, 6.5), new THREE.MeshStandardMaterial({
+    color: 0xf4f8fc,
+    map: concreteTex.map,
+    bumpMap: concreteTex.bumpMap,
+    bumpScale: 0.008,
+    roughness: 0.80,
+    metalness: 0.02
+  }));
   pad.position.set(cfg.offsetX, -0.17, cfg.offsetZ);
   pad.receiveShadow = true;
   pad.userData.noRaycast = true;
   scene.add(pad);
 
   // Front entry walkway from porch step to street sidewalk
-  const walk = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.032, 1.35), walkwayMat);
+  const walk = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.032, 1.35), new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: concreteTex.map,
+    roughness: 0.78,
+    metalness: 0.02
+  }));
   walk.position.set(cfg.offsetX + 3.075, -0.168, cfg.offsetZ + 3.55);
   walk.receiveShadow = true;
   walk.userData.noRaycast = true;
@@ -329,41 +392,51 @@ for (const cfg of HOUSE_CONFIGS) {
 }
 
 const streetLen = 114.0;
-const sidewalk = new THREE.Mesh(
-  new THREE.BoxGeometry(streetLen, 0.055, 1.45),
-  walkwayMat
+const sidewalk = createDeformableGroundSurface(
+  streetLen,
+  1.45,
+  114,
+  2,
+  NEIGHBORHOOD_CENTER_X,
+  -0.1325,
+  4.35,
+  walkwayMat,
+  true
 );
-sidewalk.position.set(NEIGHBORHOOD_CENTER_X, -0.16, 4.35);
-sidewalk.receiveShadow = true;
-sidewalk.userData.noRaycast = true;
-scene.add(sidewalk);
 
 // Matching south sidewalk across the enlarged boulevard leading into the south park
-const southSidewalk = new THREE.Mesh(
-  new THREE.BoxGeometry(streetLen, 0.055, 1.45),
-  walkwayMat
+const southSidewalk = createDeformableGroundSurface(
+  streetLen,
+  1.45,
+  114,
+  2,
+  NEIGHBORHOOD_CENTER_X,
+  -0.1325,
+  13.05,
+  walkwayMat,
+  true
 );
-southSidewalk.position.set(NEIGHBORHOOD_CENTER_X, -0.16, 13.05);
-southSidewalk.receiveShadow = true;
-southSidewalk.userData.noRaycast = true;
-scene.add(southSidewalk);
 
-// Asphalt boulevard spanning the full 4x enlarged map + dashed yellow centerline
-const road = new THREE.Mesh(
-  new THREE.BoxGeometry(streetLen + 18.0, 0.03, 7.2),
+// Subdivided deformable asphalt boulevard spanning the full 4x enlarged map
+const road = createDeformableGroundSurface(
+  streetLen + 18.0,
+  7.2,
+  132,
+  8,
+  NEIGHBORHOOD_CENTER_X,
+  -0.163,
+  8.7,
   new THREE.MeshStandardMaterial({
     color: 0xe6eef8,
+    vertexColors: true,
     map: asphaltTex.map,
     bumpMap: asphaltTex.bumpMap,
     bumpScale: 0.012,
     roughness: 0.80,
     metalness: 0.04
-  })
+  }),
+  true
 );
-road.position.set(NEIGHBORHOOD_CENTER_X, -0.178, 8.7);
-road.receiveShadow = true;
-road.userData.noRaycast = true;
-scene.add(road);
 
 // Subtle concrete park plazas & pathways across the West, East, North & South expanded sectors
 const parkPlazaCoords = [
@@ -376,11 +449,7 @@ const parkPlazaCoords = [
 ];
 for (let i = 0; i < parkPlazaCoords.length; i++) {
   const [px, pz, pw, pd] = parkPlazaCoords[i];
-  const plaza = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.03, pd), lotPadMat);
-  plaza.position.set(px, -0.172, pz);
-  plaza.receiveShadow = true;
-  plaza.userData.noRaycast = true;
-  scene.add(plaza);
+  createDeformableGroundSurface(pw, pd, Math.max(4, Math.round(pw)), Math.max(4, Math.round(pd)), px, -0.157, pz, lotPadMat, true);
 }
 
 const stripeGeom = new THREE.PlaneGeometry(2.1, 0.16);
@@ -390,12 +459,21 @@ const stripeCount = 28;
 const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
 stripeInst.userData.noRaycast = true;
 const _envMat4 = new THREE.Matrix4();
-for (let i = 0; i < stripeCount; i++) {
-  const sx = NEIGHBORHOOD_CENTER_X - (stripeCount - 1) * 2.1 + i * 4.2;
-  _envMat4.makeTranslation(sx, -0.158, 8.7);
-  stripeInst.setMatrixAt(i, _envMat4);
+function syncRoadStripesToTerrain() {
+  for (let i = 0; i < stripeCount; i++) {
+    const sx = NEIGHBORHOOD_CENTER_X - (stripeCount - 1) * 2.1 + i * 4.2;
+    const dy = terrainDeformer.getDeltaAt(sx, 8.7);
+    if (dy < -0.12) {
+      // Hide blown-away road stripe inside deep blast craters
+      _envMat4.makeScale(0, 0, 0);
+    } else {
+      _envMat4.makeTranslation(sx, -0.158 + dy, 8.7);
+    }
+    stripeInst.setMatrixAt(i, _envMat4);
+  }
+  stripeInst.instanceMatrix.needsUpdate = true;
 }
-stripeInst.instanceMatrix.needsUpdate = true;
+syncRoadStripesToTerrain();
 scene.add(stripeInst);
 
 // Warm neighborhood streetlamps along the enlarged boulevard & park paths (instanced for minimal draw calls!)
@@ -988,9 +1066,17 @@ glassShardInstMesh.count = 0;
 scene.add(glassShardInstMesh);
 
 function getSupportingFloorY(x, y, z) {
-  // Outside every house footprint, deformed terrain ground supports falling debris & fighters
+  // Outside every house footprint, match exact deformed surface (sidewalk, road, plaza, or grass) so fighters never clip
   const house = getHouseAt(x, z);
-  if (!house) return terrainDeformer.getHeightAt(x, z) + 0.005;
+  if (!house) {
+    let baseY = -0.185;
+    if (((z >= 3.62 && z <= 5.08) || (z >= 12.32 && z <= 13.78)) && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= streetLen * 0.5) {
+      baseY = -0.1325;
+    } else if (z >= 5.10 && z <= 12.30 && Math.abs(x - NEIGHBORHOOD_CENTER_X) <= (streetLen + 18.0) * 0.5) {
+      baseY = -0.163;
+    }
+    return baseY + terrainDeformer.getDeltaAt(x, z);
+  }
   const lx = x - house.offsetX;
   const lz = z - house.offsetZ;
 
