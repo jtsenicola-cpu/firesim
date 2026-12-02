@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { applySplatoonStyleToObject } from './engine/shaders.js';
 import { applyRagdollToRig } from './engine/ragdoll.js';
+import { getBarangayElevation } from './game/topography.js';
 
 const WEAPON_RING_COLORS = {
   flamethrower: { outer: 0xff5a1f, inner: 0xffe600 },
@@ -818,6 +819,8 @@ export function createFighterRig(fighter) {
     bodyPivot,
     torsoPivot,
     headPivot,
+    tailL,
+    tailR,
     leftArm,
     rightArm,
     leftLeg,
@@ -834,13 +837,99 @@ export function createFighterRig(fighter) {
     baseColor: new THREE.Color(fighter.colorHex),
     baseEmissive: new THREE.Color(fighter.colorHex),
     flashColor: new THREE.Color(0xffffff),
-    burnColor: new THREE.Color(0xff6b00)
+    burnColor: new THREE.Color(0xff6b00),
+    animState: {
+      initialized: false,
+      prevElapsed: 0,
+      prevYaw: fighter.yaw || 0,
+      prevVy: 0,
+      wasGrounded: true,
+      landSquash: 0,
+      bankRoll: 0,
+      recoilKick: 0,
+      lastAmmo: null,
+      hairAngle: 0.35,
+      hairVel: 0,
+      prevBodyY: 0.94,
+      prevQuats: {
+        body: new THREE.Quaternion(),
+        torso: new THREE.Quaternion(),
+        head: new THREE.Quaternion(),
+        lSh: new THREE.Quaternion(),
+        lEl: new THREE.Quaternion(),
+        rSh: new THREE.Quaternion(),
+        rEl: new THREE.Quaternion(),
+        lHip: new THREE.Quaternion(),
+        lKn: new THREE.Quaternion(),
+        rHip: new THREE.Quaternion(),
+        rKn: new THREE.Quaternion()
+      }
+    }
   };
 }
 
+const _targetAnimQuat = new THREE.Quaternion();
+
+function blendRigJoint(group, prevQuat, alpha) {
+  _targetAnimQuat.copy(group.quaternion);
+  if (alpha < 0.999) {
+    prevQuat.slerp(_targetAnimQuat, alpha);
+    group.quaternion.copy(prevQuat);
+  } else {
+    prevQuat.copy(_targetAnimQuat);
+  }
+}
+
 export function updateFighterRig(rig, fighter, elapsed) {
+  const st = fighter.state;
+  const as = rig.animState;
+  const rawDt = as.initialized ? (elapsed - as.prevElapsed) : 0.016;
+  const dt = Math.min(0.05, Math.max(0.001, rawDt > 0 ? rawDt : 0.016));
+  as.prevElapsed = elapsed;
+
+  // Detect landing impact for knee-compression squash
+  if (as.initialized && !as.wasGrounded && fighter.grounded && st !== 'ko' && st !== 'swimming') {
+    as.landSquash = Math.min(1.0, Math.abs(as.prevVy) / 8.5 + 0.32);
+  }
+  as.wasGrounded = Boolean(fighter.grounded);
+  as.prevVy = fighter.vy || 0;
+  as.landSquash *= Math.exp(-11.0 * dt);
+
+  // Smooth turn banking roll
+  let dYaw = (fighter.yaw || 0) - as.prevYaw;
+  while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+  while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+  as.prevYaw = fighter.yaw || 0;
+  const horizSpd = Math.hypot(fighter.vx || 0, fighter.vz || 0);
+  const targetBank = fighter.grounded && st !== 'ko' && st !== 'swimming'
+    ? Math.max(-0.22, Math.min(0.22, -(dYaw / dt) * Math.min(1, horizSpd / 5.5) * 0.022))
+    : 0;
+  as.bankRoll += (targetBank - as.bankRoll) * Math.min(1, dt * 10.0);
+
+  // Detect weapon shots for visible arm & gun recoil kickback
+  const curAmmo = fighter.weapon ? fighter.weapon.ammo : null;
+  if (curAmmo != null && as.lastAmmo != null && curAmmo < as.lastAmmo - 0.01) {
+    const wt = fighter.weapon.type;
+    const kickMag = wt === 'sniper_rifle' || wt === 'rpg' ? 1.0 : (wt === 'pistol' || wt === 'assault_rifle' ? 0.65 : 0.25);
+    as.recoilKick = Math.min(1.0, Math.max(as.recoilKick, kickMag));
+  } else if ((fighter.weaponFireTimer || 0) > 0.06) {
+    as.recoilKick = Math.max(as.recoilKick, 0.55);
+  }
+  as.lastAmmo = curAmmo;
+  as.recoilKick *= Math.exp(-16.0 * dt);
+
+  // Secondary motion spring for Inkling hair/tentacle tufts
+  const targetHair = 0.34 + Math.min(0.55, horizSpd * 0.055) + Math.max(-0.35, Math.min(0.65, -(fighter.vy || 0) * 0.08));
+  as.hairVel += ((targetHair - as.hairAngle) * 85.0 - as.hairVel * 9.5) * dt;
+  as.hairAngle = Math.max(-0.15, Math.min(1.25, as.hairAngle + as.hairVel * dt));
+  if (rig.tailL && rig.tailR) {
+    const sway = Math.sin(elapsed * 9.5 + fighter.id * 1.7) * Math.min(0.14, 0.03 + horizSpd * 0.016);
+    rig.tailL.rotation.x = as.hairAngle + sway;
+    rig.tailR.rotation.x = as.hairAngle - sway;
+  }
+
   rig.root.position.set(fighter.x, fighter.y, fighter.z);
-  rig.root.rotation.y = fighter.yaw;
+  rig.root.rotation.set(0, fighter.yaw, 0);
 
   if (fighter.hitFlash > 0.05) {
     rig.primaryMat.emissive.lerpColors(rig.baseEmissive, rig.flashColor, fighter.hitFlash);
@@ -888,7 +977,6 @@ export function updateFighterRig(rig, fighter, elapsed) {
   rig.weaponAnchor.position.set(0.24, 0.24, 0.28);
   rig.weaponAnchor.rotation.set(0, 0, 0);
 
-  const st = fighter.state;
   const p = fighter.animPhase;
   const hasWeapon = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
   const wType = hasWeapon ? fighter.weapon.type : null;
@@ -899,7 +987,8 @@ export function updateFighterRig(rig, fighter, elapsed) {
   }
   rig.root.visible = true;
 
-  if (fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown')) {
+  const isRagdolling = Boolean(fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown'));
+  if (isRagdolling) {
     // Live 13-node articulated Euphoria-lite ragdoll pose (drapes into craters, stairs, debris & water)
     applyRagdollToRig(fighter.ragdoll, rig);
   } else if (st === 'ko' || st === 'knockdown') {
@@ -1195,8 +1284,8 @@ export function updateFighterRig(rig, fighter, elapsed) {
     }
   }
 
-  // Apply standing Euphoria-lite upper-body hit flinch / whiplash when not ragdolling
-  if (!(fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown'))) {
+  // Apply standing Euphoria-lite upper-body hit flinch, aim-pitch tracking, recoil, banking, landing squash, breathing & slope footing
+  if (!isRagdolling) {
     const fp = fighter.flinchPitch || 0;
     const fr = fighter.flinchRoll || 0;
     if (Math.abs(fp) > 0.002 || Math.abs(fr) > 0.002) {
@@ -1205,7 +1294,109 @@ export function updateFighterRig(rig, fighter, elapsed) {
       rig.headPivot.rotation.x += fp * 0.72;
       rig.headPivot.rotation.z += fr * 0.65;
     }
+
+    // 1. Subtle idle chest breathing
+    if (horizSpd < 0.4 && fighter.grounded && st !== 'ko' && st !== 'swimming') {
+      const breath = Math.sin(elapsed * 2.8 + fighter.id * 1.9);
+      rig.torsoPivot.rotation.x += breath * 0.025;
+      rig.bodyPivot.position.y += breath * 0.012;
+    }
+
+    // 2. Turn banking & landing knee-compression squash
+    if (st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower') {
+      rig.bodyPivot.rotation.z += as.bankRoll;
+      if (as.landSquash > 0.01) {
+        rig.bodyPivot.position.y -= as.landSquash * 0.17;
+        rig.torsoPivot.rotation.x += as.landSquash * 0.18;
+        rig.leftLeg.hip.rotation.x -= as.landSquash * 0.42;
+        rig.leftLeg.knee.rotation.x += as.landSquash * 0.78;
+        rig.rightLeg.hip.rotation.x -= as.landSquash * 0.42;
+        rig.rightLeg.knee.rotation.x += as.landSquash * 0.78;
+      }
+    }
+
+    // 3. Upper-body aim pitch tracking (uphill/downhill/watchtower) & visible weapon recoil kick
+    if (hasWeapon && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower' && st !== 'grappling') {
+      if (Number.isFinite(fighter.weaponAimY) && Number.isFinite(fighter.weaponNozzleY)) {
+        const aimHDist = Math.max(1.2, Math.hypot((fighter.weaponAimX ?? fighter.x) - fighter.x, (fighter.weaponAimZ ?? fighter.z) - fighter.z));
+        const aimPitch = Math.max(-0.52, Math.min(0.52, Math.atan2(fighter.weaponAimY - fighter.weaponNozzleY, aimHDist)));
+        rig.torsoPivot.rotation.x -= aimPitch * 0.42;
+        rig.headPivot.rotation.x -= aimPitch * 0.48;
+        rig.rightArm.shoulder.rotation.x -= aimPitch * 0.55;
+        rig.leftArm.shoulder.rotation.x -= aimPitch * 0.45;
+      }
+      if (as.recoilKick > 0.01) {
+        const rk = as.recoilKick;
+        rig.torsoPivot.rotation.x -= rk * 0.14;
+        rig.rightArm.shoulder.rotation.x -= rk * 0.28;
+        rig.leftArm.shoulder.rotation.x -= rk * 0.18;
+        rig.weaponAnchor.position.z -= rk * 0.13;
+        rig.weaponAnchor.rotation.x -= rk * 0.26;
+      }
+    }
+
+    // 4. Burning panic reaction when on fire (frantic shoulder/arm wave if not attacking/swimming)
+    if ((fighter.burnTimer || 0) > 0.25 && !fighter.firingWeapon && st !== 'attack_strike' && st !== 'swimming' && st !== 'ko') {
+      const panic = Math.sin(elapsed * 22.0 + fighter.id * 2.3);
+      rig.torsoPivot.rotation.y += panic * 0.16;
+      rig.leftArm.shoulder.rotation.z -= 0.32 + Math.abs(panic) * 0.28;
+      rig.rightArm.shoulder.rotation.z += 0.32 + Math.abs(panic) * 0.28;
+    }
+
+    // 5. Hillside slope foot adaptation (bend uphill knee slightly higher on Barangay slopes)
+    if (fighter.grounded && st !== 'ko' && st !== 'swimming' && st !== 'climbing_tower') {
+      const rightX = Math.cos(fighter.yaw || 0);
+      const rightZ = -Math.sin(fighter.yaw || 0);
+      const eL = getBarangayElevation(fighter.x - rightX * 0.28, fighter.z - rightZ * 0.28);
+      const eR = getBarangayElevation(fighter.x + rightX * 0.28, fighter.z + rightZ * 0.28);
+      const slopeDiff = Math.max(-0.22, Math.min(0.22, eL - eR));
+      if (Math.abs(slopeDiff) > 0.015) {
+        if (slopeDiff > 0) {
+          rig.leftLeg.hip.rotation.x -= slopeDiff * 1.4;
+          rig.leftLeg.knee.rotation.x += slopeDiff * 2.2;
+        } else {
+          rig.rightLeg.hip.rotation.x += slopeDiff * 1.4;
+          rig.rightLeg.knee.rotation.x -= slopeDiff * 2.2;
+        }
+      }
+    }
+
+    // 6. Smooth quaternion pose-to-pose blending across all 11 joints (zero snappy state pops!)
+    const isSnappy = st === 'attack_strike' || as.recoilKick > 0.35;
+    const blendAlpha = as.initialized ? (1 - Math.exp(-(isSnappy ? 22.0 : 12.5) * dt)) : 1.0;
+    const pq = as.prevQuats;
+    rig.bodyPivot.position.y = as.initialized
+      ? as.prevBodyY + (rig.bodyPivot.position.y - as.prevBodyY) * blendAlpha
+      : rig.bodyPivot.position.y;
+    as.prevBodyY = rig.bodyPivot.position.y;
+    blendRigJoint(rig.bodyPivot, pq.body, blendAlpha);
+    blendRigJoint(rig.torsoPivot, pq.torso, blendAlpha);
+    blendRigJoint(rig.headPivot, pq.head, blendAlpha);
+    blendRigJoint(rig.leftArm.shoulder, pq.lSh, blendAlpha);
+    blendRigJoint(rig.leftArm.elbow, pq.lEl, blendAlpha);
+    blendRigJoint(rig.rightArm.shoulder, pq.rSh, blendAlpha);
+    blendRigJoint(rig.rightArm.elbow, pq.rEl, blendAlpha);
+    blendRigJoint(rig.leftLeg.hip, pq.lHip, blendAlpha);
+    blendRigJoint(rig.leftLeg.knee, pq.lKn, blendAlpha);
+    blendRigJoint(rig.rightLeg.hip, pq.rHip, blendAlpha);
+    blendRigJoint(rig.rightLeg.knee, pq.rKn, blendAlpha);
+  } else {
+    // Keep blend cache synced with live ragdoll so standing back up blends smoothly!
+    const pq = as.prevQuats;
+    as.prevBodyY = 0.94;
+    pq.body.copy(rig.bodyPivot.quaternion);
+    pq.torso.copy(rig.torsoPivot.quaternion);
+    pq.head.copy(rig.headPivot.quaternion);
+    pq.lSh.copy(rig.leftArm.shoulder.quaternion);
+    pq.lEl.copy(rig.leftArm.elbow.quaternion);
+    pq.rSh.copy(rig.rightArm.shoulder.quaternion);
+    pq.rEl.copy(rig.rightArm.elbow.quaternion);
+    pq.lHip.copy(rig.leftLeg.hip.quaternion);
+    pq.lKn.copy(rig.leftLeg.knee.quaternion);
+    pq.rHip.copy(rig.rightLeg.hip.quaternion);
+    pq.rKn.copy(rig.rightLeg.knee.quaternion);
   }
+  as.initialized = true;
 
   // Sync held weapon visual
   const wantWeaponKey = hasWeapon ? `${fighter.weapon.id}:${fighter.weapon.type}` : null;
