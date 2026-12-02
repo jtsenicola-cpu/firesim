@@ -9071,6 +9071,9 @@ function updateAdaptiveQuality(dt) {
 }
 
 let _shadowFrameCounter = 0;
+const _fpsEl = document.getElementById('fps-counter');
+let _fpsUiTimer = 0;
+let _lastRenderedFps = -1;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -9080,6 +9083,17 @@ function animate() {
     return;
   }
   updateAdaptiveQuality(dt);
+  _fpsUiTimer += dt;
+  if (_fpsEl && _fpsUiTimer >= 0.25) {
+    _fpsUiTimer = 0;
+    const curFps = Math.round(1000 / Math.max(1, _avgFrameMs));
+    if (curFps !== _lastRenderedFps) {
+      _lastRenderedFps = curFps;
+      _fpsEl.textContent = `${curFps} FPS`;
+      _fpsEl.classList.toggle('fps-mid', curFps >= 30 && curFps < 50);
+      _fpsEl.classList.toggle('fps-low', curFps < 30);
+    }
+  }
   // Adaptive directional shadow map throttling (1x at full FPS, 1/2x under load, 1/3x under heavy load)
   _shadowFrameCounter++;
   const shadowStride = _adaptiveScale < 0.8 ? 3 : (_adaptiveScale < 0.95 ? 2 : 1);

@@ -123,19 +123,13 @@ export function createRendererRig({
         vec2 texel = 1.0 / max(uResolution, vec2(1.0));
         vec3 col = splatSample(vUv);
 
-        // 1. Crisp stylized Splatoon ink-line Sobel edge detection (color + luminance)
-        vec3 tl = splatSample(vUv + texel * vec2(-1.0,  1.0));
-        vec3 tc = splatSample(vUv + texel * vec2( 0.0,  1.0));
-        vec3 tr = splatSample(vUv + texel * vec2( 1.0,  1.0));
-        vec3 ml = splatSample(vUv + texel * vec2(-1.0,  0.0));
-        vec3 mr = splatSample(vUv + texel * vec2( 1.0,  0.0));
-        vec3 bl = splatSample(vUv + texel * vec2(-1.0, -1.0));
-        vec3 bc = splatSample(vUv + texel * vec2( 0.0, -1.0));
-        vec3 br = splatSample(vUv + texel * vec2( 1.0, -1.0));
+        // 1. Fast 5-tap cross-gradient Splatoon ink-line edge detection (44% fewer texture fetches than 9-tap Sobel)
+        vec3 tc = splatSample(vUv + vec2(0.0, texel.y));
+        vec3 bc = splatSample(vUv - vec2(0.0, texel.y));
+        vec3 ml = splatSample(vUv - vec2(texel.x, 0.0));
+        vec3 mr = splatSample(vUv + vec2(texel.x, 0.0));
 
-        vec3 gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
-        vec3 gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-        float edgeMag = length(gx) + length(gy);
+        float edgeMag = (length(mr - ml) + length(tc - bc)) * 2.4;
         // Protect bright sky / glowing neon highlights from noisy outlines while crisply outlining architecture & characters
         float luma = dot(col, vec3(0.299, 0.587, 0.114));
         float outlineStrength = smoothstep(0.34, 0.92, edgeMag) * (1.0 - smoothstep(0.86, 1.02, luma) * 0.55);
