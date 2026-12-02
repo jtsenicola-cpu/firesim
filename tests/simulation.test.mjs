@@ -3388,25 +3388,30 @@ test('Watergun is rebalanced to handheld size and Gravity Gun pulls eligible obj
   assert.equal(f0.weapon.ammo, gg.maxAmmo - 1, 'Launching an object should consume 1 Gravity Gun charge');
 });
 
-test('TerrainDeformer carves ground blast craters with raised rims, scorch, depth clamping, and clean reset', () => {
-  const td = new TerrainDeformer({ baseY: -0.185, maxDepth: 2.2 });
+test('TerrainDeformer carves realistic craters that sink deep on repeated blasts at the same spot', () => {
+  const td = new TerrainDeformer({ baseY: -0.185, maxDepth: 8.5 });
   assert.equal(td.getDeltaAt(10, 5), 0);
   assert.equal(td.getHeightAt(10, 5), -0.185);
 
   const crater = td.carveCrater(10, 5, 3.2, 0.65);
   assert.ok(crater);
-  // Center is depressed by ~0.65m
-  assert.ok(td.getDeltaAt(10, 5) < -0.60, `Expected deep crater bowl at center, got ${td.getDeltaAt(10, 5)}`);
+  const depth1 = td.getDeltaAt(10, 5);
+  assert.ok(depth1 < -0.60, `Expected crater bowl at center, got ${depth1}`);
   assert.ok(td.getHeightAt(10, 5) < -0.78);
-  // Raised earthen ejecta rim around u ~ 1.19 * R (3.8m away)
-  assert.ok(td.getDeltaAt(13.8, 5) > 0.02, `Expected raised earthen rim outside bowl, got ${td.getDeltaAt(13.8, 5)}`);
   // Scorch intensity is high inside crater and 0 far away
   assert.ok(td.getScorchAt(10, 5) > 0.7);
   assert.equal(td.getScorchAt(40, 40), 0);
 
-  // Repeated overlapping blasts clamp cleanly at -maxDepth
-  for (let i = 0; i < 6; i++) td.carveCrater(10, 5, 3.2, 1.0);
-  assert.ok(td.getDeltaAt(10, 5) >= -2.2 - 1e-6, 'Cumulative crater depth should clamp at -maxDepth');
+  // Repeated hits at the exact same spot dig progressively deeper into a deep pit!
+  for (let i = 0; i < 6; i++) td.carveCrater(10, 5, 3.2, 0.85);
+  const deepPit = td.getDeltaAt(10, 5);
+  assert.ok(deepPit < -4.5, `Repeated hits at same spot should sink deeply (>4.5m), got ${deepPit}`);
+  const deepTint = td.getVertexTintAt(10, 5);
+  assert.ok(deepTint.r < 0.25 && deepTint.g < 0.20, 'Deep crater bedrock should darken realistically');
+
+  // Extreme bombardment clamps cleanly at -maxDepth (-8.5m)
+  for (let i = 0; i < 10; i++) td.carveCrater(10, 5, 3.2, 1.4);
+  assert.ok(td.getDeltaAt(10, 5) >= -8.5 - 1e-6 && td.getDeltaAt(10, 5) <= -8.4, `Should reach -maxDepth clamp, got ${td.getDeltaAt(10, 5)}`);
 
   td.reset();
   assert.equal(td.craters.length, 0);

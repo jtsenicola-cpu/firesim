@@ -198,7 +198,7 @@ const grassTex = createGrassTextures([48, 36]);
 const concreteTex = createConcreteTextures([6, 2]);
 const asphaltTex = createAsphaltTextures([28, 2]);
 
-const terrainDeformer = new TerrainDeformer({ baseY: -0.185, maxDepth: 2.2, maxCraters: 48 });
+const terrainDeformer = new TerrainDeformer({ baseY: -0.185, maxDepth: 8.5, maxCraters: 96 });
 
 // 4 outer horizon grass skirt strips framing OUTSIDE the 144m x 80m deformable arena
 // (never placed underneath stageGround so deep blast craters are never occluded!)
@@ -252,12 +252,12 @@ function createDeformableGroundSurface(w, d, segX, segZ, cx, baseY, cz, material
   return mesh;
 }
 
-// Subdivided deformable arena ground mesh (144m x 80m, 128 x 72 grid) for explosive blast craters
+// Subdivided deformable arena ground mesh (144m x 80m, 160 x 96 grid) for deep explosive blast craters
 const stageGround = createDeformableGroundSurface(
   GROUND_DEFORM_W,
   GROUND_DEFORM_D,
-  128,
-  72,
+  160,
+  96,
   NEIGHBORHOOD_CENTER_X,
   -0.185,
   NEIGHBORHOOD_CENTER_Z,
@@ -274,7 +274,7 @@ const stageGround = createDeformableGroundSurface(
 );
 
 function syncDeformedGroundRegion(cx, cz, radius) {
-  const affectR = radius * 1.48;
+  const affectR = radius * 1.85;
   const affectR2 = affectR * affectR;
   for (let s = 0; s < deformableSurfaces.length; s++) {
     const surf = deformableSurfaces[s];
@@ -294,13 +294,9 @@ function syncDeformedGroundRegion(cx, cz, radius) {
       const dz = wz - cz;
       if (dx * dx + dz * dz > affectR2) continue;
       const dy = terrainDeformer.getDeltaAt(wx, wz);
-      const scorch = terrainDeformer.getScorchAt(wx, wz);
+      const tint = terrainDeformer.getVertexTintAt(wx, wz);
       posAttr.setY(i, dy);
-      // Darken grass/asphalt/concrete to charred earth & blast soot inside crater bowls
-      const rCol = 1.0 - scorch * 0.68;
-      const gCol = 1.0 - scorch * 0.74;
-      const bCol = 1.0 - scorch * 0.78;
-      colAttr.setXYZ(i, rCol, gCol, bCol);
+      colAttr.setXYZ(i, tint.r, tint.g, tint.b);
       dirty = true;
     }
     if (dirty) {
@@ -320,6 +316,12 @@ function deformTerrainAt(wx, wz, radius = 2.6, depth = 0.52) {
   syncDeformedGroundRegion(crater.x, crater.z, crater.radius);
   if (typeof outdoorWater !== 'undefined' && outdoorWater && typeof refreshOutdoorWaterBed === 'function') {
     refreshOutdoorWaterBed();
+  }
+  // Eject physical earth/soil clods out of the carved crater proportional to depth
+  if (typeof spawnRubbleChunks === 'function') {
+    const clodCount = Math.min(8, Math.max(3, Math.round(crater.depth * 5)));
+    const surfY = terrainDeformer.getHeightAt(wx, wz) + 0.25;
+    spawnRubbleChunks(new THREE.Vector3(wx, surfY, wz), 0x4a3728, clodCount, Math.min(1.6, crater.radius * 0.4), 2.8 + crater.depth * 1.4, 'masonry');
   }
   renderer.shadowMap.needsUpdate = true;
   return crater;
