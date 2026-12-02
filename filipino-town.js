@@ -249,6 +249,103 @@ export const FILIPINO_BUILDINGS = Object.freeze([
     wallColor: 0x8b5a2b,
     roofColor: 0x475569,
     accentColor: 0xf59e0b
+  }),
+  Object.freeze({
+    id: 'gas_station',
+    kind: 'gas_station',
+    name: 'Petronas Mini Gas Station',
+    tag: 'GAS STATION',
+    x: -36.5,
+    z: 19.5,
+    w: 8.4,
+    d: 5.4,
+    h: 4.2,
+    solidFootprint: true,
+    coverType: 'full',
+    explosive: true,
+    wallColor: 0xf8fafc,
+    roofColor: 0x0284c7,
+    accentColor: 0xef4444
+  }),
+  Object.freeze({
+    id: 'fire_station',
+    kind: 'fire_station',
+    name: 'Barangay Fire Station (BFP)',
+    tag: 'FIRE STATION',
+    x: -37.0,
+    z: -16.0,
+    w: 8.6,
+    d: 6.2,
+    h: 5.0,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0xf8fafc,
+    roofColor: 0xdc2626,
+    accentColor: 0xfacc15
+  }),
+  Object.freeze({
+    id: 'water_tower',
+    kind: 'water_tower',
+    name: 'Barangay Water Tower',
+    tag: 'WATER TOWER',
+    x: -39.5,
+    z: -2.0,
+    w: 4.2,
+    d: 4.2,
+    h: 8.8,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0x64748b,
+    roofColor: 0x0284c7,
+    accentColor: 0x38bdf8
+  }),
+  Object.freeze({
+    id: 'warehouse',
+    kind: 'warehouse',
+    name: 'Bodega Rice Warehouse',
+    tag: 'WAREHOUSE',
+    x: 67.5,
+    z: -15.0,
+    w: 10.0,
+    d: 6.4,
+    h: 4.8,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0xcbd5e1,
+    roofColor: 0x334155,
+    accentColor: 0xf97316
+  }),
+  Object.freeze({
+    id: 'schoolhouse',
+    kind: 'schoolhouse',
+    name: 'San Isidro Elementary School',
+    tag: 'SCHOOL',
+    x: 67.0,
+    z: 19.8,
+    w: 9.8,
+    d: 5.6,
+    h: 4.0,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0xfef9c3,
+    roofColor: 0xb91c1c,
+    accentColor: 0x0d9488
+  }),
+  Object.freeze({
+    id: 'internet_cafe',
+    kind: 'internet_cafe',
+    name: 'Pisonet & Vulcanizing Shop',
+    tag: 'PISONET',
+    x: 16.0,
+    z: 28.2,
+    w: 7.4,
+    d: 4.2,
+    h: 3.3,
+    solidFootprint: true,
+    coverType: 'full',
+    wallColor: 0x1e293b,
+    roofColor: 0x0f766e,
+    accentColor: 0x38bdf8
   })
 ]);
 
@@ -953,6 +1050,110 @@ export const TOWN_DESTRUCTION_SPECS = Object.freeze({
     floodVulnerability: 1.15,
     quakeVulnerability: 0.95
   }),
+  gas_station: Object.freeze({
+    maxHp: 2.0,
+    materialType: 'metal',
+    physicsMode: 'building',
+    density: 1.7,
+    absorbency: 0.0,
+    flammable: true,
+    fireDestroyable: true,
+    explosive: true,
+    blastRadius: 8.5,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 6,
+    rubbleCount: 12,
+    timberCount: 6,
+    windVulnerability: 1.15,
+    floodVulnerability: 0.9,
+    quakeVulnerability: 1.05
+  }),
+  fire_station: Object.freeze({
+    maxHp: 3.0,
+    materialType: 'masonry',
+    physicsMode: 'building',
+    density: 2.2,
+    absorbency: 0.04,
+    flammable: false,
+    fireDestroyable: false,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 8,
+    rubbleCount: 14,
+    timberCount: 6,
+    windVulnerability: 0.78,
+    floodVulnerability: 0.72,
+    quakeVulnerability: 1.05
+  }),
+  water_tower: Object.freeze({
+    maxHp: 2.2,
+    materialType: 'metal',
+    physicsMode: 'building',
+    density: 1.9,
+    absorbency: 0.0,
+    flammable: false,
+    fireDestroyable: false,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 0,
+    rubbleCount: 10,
+    timberCount: 8,
+    windVulnerability: 1.25,
+    floodVulnerability: 0.8,
+    quakeVulnerability: 1.35
+  }),
+  warehouse: Object.freeze({
+    maxHp: 2.6,
+    materialType: 'metal',
+    physicsMode: 'building',
+    density: 1.9,
+    absorbency: 0.0,
+    flammable: true,
+    fireDestroyable: true,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 4,
+    rubbleCount: 14,
+    timberCount: 10,
+    windVulnerability: 1.12,
+    floodVulnerability: 0.85,
+    quakeVulnerability: 1.02
+  }),
+  schoolhouse: Object.freeze({
+    maxHp: 2.5,
+    materialType: 'mixed',
+    physicsMode: 'building',
+    density: 1.8,
+    absorbency: 0.06,
+    flammable: true,
+    fireDestroyable: true,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 12,
+    rubbleCount: 12,
+    timberCount: 10,
+    windVulnerability: 0.95,
+    floodVulnerability: 0.82,
+    quakeVulnerability: 1.08
+  }),
+  internet_cafe: Object.freeze({
+    maxHp: 2.1,
+    materialType: 'mixed',
+    physicsMode: 'building',
+    density: 1.65,
+    absorbency: 0.06,
+    flammable: true,
+    fireDestroyable: true,
+    hasRoofTier: true,
+    hasUpperTier: true,
+    glassCount: 8,
+    rubbleCount: 10,
+    timberCount: 8,
+    windVulnerability: 1.05,
+    floodVulnerability: 0.95,
+    quakeVulnerability: 1.05
+  }),
   sari_sari: Object.freeze({
     maxHp: 2.0,
     materialType: 'masonry',
@@ -1501,6 +1702,30 @@ function buildTownObjectParts(obj) {
     add({ partKey: 'joint_se', px: x + ox, py: gy + legH * 0.5, pz: z + oz, pw: 0.48, ph: legH, pd: 0.48, maxHp: 0.62, materialType: 'wood', detachAsDynamic: true, colorHex: 0x7c4a24 });
     add({ partKey: 'upper_deck', tier: 'upper', px: x, py: gy + legH + 0.58, pz: z, pw: w + 0.2, ph: 1.15, pd: d + 0.2, maxHp: 0.72, materialType: 'wood', detachAsDynamic: true, colorHex: 0x926032, supportKeys: ['joint_nw', 'joint_ne', 'joint_sw', 'joint_se'] });
     add({ partKey: 'roof_canopy', tier: 'roof', px: x, py: gy + obj.h + 0.15, pz: z, pw: w + 0.65, ph: 0.42, pd: d + 0.65, maxHp: 0.52, materialType: 'metal', detachAsDynamic: true, colorHex: 0x475569, supportKeys: ['upper_deck'] });
+  } else if (obj.kind === 'water_tower') {
+    const legH = 5.4;
+    const ox = w * 0.36;
+    const oz = d * 0.36;
+    add({ partKey: 'wall_leg_0', px: x - ox, py: gy + legH * 0.5, pz: z - oz, pw: 0.4, ph: legH, pd: 0.4, maxHp: 0.65, materialType: 'metal', detachAsDynamic: true });
+    add({ partKey: 'wall_leg_1', px: x + ox, py: gy + legH * 0.5, pz: z - oz, pw: 0.4, ph: legH, pd: 0.4, maxHp: 0.65, materialType: 'metal', detachAsDynamic: true });
+    add({ partKey: 'wall_leg_2', px: x - ox, py: gy + legH * 0.5, pz: z + oz, pw: 0.4, ph: legH, pd: 0.4, maxHp: 0.65, materialType: 'metal', detachAsDynamic: true });
+    add({ partKey: 'wall_leg_3', px: x + ox, py: gy + legH * 0.5, pz: z + oz, pw: 0.4, ph: legH, pd: 0.4, maxHp: 0.65, materialType: 'metal', detachAsDynamic: true });
+    add({ partKey: 'upper_tank', tier: 'upper', px: x, py: gy + legH + 1.45, pz: z, pw: w * 0.9, ph: 2.6, pd: d * 0.9, maxHp: 0.85, materialType: 'metal', detachAsDynamic: true, supportKeys: ['wall_leg_0', 'wall_leg_1', 'wall_leg_2', 'wall_leg_3'] });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + legH + 3.3, pz: z, pw: w, ph: 1.15, pd: d, maxHp: 0.55, materialType: 'metal', detachAsDynamic: true, supportKeys: ['upper_tank'] });
+  } else if (
+    obj.kind === 'gas_station' ||
+    obj.kind === 'fire_station' ||
+    obj.kind === 'warehouse' ||
+    obj.kind === 'schoolhouse' ||
+    obj.kind === 'internet_cafe'
+  ) {
+    const wallH = Math.max(2.6, h - 0.6);
+    const hpBase = obj.maxHp * 0.45;
+    add({ partKey: 'wall_front', px: x, py: gy + wallH * 0.5, pz: z + d * 0.5 - 0.2, pw: w, ph: wallH, pd: 0.45, maxHp: hpBase });
+    add({ partKey: 'wall_back', px: x, py: gy + wallH * 0.5, pz: z - d * 0.5 + 0.2, pw: w, ph: wallH, pd: 0.45, maxHp: hpBase });
+    add({ partKey: 'wall_left', px: x - w * 0.5 + 0.2, py: gy + wallH * 0.5, pz: z, pw: 0.45, ph: wallH, pd: d, maxHp: hpBase });
+    add({ partKey: 'wall_right', px: x + w * 0.5 - 0.2, py: gy + wallH * 0.5, pz: z, pw: 0.45, ph: wallH, pd: d, maxHp: hpBase });
+    add({ partKey: 'roof_main', tier: 'roof', px: x, py: gy + h, pz: z, pw: w + 0.6, ph: 0.5, pd: d + 0.6, maxHp: obj.maxHp * 0.35, materialType: 'metal', detachAsDynamic: true, supportKeys: ['wall_front', 'wall_back', 'wall_left', 'wall_right'] });
   } else if (obj.kind === 'chb_wall' || obj.kind === 'bleachers') {
     const bays = 3;
     const alongX = w >= d;

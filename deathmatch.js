@@ -31,12 +31,12 @@ export const FIGHTER_RADIUS = 0.42;
 export const FIGHTER_MASS = 82.0;
 export const GRAVITY = 19.5;
 export const ARENA_AREA_SCALE = 4;
-// 4x enlarged map area (2x width: 102m, 2x depth: 46m -> 4,692 m^2 vs original 1,173 m^2)
+// Expanded Barangay arena (124m wide x 60m deep -> 7,440 m^2)
 export const ARENA_BOUNDS = Object.freeze({
-  minX: -35.0,
-  maxX: 67.0,
-  minZ: -21.0,
-  maxZ: 25.0
+  minX: -46.0,
+  maxX: 78.0,
+  minZ: -28.0,
+  maxZ: 32.0
 });
 export const ARENA_CENTER = Object.freeze({
   x: (ARENA_BOUNDS.minX + ARENA_BOUNDS.maxX) * 0.5,

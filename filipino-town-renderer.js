@@ -1867,6 +1867,355 @@ function buildRuinRemnant(obj) {
  * Builds and attaches the complete destructible 3D Filipino town ("Barangay San Isidro") to `scene`.
  * Returns `{ group, visualsById, syncObject, syncAll, applySeismicSway, resetSeismicSway, applyWindShudder, update(elapsed) }`.
  */
+function buildGasStation(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.72 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.45, metalness: 0.32 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.42, metalness: 0.18 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.55 });
+  const pumpMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.42, metalness: 0.25 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.0, 0.12, b.d + 1.2), mats.stonePad);
+  pad.position.set(0, 0.06, 0);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  // Back cashier booth (full cover)
+  addModularWalls(g, {
+    baseY: 0.12,
+    w: b.w * 0.62,
+    h: 2.9,
+    d: 2.2,
+    zOffset: 1.35,
+    thickness: 0.24,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: true
+  });
+
+  // 4 steel canopy columns
+  const colPositions = [
+    [-b.w * 0.42, -b.d * 0.35],
+    [b.w * 0.42, -b.d * 0.35],
+    [-b.w * 0.42, b.d * 0.28],
+    [b.w * 0.42, b.d * 0.28]
+  ];
+  for (let i = 0; i < colPositions.length; i++) {
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.28, b.h - 0.5, 0.28), steelMat);
+    col.position.set(colPositions[i][0], 0.12 + (b.h - 0.5) * 0.5, colPositions[i][1]);
+    col.castShadow = true;
+    tagPart(`wall_col_${i}`, 'core', col);
+    g.add(col);
+  }
+
+  // Twin fuel pump islands
+  for (const px of [-1.8, 1.8]) {
+    const island = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.24, 0.9), mats.stonePad);
+    island.position.set(px, 0.24, -1.1);
+    const pump = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.48, 0.52), pumpMat);
+    pump.position.set(px, 1.08, -1.1);
+    pump.castShadow = true;
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 0.56), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    screen.position.set(px, 1.42, -1.1);
+    tagPart('upper_pumps', 'upper', island, pump, screen);
+    g.add(island, pump, screen);
+  }
+
+  // Wide illuminated canopy roof
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.52, b.d + 0.4), roofMat);
+  canopy.position.set(0, b.h - 0.18, -0.1);
+  canopy.castShadow = true;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.72, 0.18, b.d + 0.52), stripeMat);
+  trim.position.set(0, b.h - 0.36, -0.1);
+  tagPart('roof_main', 'roof', canopy, trim);
+  g.add(canopy, trim);
+
+  return g;
+}
+
+function buildFireStation(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.75 });
+  const redMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.5, metalness: 0.22 });
+  const bayDoorMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.48, metalness: 0.32 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.32, metalness: 0.6 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.8, 0.12, b.d + 0.9), mats.stonePad);
+  pad.position.set(0, 0.06, 0);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  addModularWalls(g, {
+    baseY: 0.12,
+    w: b.w,
+    h: b.h - 0.8,
+    d: b.d,
+    thickness: 0.32,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: false
+  });
+
+  // Twin red fire-truck bay doors on south front (+Z)
+  for (const bx of [-2.1, 2.1]) {
+    const door = new THREE.Mesh(new THREE.BoxGeometry(2.8, 3.1, 0.18), bayDoorMat);
+    door.position.set(bx, 1.67, b.d * 0.5 + 0.04);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 0.22, 0.26), goldMat);
+    frame.position.set(bx, 3.28, b.d * 0.5 + 0.05);
+    tagPart('wall_front', 'core', door, frame);
+    g.add(door, frame);
+  }
+
+  // Red parapet & upper fascia
+  const parapet = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.35, 0.72, b.d + 0.35), redMat);
+  parapet.position.set(0, b.h - 0.38, 0);
+  parapet.castShadow = true;
+  tagPart('roof_main', 'roof', parapet);
+  g.add(parapet);
+
+  // Hose drying tower + glowing red emergency beacon on west corner
+  const hoseTower = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.6, 2.0), wallMat);
+  hoseTower.position.set(-b.w * 0.34, b.h + 1.15, -b.d * 0.22);
+  hoseTower.castShadow = true;
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.45, 10), new THREE.MeshBasicMaterial({ color: 0xff2a2a }));
+  beacon.position.set(-b.w * 0.34, b.h + 2.68, -b.d * 0.22);
+  tagPart('upper_tower', 'upper', hoseTower, beacon);
+  g.add(hoseTower, beacon);
+
+  return g;
+}
+
+function buildWaterTower(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const steelMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.48, metalness: 0.62 });
+  const tankMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.38, metalness: 0.35 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.35, metalness: 0.4 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.14, b.d + 0.6), mats.stonePad);
+  pad.position.set(0, 0.07, 0);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  const legH = 5.4;
+  const off = b.w * 0.36;
+  const legs = [[-off, -off], [off, -off], [-off, off], [off, off]];
+  for (let i = 0; i < legs.length; i++) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.26, legH, 0.26), steelMat);
+    leg.position.set(legs[i][0], 0.14 + legH * 0.5, legs[i][1]);
+    leg.castShadow = true;
+    tagPart(`wall_leg_${i}`, 'core', leg);
+    g.add(leg);
+  }
+  // Horizontal steel cross-braces
+  for (const by of [2.1, 4.1]) {
+    const bx = new THREE.Mesh(new THREE.BoxGeometry(off * 2, 0.14, 0.14), steelMat);
+    bx.position.set(0, by, off);
+    const bx2 = bx.clone();
+    bx2.position.z = -off;
+    const bz = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, off * 2), steelMat);
+    bz.position.set(off, by, 0);
+    const bz2 = bz.clone();
+    bz2.position.x = -off;
+    tagPart('wall_braces', 'core', bx, bx2, bz, bz2);
+    g.add(bx, bx2, bz, bz2);
+  }
+
+  // Elevated cylindrical blue water tank + conical roof
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.85, 2.6, 16), tankMat);
+  tank.position.set(0, legH + 1.45, 0);
+  tank.castShadow = true;
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(1.92, 1.92, 0.34, 16), bandMat);
+  band.position.set(0, legH + 1.45, 0);
+  tagPart('upper_tank', 'upper', tank, band);
+  g.add(tank, band);
+
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(2.05, 1.15, 16), steelMat);
+  cap.position.set(0, legH + 3.3, 0);
+  cap.castShadow = true;
+  tagPart('roof_main', 'roof', cap);
+  g.add(cap);
+
+  return g;
+}
+
+function buildWarehouse(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.62, metalness: 0.35 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.55, metalness: 0.42 });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.5 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.52 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.9, 0.28, b.d + 1.2), mats.stonePad);
+  pad.position.set(0, 0.14, 0.2);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  addModularWalls(g, {
+    baseY: 0.28,
+    w: b.w,
+    h: b.h - 0.9,
+    d: b.d,
+    thickness: 0.3,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: false
+  });
+
+  // Twin corrugated roll-up loading bay doors
+  for (const dx of [-2.4, 2.4]) {
+    const bay = new THREE.Mesh(new THREE.BoxGeometry(3.0, 3.0, 0.16), doorMat);
+    bay.position.set(dx, 1.78, b.d * 0.5 + 0.04);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.26, 0.28), accentMat);
+    header.position.set(dx, 3.4, b.d * 0.5 + 0.06);
+    tagPart('wall_front', 'core', bay, header);
+    g.add(bay, header);
+  }
+
+  // Sloped industrial gable roof (two pitched panels)
+  const slopeW = b.w + 0.8;
+  const slopeD = b.d * 0.58;
+  const roofN = new THREE.Mesh(new THREE.BoxGeometry(slopeW, 0.18, slopeD), roofMat);
+  roofN.position.set(0, b.h - 0.08, -b.d * 0.26);
+  roofN.rotation.x = -0.26;
+  roofN.castShadow = true;
+  const roofS = new THREE.Mesh(new THREE.BoxGeometry(slopeW, 0.18, slopeD), roofMat);
+  roofS.position.set(0, b.h - 0.08, b.d * 0.26);
+  roofS.rotation.x = 0.26;
+  roofS.castShadow = true;
+  tagPart('roof_main', 'roof', roofN, roofS);
+  g.add(roofN, roofS);
+
+  return g;
+}
+
+function buildSchoolhouse(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.78 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: b.accentColor, roughness: 0.65 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.58, metalness: 0.26 });
+  const winMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, roughness: 0.18, metalness: 0.12 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.0, 0.16, b.d + 1.4), mats.stonePad);
+  pad.position.set(0, 0.08, -0.2);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  addModularWalls(g, {
+    baseY: 0.16,
+    w: b.w,
+    h: b.h - 0.5,
+    d: b.d - 0.9,
+    zOffset: 0.35,
+    thickness: 0.28,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: true
+  });
+
+  // Turquoise lower wainscot band & front veranda pillars (-Z facing boulevard)
+  const faceZ = -b.d * 0.5 + 0.15;
+  for (let i = -2; i <= 2; i++) {
+    const px = i * (b.w * 0.21);
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.24, b.h - 0.55, 0.24), trimMat);
+    pillar.position.set(px, 0.16 + (b.h - 0.55) * 0.5, faceZ - 0.45);
+    pillar.castShadow = true;
+    tagPart('wall_front', 'core', pillar);
+    g.add(pillar);
+  }
+  for (const wx of [-3.2, -1.1, 1.1, 3.2]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.15, 0.12), winMat);
+    win.position.set(wx, 2.05, faceZ + 0.32);
+    tagPart('upper_windows', 'upper', win);
+    g.add(win);
+  }
+
+  // Pitched terracotta Gabaldon roof
+  const roofN = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.9, 0.18, b.d * 0.62), roofMat);
+  roofN.position.set(0, b.h + 0.18, -b.d * 0.24);
+  roofN.rotation.x = -0.28;
+  roofN.castShadow = true;
+  const roofS = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.9, 0.18, b.d * 0.62), roofMat);
+  roofS.position.set(0, b.h + 0.18, b.d * 0.28);
+  roofS.rotation.x = 0.28;
+  roofS.castShadow = true;
+  tagPart('roof_main', 'roof', roofN, roofS);
+  g.add(roofN, roofS);
+
+  return g;
+}
+
+function buildInternetCafe(b, mats) {
+  const g = new THREE.Group();
+  g.position.set(b.x, GROUND_Y, b.z);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: b.wallColor, roughness: 0.72 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: b.roofColor, roughness: 0.52, metalness: 0.35 });
+  const neonMat = new THREE.MeshBasicMaterial({ color: b.accentColor });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.8, 0.1, b.d + 0.9), mats.stonePad);
+  pad.position.set(0, 0.05, -0.15);
+  pad.receiveShadow = true;
+  tagTier('foundation', pad);
+  g.add(pad);
+
+  addModularWalls(g, {
+    baseY: 0.1,
+    w: b.w,
+    h: b.h,
+    d: b.d,
+    thickness: 0.26,
+    mat: wallMat,
+    tier: 'core',
+    flipFrontBack: true
+  });
+
+  // Glowing neon strip + front display glass facing north (-Z toward basketball court)
+  const neonBar = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.6, 0.22, 0.16), neonMat);
+  neonBar.position.set(0, b.h - 0.25, -b.d * 0.5 - 0.08);
+  const glass = new THREE.Mesh(
+    new THREE.BoxGeometry(3.8, 1.45, 0.14),
+    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 0.45, roughness: 0.15 })
+  );
+  glass.position.set(-0.8, 1.45, -b.d * 0.5 - 0.05);
+  tagPart('upper_neon', 'upper', neonBar, glass);
+  g.add(neonBar, glass);
+
+  // Stacked vulcanizing tires beside right bay
+  for (let t = 0; t < 3; t++) {
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.12, 8, 14), tireMat);
+    tire.rotation.x = Math.PI * 0.5;
+    tire.position.set(b.w * 0.36, 0.22 + t * 0.24, -b.d * 0.5 - 0.45);
+    tire.castShadow = true;
+    tagPart('wall_front', 'core', tire);
+    g.add(tire);
+  }
+
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.18, b.d + 0.7), roofMat);
+  roof.position.set(0, 0.1 + b.h + 0.12, -0.1);
+  roof.rotation.x = -0.08;
+  roof.castShadow = true;
+  tagPart('roof_main', 'roof', roof);
+  g.add(roof);
+
+  return g;
+}
+
 export function buildFilipinoTown(scene, townState = null) {
   const group = new THREE.Group();
   group.name = 'filipino-town';
@@ -2123,6 +2472,12 @@ export function buildFilipinoTown(scene, townState = null) {
     else if (b.kind === 'basketball_court') meshGroup = buildBasketballCourt(b);
     else if (b.kind === 'waiting_shed') meshGroup = buildWaitingShed(b, mats);
     else if (b.kind === 'watchtower') meshGroup = buildWatchtower(b, mats);
+    else if (b.kind === 'gas_station') meshGroup = buildGasStation(b, mats);
+    else if (b.kind === 'fire_station') meshGroup = buildFireStation(b, mats);
+    else if (b.kind === 'water_tower') meshGroup = buildWaterTower(b, mats);
+    else if (b.kind === 'warehouse') meshGroup = buildWarehouse(b, mats);
+    else if (b.kind === 'schoolhouse') meshGroup = buildSchoolhouse(b, mats);
+    else if (b.kind === 'internet_cafe') meshGroup = buildInternetCafe(b, mats);
     if (meshGroup) {
       group.add(meshGroup);
       if (b.solidFootprint) {

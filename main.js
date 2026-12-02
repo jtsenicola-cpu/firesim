@@ -504,8 +504,8 @@ for (const house of houses) {
 
 // Outdoor Neighborhood Shallow-Water Heightfield spanning the 4x enlarged arena (lawns, parks, alleys, lot pads, sidewalks & boulevard)
 const OUTDOOR_WATER_BASE_Y = -0.185;
-const OUTDOOR_WATER_WIDTH = 112.0;
-const OUTDOOR_WATER_DEPTH = 52.0;
+const OUTDOOR_WATER_WIDTH = 136.0;
+const OUTDOOR_WATER_DEPTH = 66.0;
 const OUTDOOR_WATER_OFFSET_X = NEIGHBORHOOD_CENTER_X;
 const OUTDOOR_WATER_OFFSET_Z = 2.0;
 const outdoorWater = new FloorWaterSystem(

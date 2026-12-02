@@ -22,10 +22,10 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const concreteTex = createConcreteTextures([6, 2]);
   const asphaltTex = createAsphaltTextures([28, 2]);
 
-  // 4 outer horizon grass skirt strips framing OUTSIDE the 144m x 80m deformable arena
+  // 4 outer horizon grass skirt strips framing OUTSIDE the 168m x 96m deformable arena
   // (never placed underneath stageGround so deep blast craters are never occluded!)
-  const GROUND_DEFORM_W = 144;
-  const GROUND_DEFORM_D = 80;
+  const GROUND_DEFORM_W = 168;
+  const GROUND_DEFORM_D = 96;
   const outerSkirtMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: grassTex.map,
@@ -114,7 +114,7 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
     scene.add(walk);
   }
 
-  const streetLen = 114.0;
+  const streetLen = 136.0;
   const sidewalk = terrainSystem.addSurface({
     width: streetLen,
     depth: 1.45,
@@ -186,7 +186,7 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const stripeGeom = new THREE.PlaneGeometry(2.1, 0.16);
   stripeGeom.rotateX(-Math.PI / 2);
   const stripeMat = new THREE.MeshBasicMaterial({ color: 0xffe600 });
-  const stripeCount = 28;
+  const stripeCount = 34;
   const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
   stripeInst.userData.noRaycast = true;
   const _envMat4 = new THREE.Matrix4();
@@ -240,16 +240,16 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   poolInst.instanceMatrix.needsUpdate = true;
   scene.add(poleInst, bulbInst, poolInst);
 
-  // Stylized trees framing the neighborhood & outer woods (2 instanced draw calls)
+  // Stylized trees framing the expanded neighborhood & outer woods (2 instanced draw calls)
   const treeSpots = [
     [-6.2, -3.2, 1.15], [-5.8, 1.9, 0.9], [5.3, -4.6, 1.25], [15.9, -4.8, 1.1],
     [26.5, -4.5, 1.2], [37.2, -3.8, 1.15], [37.2, 3.0, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
-    [-33.0, -18.5, 1.35], [-26.0, -19.0, 1.2], [-14.0, -18.0, 1.25], [-33.0, -7.5, 1.3],
-    [-15.5, -2.5, 1.1], [-33.0, 14.5, 1.25], [-24.5, 22.5, 1.35], [-10.0, 16.0, 1.15],
-    [1.0, -19.2, 1.3], [14.0, -19.5, 1.4], [28.0, -19.2, 1.3], [40.5, -18.5, 1.25],
-    [-2.5, 22.8, 1.3], [6.2, 17.0, 1.1], [26.2, 17.0, 1.15], [37.5, 22.5, 1.35], [27.2, 23.2, 1.25],
-    [44.0, -6.5, 1.15], [56.5, -18.5, 1.35], [64.5, -10.5, 1.3], [64.5, 0.5, 1.2],
-    [64.5, 13.5, 1.25], [56.0, 22.8, 1.35], [42.5, 16.0, 1.1]
+    [-44.5, -24.5, 1.35], [-26.0, -24.0, 1.2], [-14.0, -23.5, 1.25], [-44.5, -9.5, 1.3],
+    [-15.5, -2.5, 1.1], [-44.5, 13.5, 1.25], [-26.5, 27.5, 1.35], [-10.0, 16.0, 1.15],
+    [1.0, -24.2, 1.3], [14.0, -25.0, 1.4], [28.0, -24.5, 1.3], [44.5, -23.5, 1.25],
+    [-2.5, 27.8, 1.3], [6.2, 17.0, 1.1], [26.2, 17.0, 1.15], [37.5, 27.5, 1.35], [27.2, 28.2, 1.25],
+    [44.0, -6.5, 1.15], [56.5, -23.5, 1.35], [75.5, -23.5, 1.3], [75.5, -2.5, 1.2],
+    [75.5, 13.5, 1.25], [56.0, 27.8, 1.35], [42.5, 16.0, 1.1]
   ];
   const trunkGeom = new THREE.CylinderGeometry(0.12, 0.18, 1.8, 7);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.82 });
@@ -291,11 +291,11 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   const shadowRes = isMobileViewport() ? 1024 : 2048;
   keyLight.shadow.mapSize.set(shadowRes, shadowRes);
   keyLight.shadow.camera.near = 2;
-  keyLight.shadow.camera.far = 140;
-  keyLight.shadow.camera.left = -58;
-  keyLight.shadow.camera.right = 58;
-  keyLight.shadow.camera.top = 34;
-  keyLight.shadow.camera.bottom = -32;
+  keyLight.shadow.camera.far = 165;
+  keyLight.shadow.camera.left = -74;
+  keyLight.shadow.camera.right = 74;
+  keyLight.shadow.camera.top = 44;
+  keyLight.shadow.camera.bottom = -42;
   keyLight.shadow.bias = -0.0004;
   keyLight.shadow.normalBias = 0.035;
   scene.add(keyLight);
