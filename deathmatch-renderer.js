@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { applySplatoonStyleToObject } from './engine/shaders.js';
+import { applyRagdollToRig } from './engine/ragdoll.js';
 
 const WEAPON_RING_COLORS = {
   flamethrower: { outer: 0xff5a1f, inner: 0xffe600 },
@@ -892,7 +893,10 @@ export function updateFighterRig(rig, fighter, elapsed) {
   const hasWeapon = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
   const wType = hasWeapon ? fighter.weapon.type : null;
 
-  if (st === 'ko' || st === 'knockdown') {
+  if (fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown')) {
+    // Live 13-node articulated Euphoria-lite ragdoll pose (drapes into craters, stairs, debris & water)
+    applyRagdollToRig(fighter.ragdoll, rig);
+  } else if (st === 'ko' || st === 'knockdown') {
     if (st === 'ko' && !fighter.grounded) {
       // Airborne ragdoll tumble from killing blow / explosion
       rig.bodyPivot.position.y = 0.72;
@@ -1182,6 +1186,18 @@ export function updateFighterRig(rig, fighter, elapsed) {
         rig.leftArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
         rig.rightArm.elbow.rotation.set(-1.15 + moveAmt * 0.35, 0, 0);
       }
+    }
+  }
+
+  // Apply standing Euphoria-lite upper-body hit flinch / whiplash when not ragdolling
+  if (!(fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown'))) {
+    const fp = fighter.flinchPitch || 0;
+    const fr = fighter.flinchRoll || 0;
+    if (Math.abs(fp) > 0.002 || Math.abs(fr) > 0.002) {
+      rig.torsoPivot.rotation.x += fp;
+      rig.torsoPivot.rotation.z += fr;
+      rig.headPivot.rotation.x += fp * 0.72;
+      rig.headPivot.rotation.z += fr * 0.65;
     }
   }
 

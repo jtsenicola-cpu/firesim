@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../engine/fluid-grid.js';
 import { TerrainDeformer } from '../engine/terrain.js';
+import { ArticulatedRagdoll, RAGDOLL_NODES } from '../engine/ragdoll.js';
 import { MatchEventDirector, MATCH_EVENT_CATALOG } from '../game/match-events.js';
 import { CombatJuiceManager } from '../game/combat-juice.js';
 import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../engine/thermal.js';
@@ -3517,6 +3518,34 @@ test('Waist-deep water puts fighters into swimming state and disables all attack
   assert.equal(f1.state, 'swimming');
   assert.equal(sawAttackEvent, false, 'Fighters must not fire, punch, or grapple while swimming');
   assert.equal(rifle.ammo, ammoBefore, 'Ammo must not decrease while submerged and swimming');
+});
+
+test('ArticulatedRagdoll preserves bone constraints under blast impulse, drapes into deep craters, and stays finite', () => {
+  const rag = new ArticulatedRagdoll({ x: 5, y: 0.2, z: 3, yaw: 0.4, vx: 2, vy: 5, vz: -1, muscleStiffness: 0.35 });
+  rag.applyPartImpulse(RAGDOLL_NODES.CHEST, 9.5, 6.0, -4.0, 0.5);
+  rag.applySpinImpulse(4.5, -3.2);
+
+  // Deformable crater floor (-2.5m deep at x=7, z=2)
+  const craterFloor = (x, _y, z) => {
+    const d = Math.hypot(x - 7, z - 2);
+    return d < 3.5 ? -0.18 - (1 - d / 3.5) * 2.5 : -0.18;
+  };
+
+  for (let i = 0; i < 120; i++) {
+    rag.muscleStiffness = Math.max(0.02, rag.muscleStiffness * 0.96);
+    rag.step(1 / 60, { getGroundY: craterFloor });
+  }
+
+  // Every node must remain finite and above its local crater floor
+  for (let i = 0; i < rag.x.length; i++) {
+    assert.ok(Number.isFinite(rag.x[i]) && Number.isFinite(rag.y[i]) && Number.isFinite(rag.z[i]), `Node ${i} must stay finite`);
+    const floorY = craterFloor(rag.x[i], rag.y[i], rag.z[i]);
+    assert.ok(rag.y[i] >= floorY, `Node ${i} must rest on/above crater surface`);
+  }
+
+  // Spine bone length (pelvis 0 -> chest 1, restLen = 0.50m) remains tightly constrained
+  const spineLen = Math.hypot(rag.x[1] - rag.x[0], rag.y[1] - rag.y[0], rag.z[1] - rag.z[0]);
+  assert.ok(Math.abs(spineLen - 0.50) < 0.05, `Expected spine length ~0.50m, got ${spineLen}`);
 });
 
 

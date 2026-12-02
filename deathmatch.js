@@ -7,6 +7,7 @@
 
 import { computeTornadoBodyForce } from './engine/tornado.js';
 import { computeFloodBodyForce, computeFloodSurfaceAt } from './engine/disasters.js';
+import { ArticulatedRagdoll, RAGDOLL_NODES } from './engine/ragdoll.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH } from './filipino-town.js';
 
@@ -2260,6 +2261,11 @@ function respawnFighter(match, fighter, env, events) {
   fighter.swimming = false;
   fighter.onWatchtower = false;
   fighter.climbingWatchtower = false;
+  fighter.ragdoll = null;
+  fighter.flinchPitch = 0;
+  fighter.flinchRoll = 0;
+  fighter.flinchVelPitch = 0;
+  fighter.flinchVelRoll = 0;
   fighter.inFire = false;
   fighter._fireBurnSourceId = null;
   fighter.stunTimer = 0;
@@ -2338,6 +2344,21 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     victim.lastAttackerId = attacker.id;
     victim.lastDamageAge = 0;
     attacker.rage = Math.min(100, attacker.rage + dmg * 0.45);
+    // Euphoria-lite standing upper-body hit flinch / whiplash away from incoming hit
+    const hdx = victim.x - attacker.x;
+    const hdz = victim.z - attacker.z;
+    const hd = Math.hypot(hdx, hdz) || 1;
+    const kx = hdx / hd;
+    const kz = hdz / hd;
+    const fwdX = Math.sin(victim.yaw || 0);
+    const fwdZ = Math.cos(victim.yaw || 0);
+    const rightX = Math.cos(victim.yaw || 0);
+    const rightZ = -Math.sin(victim.yaw || 0);
+    const localFwd = kx * fwdX + kz * fwdZ;
+    const localRight = kx * rightX + kz * rightZ;
+    const kick = clamp(dmg * 0.24, 1.8, 9.5);
+    victim.flinchVelPitch = (victim.flinchVelPitch || 0) - localFwd * kick;
+    victim.flinchVelRoll = (victim.flinchVelRoll || 0) + localRight * kick * 0.85;
   }
 
   const willKill = victim.hp <= 0;
@@ -2391,6 +2412,28 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     victim.koSpinX = (Math.random() > 0.5 ? 1 : -1) * (5.5 + Math.random() * 4.5);
     victim.koSpinZ = (Math.random() - 0.5) * 7.5;
     victim.koBounced = false;
+
+    // Spawn 13-node articulated Euphoria-lite ragdoll on KO
+    const rag = new ArticulatedRagdoll({
+      x: victim.x,
+      y: victim.y,
+      z: victim.z,
+      yaw: victim.yaw || 0,
+      vx: victim.vx * 0.7,
+      vy: victim.vy * 0.7,
+      vz: victim.vz * 0.7,
+      muscleStiffness: 0.22
+    });
+    if (weaponType === WEAPON_TYPES.SNIPER_RIFLE) {
+      rag.applyPartImpulse(RAGDOLL_NODES.HEAD, kbX * 9.5, 4.2, kbZ * 9.5, 0.22);
+    } else if (weaponType === WEAPON_TYPES.RPG || weaponType === WEAPON_TYPES.GRENADE) {
+      rag.applyPartImpulse(RAGDOLL_NODES.CHEST, kbX * 10.5, 6.8, kbZ * 10.5, 0.52);
+      rag.applySpinImpulse((Math.random() > 0.5 ? 1 : -1) * 5.2, (Math.random() - 0.5) * 4.5);
+    } else {
+      rag.applyPartImpulse(RAGDOLL_NODES.CHEST, kbX * 6.0, 3.8, kbZ * 6.0, 0.38);
+      rag.applySpinImpulse((Math.random() - 0.5) * 3.4, (Math.random() - 0.5) * 3.0);
+    }
+    victim.ragdoll = rag;
     victim.firingWeapon = false;
     victim.aimingLaser = false;
     victim.grapplingTarget = null;
@@ -2552,6 +2595,20 @@ function launchFighter(victim, attacker, vx, vy, vz, tumbleScale = 1.0, match = 
   victim.tumbleVx = (Math.abs(vz) + 3.0) * (vz >= 0 ? 1 : -1) * 1.15 * tumbleScale;
   victim.tumbleVz = -(Math.abs(vx) + 3.0) * (vx >= 0 ? 1 : -1) * 1.15 * tumbleScale;
   victim.actionLabel = 'LAUNCHED!';
+
+  // Active-ragdoll airborne bracing skeleton
+  const rag = new ArticulatedRagdoll({
+    x: victim.x,
+    y: victim.y,
+    z: victim.z,
+    yaw: victim.yaw || 0,
+    vx: vx * 0.72,
+    vy: vy * 0.72,
+    vz: vz * 0.72,
+    muscleStiffness: 0.45
+  });
+  rag.applySpinImpulse(clamp(victim.tumbleVx * 0.25, -4.5, 4.5), clamp(victim.tumbleVz * 0.25, -4.5, 4.5));
+  victim.ragdoll = rag;
 }
 
 function detonateExplosiveWeapon(match, owner, weaponType, x, y, z, env, events, directHitFighter = null) {
@@ -5088,6 +5145,16 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.lastDamageAge += dt;
     f.hitFlash = Math.max(0, f.hitFlash - dt * 3.5);
     f.spawnProtection = Math.max(0, f.spawnProtection - dt);
+
+    // Step standing Euphoria-lite upper-body hit-flinch spring
+    if (Math.abs(f.flinchPitch || 0) > 1e-4 || Math.abs(f.flinchVelPitch || 0) > 1e-4 || Math.abs(f.flinchRoll || 0) > 1e-4 || Math.abs(f.flinchVelRoll || 0) > 1e-4) {
+      const kSpring = 115.0;
+      const kDamp = 13.5;
+      f.flinchVelPitch = (f.flinchVelPitch || 0) + (-kSpring * (f.flinchPitch || 0) - kDamp * (f.flinchVelPitch || 0)) * dt;
+      f.flinchVelRoll = (f.flinchVelRoll || 0) + (-kSpring * (f.flinchRoll || 0) - kDamp * (f.flinchVelRoll || 0)) * dt;
+      f.flinchPitch = clamp((f.flinchPitch || 0) + f.flinchVelPitch * dt, -0.58, 0.58);
+      f.flinchRoll = clamp((f.flinchRoll || 0) + f.flinchVelRoll * dt, -0.48, 0.48);
+    }
     if (f.fistComboTimer > 0) {
       f.fistComboTimer = Math.max(0, f.fistComboTimer - dt);
       if (f.fistComboTimer <= 0) f.fistComboStep = 0;
@@ -5099,7 +5166,20 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       f.respawnTimer = Math.max(0, f.respawnTimer - dt);
       f.actionLabel = `RESPAWN ${Math.ceil(f.respawnTimer)}s`;
       const groundY = typeof env.getGroundY === 'function' ? env.getGroundY(f.x, f.y + 0.5, f.z) : -0.18;
-      if (!f.grounded || f.y > groundY + 0.02) {
+      if (f.ragdoll) {
+        // Fade reflexive muscle bracing into limp ragdoll
+        f.ragdoll.muscleStiffness = Math.max(0.02, f.ragdoll.muscleStiffness * Math.exp(-3.8 * dt));
+        f.ragdoll.step(dt, {
+          getGroundY: env.getGroundY,
+          getWaterAt: env.getWaterAt,
+          bounds: ARENA_BOUNDS
+        });
+        const pel = f.ragdoll.getPelvisPosition();
+        f.x = clamp(pel.x, ARENA_BOUNDS.minX, ARENA_BOUNDS.maxX);
+        f.y = Math.max(groundY, pel.y - 0.2);
+        f.z = clamp(pel.z, ARENA_BOUNDS.minZ, ARENA_BOUNDS.maxZ);
+        f.grounded = f.ragdoll.settled;
+      } else if (!f.grounded || f.y > groundY + 0.02) {
         f.vy -= GRAVITY * dt;
         f.x += f.vx * dt;
         f.y += f.vy * dt;
@@ -6586,6 +6666,20 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           f.state = 'knockdown';
           f.stateTimer = 0;
         }
+      }
+    }
+
+    // Step active-ragdoll while airborne or knocked down; clear once standing/recovering
+    if (f.ragdoll) {
+      if (f.state === 'airborne' || f.state === 'knockdown') {
+        f.ragdoll.muscleStiffness = f.state === 'airborne' ? 0.44 : 0.18;
+        f.ragdoll.step(dt, {
+          getGroundY: env.getGroundY,
+          getWaterAt: env.getWaterAt,
+          bounds: ARENA_BOUNDS
+        });
+      } else {
+        f.ragdoll = null;
       }
     }
 
