@@ -893,12 +893,23 @@ export function updateFighterRig(rig, fighter, elapsed) {
   const wType = hasWeapon ? fighter.weapon.type : null;
 
   if (st === 'ko' || st === 'knockdown') {
-    rig.bodyPivot.position.y = 0.26;
-    rig.bodyPivot.rotation.set(-Math.PI * 0.48, 0, fighter.id % 2 === 0 ? 0.18 : -0.18);
-    rig.leftArm.shoulder.rotation.set(-0.3, 0, -0.75);
-    rig.rightArm.shoulder.rotation.set(-0.2, 0, 0.75);
-    rig.leftLeg.hip.rotation.set(0.15, 0, -0.18);
-    rig.rightLeg.hip.rotation.set(0.12, 0, 0.2);
+    if (st === 'ko' && !fighter.grounded) {
+      // Airborne ragdoll tumble from killing blow / explosion
+      rig.bodyPivot.position.y = 0.72;
+      rig.bodyPivot.rotation.set(fighter.tumbleX || -0.8, 0, fighter.tumbleZ || 0.4);
+      const flail = Math.sin(elapsed * 20 + fighter.id * 2.1);
+      rig.leftArm.shoulder.rotation.set(-2.1 + flail * 0.65, 0, -0.75);
+      rig.rightArm.shoulder.rotation.set(-2.1 - flail * 0.65, 0, 0.75);
+      rig.leftLeg.hip.rotation.set(0.45 - flail * 0.45, 0, -0.22);
+      rig.rightLeg.hip.rotation.set(0.45 + flail * 0.45, 0, 0.22);
+    } else {
+      rig.bodyPivot.position.y = 0.26;
+      rig.bodyPivot.rotation.set(-Math.PI * 0.48, 0, fighter.id % 2 === 0 ? 0.18 : -0.18);
+      rig.leftArm.shoulder.rotation.set(-0.3, 0, -0.75);
+      rig.rightArm.shoulder.rotation.set(-0.2, 0, 0.75);
+      rig.leftLeg.hip.rotation.set(0.15, 0, -0.18);
+      rig.rightLeg.hip.rotation.set(0.12, 0, 0.2);
+    }
   } else if (st === 'climbing_tower') {
     // Rhythmic rung-by-rung ladder climbing pose (alternating arm reach + opposite knee drive)
     const climb = Math.sin(p);

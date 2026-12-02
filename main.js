@@ -9,11 +9,6 @@ import { findHouseAt } from './neighborhood.js';
 import { FloorWaterSystem } from './engine/fluid.js';
 import { transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from './engine/fluid-grid.js';
 import {
-  createAsphaltTextures,
-  createGrassTextures,
-  createConcreteTextures
-} from './engine/textures.js';
-import {
   applySurfacePhysicsShader,
   applySplatoonStyleToObject,
   applySplatoonToonShader,
@@ -104,6 +99,9 @@ import {
   distanceToTownObjectAABB
 } from './filipino-town.js';
 import { buildFilipinoTown } from './filipino-town-renderer.js';
+import { CombatJuiceManager } from './game/combat-juice.js';
+import { MatchEventDirector } from './game/match-events.js';
+import { buildNeighborhoodEnvironment } from './game/environment-builder.js';
 
 const container = document.getElementById('canvas-container');
 const isMobileViewport = () => window.matchMedia('(max-width: 640px)').matches;
@@ -194,11 +192,7 @@ window.addEventListener('resize', () => {
   cachedCanvasRect = renderer.domElement.getBoundingClientRect();
 });
 
-// Textured 4x Enlarged Neighborhood Environment: grass lawns, concrete pads/sidewalks/walkways, asphalt boulevard, curbs, streetlamps, trees & perimeter markers
-const grassTex = createGrassTextures([48, 36]);
-const concreteTex = createConcreteTextures([6, 2]);
-const asphaltTex = createAsphaltTextures([28, 2]);
-
+// Textured 4x Enlarged Neighborhood Environment & Lighting
 const terrainSystem = new DeformableTerrainSystem(scene, {
   baseY: -0.185,
   maxDepth: 8.5,
@@ -228,300 +222,32 @@ const terrainSystem = new DeformableTerrainSystem(scene, {
   }
 });
 
-// 4 outer horizon grass skirt strips framing OUTSIDE the 144m x 80m deformable arena
-// (never placed underneath stageGround so deep blast craters are never occluded!)
-const GROUND_DEFORM_W = 144;
-const GROUND_DEFORM_D = 80;
-const outerSkirtMat = new THREE.MeshStandardMaterial({
-  color: 0xffffff,
-  map: grassTex.map,
-  roughness: 0.88,
-  metalness: 0.0
-});
-const outerSkirtSpecs = [
-  // North & South strips
-  [340, 90, NEIGHBORHOOD_CENTER_X, NEIGHBORHOOD_CENTER_Z - (GROUND_DEFORM_D * 0.5 + 45)],
-  [340, 90, NEIGHBORHOOD_CENTER_X, NEIGHBORHOOD_CENTER_Z + (GROUND_DEFORM_D * 0.5 + 45)],
-  // West & East strips
-  [98, GROUND_DEFORM_D, NEIGHBORHOOD_CENTER_X - (GROUND_DEFORM_W * 0.5 + 49), NEIGHBORHOOD_CENTER_Z],
-  [98, GROUND_DEFORM_D, NEIGHBORHOOD_CENTER_X + (GROUND_DEFORM_W * 0.5 + 49), NEIGHBORHOOD_CENTER_Z]
-];
-for (let i = 0; i < outerSkirtSpecs.length; i++) {
-  const [sw, sd, sx, sz] = outerSkirtSpecs[i];
-  const skirt = new THREE.Mesh(new THREE.PlaneGeometry(sw, sd), outerSkirtMat);
-  skirt.rotation.x = -Math.PI / 2;
-  skirt.position.set(sx, -0.186, sz);
-  skirt.receiveShadow = true;
-  skirt.userData.noRaycast = true;
-  scene.add(skirt);
-}
-
-// Subdivided deformable arena ground mesh (144m x 80m, 160 x 96 grid) for deep explosive blast craters
-const stageGround = terrainSystem.addSurface({
-  width: GROUND_DEFORM_W,
-  depth: GROUND_DEFORM_D,
-  segX: 160,
-  segZ: 96,
-  x: NEIGHBORHOOD_CENTER_X,
-  y: -0.185,
-  z: NEIGHBORHOOD_CENTER_Z,
-  material: new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    map: grassTex.map,
-    bumpMap: grassTex.bumpMap,
-    bumpScale: 0.015,
-    roughness: 0.86,
-    metalness: 0.0
-  }),
-  noRaycast: false
+const {
+  stageGround,
+  sidewalk,
+  southSidewalk,
+  lotPadMat,
+  walkwayMat,
+  road,
+  streetLen,
+  lampPostSpots,
+  treeSpots,
+  syncRoadStripesToTerrain,
+  keyLight,
+  rimLight,
+  fireLightPool,
+  tornadoStormLight
+} = buildNeighborhoodEnvironment(scene, terrainSystem, {
+  houseConfigs: HOUSE_CONFIGS,
+  centerX: NEIGHBORHOOD_CENTER_X,
+  centerZ: NEIGHBORHOOD_CENTER_Z,
+  isMobileViewport,
+  isMobileDevice
 });
 
-const lotPadMat = new THREE.MeshStandardMaterial({
-  color: 0xf4f8fc,
-  vertexColors: true,
-  map: concreteTex.map,
-  bumpMap: concreteTex.bumpMap,
-  bumpScale: 0.008,
-  roughness: 0.80,
-  metalness: 0.02
-});
-const walkwayMat = new THREE.MeshStandardMaterial({
-  color: 0xffffff,
-  vertexColors: true,
-  map: concreteTex.map,
-  roughness: 0.78,
-  metalness: 0.02
-});
-for (const cfg of HOUSE_CONFIGS) {
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.03, 6.5), new THREE.MeshStandardMaterial({
-    color: 0xf4f8fc,
-    map: concreteTex.map,
-    bumpMap: concreteTex.bumpMap,
-    bumpScale: 0.008,
-    roughness: 0.80,
-    metalness: 0.02
-  }));
-  pad.position.set(cfg.offsetX, -0.17, cfg.offsetZ);
-  pad.receiveShadow = true;
-  pad.userData.noRaycast = true;
-  scene.add(pad);
-
-  // Front entry walkway from porch step to street sidewalk
-  const walk = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.032, 1.35), new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: concreteTex.map,
-    roughness: 0.78,
-    metalness: 0.02
-  }));
-  walk.position.set(cfg.offsetX + 3.075, -0.168, cfg.offsetZ + 3.55);
-  walk.receiveShadow = true;
-  walk.userData.noRaycast = true;
-  scene.add(walk);
-}
-
-const streetLen = 114.0;
-const sidewalk = terrainSystem.addSurface({
-  width: streetLen,
-  depth: 1.45,
-  segX: 114,
-  segZ: 2,
-  x: NEIGHBORHOOD_CENTER_X,
-  y: -0.1325,
-  z: 4.35,
-  material: walkwayMat,
-  noRaycast: true
-});
-
-// Matching south sidewalk across the enlarged boulevard leading into the south park
-const southSidewalk = terrainSystem.addSurface({
-  width: streetLen,
-  depth: 1.45,
-  segX: 114,
-  segZ: 2,
-  x: NEIGHBORHOOD_CENTER_X,
-  y: -0.1325,
-  z: 13.05,
-  material: walkwayMat,
-  noRaycast: true
-});
-
-// Subdivided deformable asphalt boulevard spanning the full 4x enlarged map
-const road = terrainSystem.addSurface({
-  width: streetLen + 18.0,
-  depth: 7.2,
-  segX: 132,
-  segZ: 8,
-  x: NEIGHBORHOOD_CENTER_X,
-  y: -0.163,
-  z: 8.7,
-  material: new THREE.MeshStandardMaterial({
-    color: 0xe6eef8,
-    vertexColors: true,
-    map: asphaltTex.map,
-    bumpMap: asphaltTex.bumpMap,
-    bumpScale: 0.012,
-    roughness: 0.80,
-    metalness: 0.04
-  }),
-  noRaycast: true
-});
-
-// Subtle concrete park plazas & pathways across the West, East, North & South expanded sectors
-const parkPlazaCoords = [
-  [-22.0, -6.0, 6.2, 6.2],
-  [52.0, -5.0, 6.2, 6.2],
-  [16.0, 19.5, 10.5, 5.4],
-  [-18.0, 18.5, 6.8, 5.2],
-  [50.0, 18.5, 6.8, 5.2],
-  [16.0, -14.5, 9.5, 4.8]
-];
-for (let i = 0; i < parkPlazaCoords.length; i++) {
-  const [px, pz, pw, pd] = parkPlazaCoords[i];
-  terrainSystem.addSurface({
-    width: pw,
-    depth: pd,
-    segX: Math.max(4, Math.round(pw)),
-    segZ: Math.max(4, Math.round(pd)),
-    x: px,
-    y: -0.157,
-    z: pz,
-    material: lotPadMat,
-    noRaycast: true
-  });
-}
-
-const stripeGeom = new THREE.PlaneGeometry(2.1, 0.16);
-stripeGeom.rotateX(-Math.PI / 2);
-const stripeMat = new THREE.MeshBasicMaterial({ color: 0xffe600 });
-const stripeCount = 28;
-const stripeInst = new THREE.InstancedMesh(stripeGeom, stripeMat, stripeCount);
-stripeInst.userData.noRaycast = true;
-const _envMat4 = new THREE.Matrix4();
-function syncRoadStripesToTerrain() {
-  for (let i = 0; i < stripeCount; i++) {
-    const sx = NEIGHBORHOOD_CENTER_X - (stripeCount - 1) * 2.1 + i * 4.2;
-    const dy = terrainSystem.getDeltaAt(sx, 8.7);
-    if (dy < -0.12) {
-      // Hide blown-away road stripe inside deep blast craters
-      _envMat4.makeScale(0, 0, 0);
-    } else {
-      _envMat4.makeTranslation(sx, -0.158 + dy, 8.7);
-    }
-    stripeInst.setMatrixAt(i, _envMat4);
-  }
-  stripeInst.instanceMatrix.needsUpdate = true;
-}
-syncRoadStripesToTerrain();
-scene.add(stripeInst);
-
-// Warm neighborhood streetlamps along the enlarged boulevard & park paths (instanced for minimal draw calls!)
-const lampPostSpots = [
-  [-32.2, 4.88], [-19.5, 4.88], [-5.2, 4.88], [5.3, 4.88], [15.9, 4.88], [26.5, 4.88], [37.0, 4.88], [48.5, 4.88], [60.0, 4.88],
-  [-24.0, 12.6], [-8.0, 12.6], [15.9, 12.6], [39.5, 12.6], [56.0, 12.6],
-  [-18.0, -12.0], [15.9, -11.5], [49.5, -12.0]
-];
-const poleGeom = new THREE.CylinderGeometry(0.065, 0.085, 4.4, 8);
-const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2f0ff, roughness: 0.36, metalness: 0.35 });
-const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, lampPostSpots.length);
-poleInst.castShadow = true;
-poleInst.userData.noRaycast = true;
-const bulbGeom = new THREE.SphereGeometry(0.18, 10, 8);
-const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.38, 0.72) });
-const bulbInst = new THREE.InstancedMesh(bulbGeom, bulbMat, lampPostSpots.length);
-bulbInst.userData.noRaycast = true;
-const poolGeom = new THREE.CircleGeometry(2.6, 16);
-poolGeom.rotateX(-Math.PI / 2);
-const poolMat = new THREE.MeshBasicMaterial({ color: 0xffe600, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending });
-const poolInst = new THREE.InstancedMesh(poolGeom, poolMat, lampPostSpots.length);
-poolInst.userData.noRaycast = true;
-for (let i = 0; i < lampPostSpots.length; i++) {
-  const [lx, lz] = lampPostSpots[i];
-  _envMat4.makeTranslation(lx, 2.02, lz);
-  poleInst.setMatrixAt(i, _envMat4);
-  _envMat4.makeTranslation(lx, 4.25, lz);
-  bulbInst.setMatrixAt(i, _envMat4);
-  _envMat4.makeTranslation(lx, -0.15, lz + 0.4);
-  poolInst.setMatrixAt(i, _envMat4);
-}
-poleInst.instanceMatrix.needsUpdate = true;
-bulbInst.instanceMatrix.needsUpdate = true;
-poolInst.instanceMatrix.needsUpdate = true;
-scene.add(poleInst, bulbInst, poolInst);
-
-// Stylized trees & hedges framing the 4x enlarged neighborhood, park & outer woods (2 instanced draw calls)
-const treeSpots = [
-  [-6.2, -3.2, 1.15], [-5.8, 1.9, 0.9], [5.3, -4.6, 1.25], [15.9, -4.8, 1.1],
-  [26.5, -4.5, 1.2], [37.2, -3.8, 1.15], [37.2, 3.0, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
-  // West woods & park perimeter
-  [-33.0, -18.5, 1.35], [-26.0, -19.0, 1.2], [-14.0, -18.0, 1.25], [-33.0, -7.5, 1.3],
-  [-15.5, -2.5, 1.1], [-33.0, 14.5, 1.25], [-24.5, 22.5, 1.35], [-10.0, 16.0, 1.15],
-  // North backyards & tree line
-  [1.0, -19.2, 1.3], [14.0, -19.5, 1.4], [28.0, -19.2, 1.3], [40.5, -18.5, 1.25],
-  // South park grove
-  [-2.5, 22.8, 1.3], [6.2, 17.0, 1.1], [26.2, 17.0, 1.15], [37.5, 22.5, 1.35], [27.2, 23.2, 1.25],
-  // East woods & park perimeter
-  [44.0, -6.5, 1.15], [56.5, -18.5, 1.35], [64.5, -10.5, 1.3], [64.5, 0.5, 1.2],
-  [64.5, 13.5, 1.25], [56.0, 22.8, 1.35], [42.5, 16.0, 1.1]
-];
-const trunkGeom = new THREE.CylinderGeometry(0.12, 0.18, 1.8, 7);
-const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.82 });
-const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, treeSpots.length);
-trunkInst.castShadow = true;
-trunkInst.userData.noRaycast = true;
-const crownGeom = new THREE.DodecahedronGeometry(1.15, 1);
-const crownMat = new THREE.MeshStandardMaterial({ color: 0x24d15a, roughness: 0.68, flatShading: true });
-const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, treeSpots.length);
-crownInst.castShadow = true;
-crownInst.receiveShadow = true;
-crownInst.userData.noRaycast = true;
-const _envPos = new THREE.Vector3();
-const _envQuat = new THREE.Quaternion();
-const _envScale = new THREE.Vector3();
-for (let i = 0; i < treeSpots.length; i++) {
-  const [tx, tz, sc] = treeSpots[i];
-  _envPos.set(tx, -0.18 + 0.9 * sc, tz);
-  _envScale.set(sc, sc, sc);
-  _envMat4.compose(_envPos, _envQuat, _envScale);
-  trunkInst.setMatrixAt(i, _envMat4);
-  _envPos.set(tx, -0.18 + 2.35 * sc, tz);
-  _envScale.set(sc * 1.05, sc * 1.2, sc * 1.05);
-  _envMat4.compose(_envPos, _envQuat, _envScale);
-  crownInst.setMatrixAt(i, _envMat4);
-}
-trunkInst.instanceMatrix.needsUpdate = true;
-crownInst.instanceMatrix.needsUpdate = true;
-scene.add(trunkInst, crownInst);
-
-// Filipino Town ("Barangay San Isidro") destructible buildings & street objects: Simbahan, Barangay Hall,
-// Sari-Sari Store, Palengke, Bahay Kubo, Bahay na Bato, Karinderya, Panaderia, Basketball Court & Hoops,
-// Plaza Kiosko, Waiting Sheds, Jeepneys, Tricycles, CHB walls, Welcome Arches, Palms, Poles & Banderitas
+// Filipino Town ("Barangay San Isidro") destructible buildings & street objects
 const filipinoTownState = createFilipinoTownState();
 const filipinoTown = buildFilipinoTown(scene, filipinoTownState);
-
-// Sun-Drenched Splatoon Inkopolis Daylight Lighting (crisp sunny key + aqua sky fill + neon rim)
-scene.add(new THREE.HemisphereLight(0x8ce8ff, 0x3b4d8a, 0.92));
-
-const keyLight = new THREE.DirectionalLight(0xfff9e6, 1.55);
-keyLight.position.set(NEIGHBORHOOD_CENTER_X - 18, 36, 26);
-keyLight.target.position.set(NEIGHBORHOOD_CENTER_X, 2, 2);
-scene.add(keyLight.target);
-keyLight.castShadow = true;
-const shadowRes = isMobileViewport() ? 1024 : 2048;
-keyLight.shadow.mapSize.set(shadowRes, shadowRes);
-keyLight.shadow.camera.near = 2;
-keyLight.shadow.camera.far = 140;
-keyLight.shadow.camera.left = -58;
-keyLight.shadow.camera.right = 58;
-keyLight.shadow.camera.top = 34;
-keyLight.shadow.camera.bottom = -32;
-keyLight.shadow.bias = -0.0004;
-keyLight.shadow.normalBias = 0.035;
-scene.add(keyLight);
-
-const rimLight = new THREE.DirectionalLight(0x38e8ff, 0.68);
-rimLight.position.set(NEIGHBORHOOD_CENTER_X + 16, 14, -14);
-scene.add(rimLight);
 
 const houses = buildNeighborhood(scene, HOUSE_CONFIGS);
 for (const house of houses) {
@@ -557,22 +283,6 @@ for (const house of houses) {
     }
   }
 }
-
-// Pooled Dynamic Fire PointLights (4 desktop / 3 mobile; no 6-face cubemap shadow pass per frame -> huge FPS boost!)
-const MAX_FIRE_LIGHTS = isMobileDevice ? 3 : 4;
-const fireLightPool = [];
-for (let i = 0; i < MAX_FIRE_LIGHTS; i++) {
-  const pl = new THREE.PointLight(0xff6b1a, 0, 11.5, 1.45);
-  pl.position.set(NEIGHBORHOOD_CENTER_X, 1.2, 0);
-  pl.castShadow = false;
-  scene.add(pl);
-  fireLightPool.push(pl);
-}
-
-// Single pre-allocated tornado storm light (prevents GPU shader recompilation stalls on tornado spawn/despawn!)
-const tornadoStormLight = new THREE.PointLight(0x93c5fd, 0, 28, 1.4);
-tornadoStormLight.position.set(NEIGHBORHOOD_CENTER_X, 8, 0);
-scene.add(tornadoStormLight);
 
 const flammables = houses.flatMap((h) => h.flammables);
 const floorSurfaces = houses.flatMap((h) => h.floorSurfaces);
@@ -889,6 +599,42 @@ applySurfacePhysicsShader(road.material, outdoorWetOpts);
 const audio = new FireAudioEngine();
 
 const particleSystem = new ParticleSystem(scene, { maxActive: isMobileDevice ? 650 : 850 });
+const combatJuice = new CombatJuiceManager(document.body);
+const matchEventDirector = new MatchEventDirector({
+  enabled: true,
+  firstEventDelay: 32,
+  intervalMin: 42,
+  intervalMax: 62,
+  warningLead: 5.0,
+  onWarning(ev) {
+    combatJuice.showKillCallout(ev.warningText, ev.accent);
+    showDisasterHint(ev.warningText, 4200);
+  },
+  onTrigger(ev) {
+    combatJuice.showKillCallout(ev.triggerText, ev.accent);
+    showDisasterHint(ev.triggerText, 3200);
+    // Pick a hotspot near active fighters (or arena center)
+    let tx = ARENA_CENTER.x;
+    let tz = ARENA_CENTER.z;
+    if (activeDeathmatch && activeDeathmatch.fighters.length > 0) {
+      const alive = activeDeathmatch.fighters.filter((f) => f.state !== 'ko');
+      const pick = alive.length > 0 ? alive[Math.floor(Math.random() * alive.length)] : activeDeathmatch.fighters[0];
+      if (pick) {
+        tx = pick.x + (Math.random() - 0.5) * 6.0;
+        tz = pick.z + (Math.random() - 0.5) * 6.0;
+      }
+    }
+    if (ev.id === 'tornado') {
+      spawnTornadoAt(tx, tz);
+    } else if (ev.id === 'flash_flood') {
+      triggerFlashFlood();
+    } else if (ev.id === 'earthquake') {
+      triggerEarthquake();
+    } else if (ev.id === 'meteor') {
+      spawnMeteorAt(tx, tz);
+    }
+  }
+});
 const debrisShards = [];
 const rubbleChunks = [];
 const timberChunks = [];
@@ -3905,7 +3651,12 @@ function updateDeathmatchPlayerCameraAndAim(dt, env) {
   // Allow keyboard ArrowLeft/ArrowRight smooth turning for trackpad/keyboard players
   const turnInput = (dmKeysDown.has('ArrowLeft') ? 1 : 0) - (dmKeysDown.has('ArrowRight') ? 1 : 0);
   if (turnInput !== 0) {
-    dmPlayerYaw += turnInput * 2.55 * dt;
+    const recoil = combatJuice.stepRecoil(dt);
+  if (recoil.dPitch !== 0 || recoil.dYaw !== 0) {
+    dmPlayerPitch = Math.max(-0.45, Math.min(0.52, dmPlayerPitch + recoil.dPitch));
+    dmPlayerYaw += recoil.dYaw;
+  }
+  dmPlayerYaw += turnInput * 2.55 * dt;
     while (dmPlayerYaw > Math.PI) dmPlayerYaw -= Math.PI * 2;
     while (dmPlayerYaw < -Math.PI) dmPlayerYaw += Math.PI * 2;
   }
@@ -4232,6 +3983,8 @@ function setGameMode(nextMode, options = {}) {
       playerFighterId: options.playerFighterId
     });
     dmVisuals.attachMatch(activeDeathmatch);
+    combatJuice.clear();
+    matchEventDirector.reset();
     setDeathmatchFollowCam(options.followCam !== false);
     setDeathmatchLeaderboardHidden(Boolean(options.leaderboardHidden));
     const pf = getPlayerFighter(activeDeathmatch);
@@ -4255,6 +4008,8 @@ function setGameMode(nextMode, options = {}) {
     exitDeathmatchPointerLock();
     activeDeathmatch = null;
     dmVisuals.clear();
+    combatJuice.clear();
+    matchEventDirector.reset();
     setDeathmatchLeaderboardHidden(false);
     controls.enabled = (tool === 'orbit');
     syncDeathmatchHud(true);
@@ -4283,6 +4038,8 @@ function startDeathmatchRestart(options = {}) {
     preservePlayer: options.preservePlayer !== false
   });
   dmVisuals.attachMatch(activeDeathmatch);
+  combatJuice.clear();
+  matchEventDirector.reset();
   const pf = getPlayerFighter(activeDeathmatch);
   if (pf) {
     snapDeathmatchPlayerCamera(pf);
@@ -4947,11 +4704,20 @@ function handleDeathmatchEvents(events) {
         if (isSniper) {
           dmVisuals.spawnShockwave(ev.endX, Math.max(-0.15, ev.endY - 0.5), ev.endZ, 0xe879f9, 2.0);
           addCameraShake(0.24);
+          if (ev.hitFighter && playerId != null && (ev.fighterId === playerId || ev.targetId === playerId)) {
+            combatJuice.triggerHitstop(0.042);
+          }
         }
+      }
+      if (playerId != null && ev.fighterId === playerId) {
+        combatJuice.addWeaponRecoil(ev.weaponType);
       }
     } else if (ev.type === 'weapon_projectile_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const launchSp = computeSpatialAudio(ev.x, ev.y, ev.z);
+      if (playerId != null && ev.fighterId === playerId) {
+        combatJuice.addWeaponRecoil(ev.weaponType);
+      }
       if (ev.weaponType === WEAPON_TYPES.RPG) {
         audio.playRocketLaunch(launchSp.pan, launchSp.distanceScale);
         addCameraShake(0.22);
@@ -5161,6 +4927,15 @@ function handleDeathmatchEvents(events) {
           audio.playDamageTaken({ heavy: false, damage: 10, weaponType: ev.weaponType });
         }
       }
+    } else if (ev.type === 'damage_number') {
+      combatJuice.spawnDamageNumber(ev.x, ev.y, ev.z, ev.amount, {
+        crit: Boolean(ev.crit),
+        fire: Boolean(ev.fire),
+        kill: Boolean(ev.kill)
+      });
+      if (playerId != null && ev.victimId === playerId && ev.attackerX != null && ev.attackerZ != null) {
+        combatJuice.triggerHitDirection(ev.attackerX, ev.attackerZ);
+      }
     } else if (ev.type === 'kill') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       const sp = computeSpatialAudio(ev.x, ev.y, ev.z);
@@ -5180,6 +4955,15 @@ function handleDeathmatchEvents(events) {
         distanceScale: sp.distanceScale
       });
       addCameraShake(isPlayerKiller || isPlayerVictim ? 0.42 : 0.32);
+      if (isPlayerKiller) {
+        combatJuice.triggerHitstop(0.055);
+        const badge = ev.killBadge || '☠️ ELIMINATED';
+        const streakSuffix = (ev.killerStreak || 0) >= 3 ? ` · 🔥 ${ev.killerStreak}× STREAK!` : '';
+        combatJuice.showKillCallout(`${badge} · ${ev.victimName || 'TARGET'}${streakSuffix}`, '#fef08a');
+      } else if (isPlayerVictim) {
+        combatJuice.triggerHitstop(0.048);
+        combatJuice.showKillCallout(`☠️ KO'D BY ${ev.killerName || 'HAZARD'}`, '#fb7185');
+      }
     } else if (ev.type === 'fighter_respawn') {
       dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y), ev.z, 0x38bdf8, 2.5);
     } else if (ev.type === 'match_over') {
@@ -5207,6 +4991,7 @@ function stepDeathmatchMode(dt, elapsed) {
   if (events.length > 0) {
     handleDeathmatchEvents(events);
   }
+  matchEventDirector.step(dt, { matchOver: Boolean(activeDeathmatch.matchOver) });
 
   // Emit live burning / wet particles from fighters
   for (let i = 0; i < activeDeathmatch.fighters.length; i++) {
@@ -9162,7 +8947,10 @@ function animate() {
     renderer.shadowMap.needsUpdate = true;
   }
   const elapsed = clock.elapsedTime;
-  stepSimulation(dt, elapsed);
+  if (!combatJuice.consumeHitstop(dt)) {
+    stepSimulation(dt, elapsed);
+  }
+  combatJuice.update(dt, camera, activeDeathmatch ? getPlayerFighter(activeDeathmatch) : null, dmPlayerYaw);
   cinematicPass.uniforms.uTime.value = elapsed;
   if (!isDeathmatchPlayerActive()) {
     controls.update();

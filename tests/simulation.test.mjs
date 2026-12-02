@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WaterGrid, transferHouseEdgeOutflowsToOutdoor, coupleOutdoorToHouseFloor0 } from '../engine/fluid-grid.js';
 import { TerrainDeformer } from '../engine/terrain.js';
+import { MatchEventDirector, MATCH_EVENT_CATALOG } from '../game/match-events.js';
+import { CombatJuiceManager } from '../game/combat-juice.js';
 import { stepThermalCompartments, coolCompartmentGas, suppressItemWithWater, computeRadiativePower, computeBurnCurveMultiplier, FLASHOVER_TEMP, UPPER_LAYER_FLASHOVER_TEMP, AMBIENT_TEMP } from '../engine/thermal.js';
 import { CharField } from '../engine/char-field.js';
 import { damageBlock, applyCollapseImpactDamage, applyBlastLoadToBlocks, evaluateSlabSupport, computeWallHoleSubBoxes, stepStructuralIntegrity, MIN_THERMAL_INTEGRITY } from '../engine/destruction.js';
@@ -3416,6 +3418,64 @@ test('TerrainDeformer carves realistic craters that sink deep on repeated blasts
   td.reset();
   assert.equal(td.craters.length, 0);
   assert.equal(td.getDeltaAt(10, 5), 0);
+});
+
+test('CombatJuiceManager hitstop & recoil and MatchEventDirector mid-match disaster scheduling', () => {
+  // 1. Hitstop & weapon recoil (headless)
+  const juice = new CombatJuiceManager(null);
+  assert.equal(juice.consumeHitstop(0.016), false);
+  juice.triggerHitstop(0.05);
+  assert.equal(juice.consumeHitstop(0.02), true);
+  assert.equal(juice.consumeHitstop(0.02), true);
+  assert.equal(juice.consumeHitstop(0.02), true);
+  assert.equal(juice.consumeHitstop(0.02), false);
+
+  juice.addWeaponRecoil('sniper_rifle');
+  const r1 = juice.stepRecoil(0.016);
+  assert.ok(r1.dPitch > 0.005, `Expected upward sniper recoil kick, got ${r1.dPitch}`);
+
+  // 2. Dynamic mid-match disaster director
+  const warnings = [];
+  const triggers = [];
+  let rngVal = 0.1;
+  const director = new MatchEventDirector({
+    enabled: true,
+    firstEventDelay: 20,
+    intervalMin: 30,
+    intervalMax: 30,
+    warningLead: 5,
+    rng: () => {
+      rngVal = (rngVal + 0.37) % 1;
+      return rngVal;
+    },
+    onWarning: (ev) => warnings.push(ev.id),
+    onTrigger: (ev) => triggers.push(ev.id)
+  });
+
+  // Advance to 16s (4s before first event -> warning fires)
+  for (let i = 0; i < 16; i++) director.step(1.0);
+  assert.equal(warnings.length, 1);
+  assert.equal(triggers.length, 0);
+  assert.equal(director.getStatus().warningActive, true);
+
+  // Advance 5 more seconds -> first disaster triggers
+  for (let i = 0; i < 5; i++) director.step(1.0);
+  assert.equal(triggers.length, 1);
+  assert.equal(director.getStatus().eventsTriggered, 1);
+
+  // Advance 32s -> second disaster triggers and does NOT repeat the first event
+  for (let i = 0; i < 32; i++) director.step(1.0);
+  assert.equal(triggers.length, 2);
+  assert.notEqual(triggers[0], triggers[1], 'Consecutive match events should not repeat');
+  assert.ok(MATCH_EVENT_CATALOG.some((e) => e.id === triggers[0]));
+
+  // Match over pauses director
+  const before = triggers.length;
+  for (let i = 0; i < 60; i++) director.step(1.0, { matchOver: true });
+  assert.equal(triggers.length, before);
+
+  director.reset();
+  assert.equal(director.getStatus().eventsTriggered, 0);
 });
 
 

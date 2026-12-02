@@ -2335,11 +2335,57 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     attacker.rage = Math.min(100, attacker.rage + dmg * 0.45);
   }
 
-  if (victim.hp <= 0) {
+  const willKill = victim.hp <= 0;
+  if (dmg >= 2 || willKill) {
+    events.push({
+      type: 'damage_number',
+      victimId: victim.id,
+      attackerId: attacker ? attacker.id : null,
+      attackerX: attacker ? attacker.x : null,
+      attackerZ: attacker ? attacker.z : null,
+      x: victim.x,
+      y: victim.y + 1.55,
+      z: victim.z,
+      amount: dmg,
+      weaponType,
+      crit: weaponType === 'sniper_rifle' || weaponType === 'rpg' || dmg >= 34,
+      fire: weaponType === 'fire',
+      kill: willKill
+    });
+  }
+
+  if (willKill) {
     victim.state = 'ko';
     victim.stateTimer = 0;
     victim.respawnTimer = 2.6;
     victim.actionLabel = 'ELIMINATED';
+
+    // Ragdoll knockback & tumble impulse away from killer or blast
+    let kbX = 0;
+    let kbZ = 0;
+    if (attacker && attacker.id !== victim.id) {
+      const dx = victim.x - attacker.x;
+      const dz = victim.z - attacker.z;
+      const d = Math.hypot(dx, dz) || 1;
+      kbX = dx / d;
+      kbZ = dz / d;
+    } else {
+      const ang = Math.random() * Math.PI * 2;
+      kbX = Math.cos(ang);
+      kbZ = Math.sin(ang);
+    }
+    const kbForce = weaponType === 'rpg' || weaponType === 'grenade'
+      ? 9.2
+      : (weaponType === 'sniper_rifle' || weaponType === 'gravity_gun' ? 7.4 : 5.2);
+    if (Math.hypot(victim.vx, victim.vz) < kbForce * 0.75) {
+      victim.vx += kbX * kbForce;
+      victim.vz += kbZ * kbForce;
+    }
+    victim.vy = Math.max(victim.vy, weaponType === 'rpg' || weaponType === 'grenade' ? 6.2 : 3.9);
+    victim.grounded = false;
+    victim.koSpinX = (Math.random() > 0.5 ? 1 : -1) * (5.5 + Math.random() * 4.5);
+    victim.koSpinZ = (Math.random() - 0.5) * 7.5;
+    victim.koBounced = false;
     victim.firingWeapon = false;
     victim.aimingLaser = false;
     victim.grapplingTarget = null;
@@ -2408,15 +2454,37 @@ function applyDamage(match, victim, attacker, amount, events, reason = '', weapo
     match.lastCommentary = msg;
     match.commentaryAge = 0;
 
+    const lowReason = (reason || '').toLowerCase();
+    const killBadge = lowReason.includes('wall')
+      ? '🧱 WALL SLAM'
+      : (lowReason.includes('window')
+        ? '🪟 WINDOW CRASH'
+        : (lowReason.includes('tornado')
+          ? '🌪️ TORNADO TOSS'
+          : (lowReason.includes('fire') || weaponType === 'fire' || weaponType === 'flamethrower'
+            ? '🔥 INFERNO'
+            : (weaponType === 'rpg'
+              ? '💥 CRATERED'
+              : (weaponType === 'grenade'
+                ? '💣 BLASTED'
+                : (weaponType === 'sniper_rifle'
+                  ? '🎯 SNIPED'
+                  : (weaponType === 'gravity_gun'
+                    ? '⚡ GRAV SLAM'
+                    : (weaponType === 'fists' ? '🥊 KNOCKOUT' : '☠️ ELIMINATED'))))))));
+
     events.push({
       type: 'kill',
       killerId: killer ? killer.id : null,
       victimId: victim.id,
+      killerName: killer ? killer.name : null,
+      victimName: victim.name,
       killerKills: killer ? killer.kills : 0,
       killerStreak: killer ? killer.streak : 0,
       killLimit: match.killLimit,
       weaponType,
       reason,
+      killBadge,
       x: victim.x,
       y: victim.y + 0.9,
       z: victim.z,
@@ -4965,12 +5033,23 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.x += f.vx * dt;
         f.y += f.vy * dt;
         f.z += f.vz * dt;
+        f.tumbleX = (f.tumbleX || 0) + (f.koSpinX || 6.0) * dt;
+        f.tumbleZ = (f.tumbleZ || 0) + (f.koSpinZ || 3.0) * dt;
         if (f.y <= groundY) {
           f.y = groundY;
-          f.vy = 0;
-          f.vx *= 0.4;
-          f.vz *= 0.4;
-          f.grounded = true;
+          if (!f.koBounced && f.vy < -2.4) {
+            f.vy = Math.abs(f.vy) * 0.34;
+            f.vx *= 0.62;
+            f.vz *= 0.62;
+            f.koSpinX = (f.koSpinX || 0) * 0.5;
+            f.koSpinZ = (f.koSpinZ || 0) * 0.5;
+            f.koBounced = true;
+          } else {
+            f.vy = 0;
+            f.vx *= 0.4;
+            f.vz *= 0.4;
+            f.grounded = true;
+          }
         }
       } else {
         f.vx *= Math.exp(-8 * dt);
