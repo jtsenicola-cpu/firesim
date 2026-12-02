@@ -8,8 +8,8 @@ import {
   createInstancedSparkMaterial
 } from '../shaders.js';
 
-export const MAX_RUBBLE = 480;
-export const MAX_TIMBER = 260;
+export const MAX_RUBBLE = 200;
+export const MAX_TIMBER = 110;
 
 export function createParticlePool(scene, maxCount, material, extraAttrs = []) {
   const geom = new THREE.PlaneGeometry(1, 1);
@@ -37,13 +37,13 @@ export function createParticlePool(scene, maxCount, material, extraAttrs = []) {
 
 export function createParticlePools(scene) {
   const particlePools = {
-    fire: createParticlePool(scene, 780, createInstancedFlameMaterial(), ['aSeed', 'aIntensity']),
-    smoke: createParticlePool(scene, 640, createInstancedSmokeMaterial(false), ['aSeed', 'aOpacity']),
-    dust: createParticlePool(scene, 420, createInstancedDustMaterial(), ['aSeed', 'aOpacity']),
-    steam: createParticlePool(scene, 440, createInstancedSmokeMaterial(true), ['aSeed', 'aOpacity']),
-    water: createParticlePool(scene, 480, createInstancedWaterDropletMaterial(), ['aSeed']),
-    ripple: createParticlePool(scene, 140, createInstancedRippleMaterial(), []),
-    spark: createParticlePool(scene, 420, createInstancedSparkMaterial(), ['aSeed'])
+    fire: createParticlePool(scene, 420, createInstancedFlameMaterial(), ['aSeed', 'aIntensity']),
+    smoke: createParticlePool(scene, 360, createInstancedSmokeMaterial(false), ['aSeed', 'aOpacity']),
+    dust: createParticlePool(scene, 240, createInstancedDustMaterial(), ['aSeed', 'aOpacity']),
+    steam: createParticlePool(scene, 240, createInstancedSmokeMaterial(true), ['aSeed', 'aOpacity']),
+    water: createParticlePool(scene, 280, createInstancedWaterDropletMaterial(), ['aSeed']),
+    ripple: createParticlePool(scene, 100, createInstancedRippleMaterial(), []),
+    spark: createParticlePool(scene, 240, createInstancedSparkMaterial(), ['aSeed'])
   };
   particlePools.ripple.mesh.renderOrder = 1;
   particlePools.smoke.mesh.renderOrder = 2;

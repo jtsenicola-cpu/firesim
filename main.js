@@ -704,8 +704,8 @@ const outdoorWater = new FloorWaterSystem(
   OUTDOOR_WATER_OFFSET_X,
   OUTDOOR_WATER_OFFSET_Z,
   {
-    nx: isMobileDevice ? 128 : 192,
-    nz: isMobileDevice ? 60 : 90,
+    nx: isMobileDevice ? 84 : 120,
+    nz: isMobileDevice ? 40 : 56,
     showSkirts: false,
     hasStairwell: false,
     reliefAmp: 0.0075,
@@ -2906,9 +2906,10 @@ function stepFilipinoTownSimulation(dt, elapsed) {
   filipinoTown.update(elapsed);
 }
 
+const MAX_ACTIVE_PARTICLES = isMobileDevice ? 650 : 1100;
 const particleFreeList = [];
 function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, houseIndex = null) {
-  if (particles.length >= 2200) return;
+  if (particles.length >= MAX_ACTIVE_PARTICLES) return;
   const poolKey = type === 'mist' ? 'steam' : type;
   const pool = particlePools[poolKey];
   if (!pool || particleTypeCounts[poolKey] >= pool.maxCount) return;
@@ -5998,7 +5999,9 @@ function deformBurningMesh(item, targetChar, elapsed, dt, isHot) {
   if (t <= 0.002 && !isHot) return;
 
   item.lastDeformChar = t;
-  const recomputeNormals = !isHot || (((item.deformNormalTick = (item.deformNormalTick ?? 0) + 1) % 3) === 0);
+  const deformTick = (item.deformNormalTick = (item.deformNormalTick ?? 0) + 1);
+  if (isHot && (deformTick % 3) !== 0 && !charChanged) return;
+  const recomputeNormals = !isHot || (deformTick % 6) === 0;
 
   const swell = Math.sin(Math.min(1, t * 2.2) * Math.PI) * 0.045;
   const soften = t * t * (3 - 2 * t);
@@ -7350,6 +7353,9 @@ const _blockHeatMap = new Map();
 const _activeFireLightCandidates = [];
 const _statsEl = document.getElementById('stats');
 let _lastStatsText = '';
+let _outdoorWaterAccumDt = 0;
+let _outdoorWaterTick = 0;
+let _lastSyncedDestroyedBlocks = -1;
 
 function stepSimulation(dt, elapsed) {
   simTime += dt;
@@ -7450,9 +7456,20 @@ function stepSimulation(dt, elapsed) {
     }
   }
 
-  // Step outdoor shallow-water grid across yards, alleys, lot pads, sidewalk & asphalt street
-  outdoorWater.step(dt, null, 22, null, FLOOR_HEIGHT);
-  if (outdoorWater.grid.isActive()) hasAnyWater = true;
+  // Step outdoor shallow-water grid (throttled to 30 Hz when calm/shallow to prevent mid-match FPS drops)
+  const outdoorActive = outdoorWater.grid.isActive();
+  if (outdoorActive) {
+    _outdoorWaterAccumDt += dt;
+    _outdoorWaterTick++;
+    const needFastOutdoor = Boolean(activeFlashFlood && activeFlashFlood.active) || outdoorWater.getTotalVolume() > 4.0;
+    if (needFastOutdoor || (_outdoorWaterTick & 1) === 0) {
+      outdoorWater.step(Math.min(0.06, _outdoorWaterAccumDt), null, 24, null, FLOOR_HEIGHT);
+      _outdoorWaterAccumDt = 0;
+    }
+    if (outdoorWater.grid.isActive()) hasAnyWater = true;
+  } else {
+    _outdoorWaterAccumDt = 0;
+  }
 
   // Update pooled volumetric waterfall curtains & impact splashes for active stairwell/breach spills
   for (let w = 0; w < waterfallPool.length; w++) {
@@ -8496,7 +8513,14 @@ function stepSimulation(dt, elapsed) {
     audio.playStructuralCreak();
   }
 
-  physics.syncStaticBlocks(structuralBlocks);
+  let destroyedBlockCount = 0;
+  for (let i = 0; i < structuralBlocks.length; i++) {
+    if (structuralBlocks[i].destroyed) destroyedBlockCount++;
+  }
+  if (destroyedBlockCount !== _lastSyncedDestroyedBlocks) {
+    _lastSyncedDestroyedBlocks = destroyedBlockCount;
+    physics.syncStaticBlocks(structuralBlocks);
+  }
   physics.step(dt, getWaterSurfaceAt, {
     hasAnyWater,
     tornadoes: activeTornadoes,
@@ -8710,6 +8734,19 @@ function stepSimulation(dt, elapsed) {
           }
           r._wasInWater = st.inWater;
           r.settled = st.sleeping;
+          // Detach settled rubble/timber Rapier bodies after resting 2.2s (keeps visual on ground, cuts physics load >5x!)
+          if ((gIdx === 0 || gIdx === 1) && st.sleeping && !st.inWater && activeTornadoes.length === 0 && !(activeEarthquake && activeEarthquake.active)) {
+            r._sleepAge = (r._sleepAge || 0) + dt;
+            if (r._sleepAge >= 2.2) {
+              physics.removeDynamicBody(r.bodyId);
+              r.bodyId = null;
+              r.vel.set(0, 0, 0);
+              r.spin.set(0, 0, 0);
+              r.settled = true;
+            }
+          } else {
+            r._sleepAge = 0;
+          }
         }
         continue;
       }
