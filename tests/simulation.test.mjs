@@ -2046,9 +2046,10 @@ test('Deathmatch spawns all 7 ground weapons (flamethrower, rpg, watergun, pisto
     WEAPON_TYPES.PISTOL,
     WEAPON_TYPES.ASSAULT_RIFLE,
     WEAPON_TYPES.GRENADE,
-    WEAPON_TYPES.SNIPER_RIFLE
+    WEAPON_TYPES.SNIPER_RIFLE,
+    WEAPON_TYPES.GRAVITY_GUN
   ];
-  assert.equal(ALL_WEAPON_TYPES.length, 7);
+  assert.equal(ALL_WEAPON_TYPES.length, 8);
   for (const wt of requiredTypes) {
     assert.ok(WEAPON_SPECS[wt], `Missing WEAPON_SPECS entry for ${wt}`);
     assert.ok(
@@ -3341,6 +3342,46 @@ test('Barangay Sniper Watchtower has 4 destructible joints, tumbles when 2+ join
   stepDeathmatch(match, 0.05, { townState: town });
   assert.equal(sniper.onWatchtower, false, 'Sniper should fall off watchtower when it tumbles');
   assert.ok(sniper.hp < hpBefore, 'Collapsing watchtower should deal fall/collapse damage to perched sniper');
+});
+
+test('Watergun is rebalanced to handheld size and Gravity Gun pulls eligible objects then launches them at enemies', () => {
+  // 1. Watergun proportional rebalance
+  const wg = WEAPON_SPECS[WEAPON_TYPES.WATERGUN];
+  assert.ok(wg.dps <= 5.0 && wg.knockback <= 2.5 && wg.range <= 6.0, `Watergun should be handheld-scaled, got dps=${wg.dps}, kb=${wg.knockback}, range=${wg.range}`);
+
+  // 2. Gravity Gun exists, spawns on map, pulls nearby eligible prop to nozzle, and launches it at the enemy
+  const gg = WEAPON_SPECS[WEAPON_TYPES.GRAVITY_GUN];
+  assert.equal(gg.kind, 'gravity');
+  const match = createDeathmatchState();
+  assert.ok(match.weapons.some((w) => w.type === WEAPON_TYPES.GRAVITY_GUN), 'Gravity Gun should spawn on Deathmatch map');
+
+  const f0 = match.fighters[0];
+  const f1 = match.fighters[1];
+  f0.x = 0; f0.z = 0; f0.y = 0; f0.yaw = 0;
+  f1.x = 0; f1.z = 8; f1.y = 0;
+  f0.weapon = { id: 501, type: WEAPON_TYPES.GRAVITY_GUN, name: gg.name, ammo: gg.maxAmmo, maxAmmo: gg.maxAmmo };
+  f0.state = 'firing_weapon';
+  f0.stateTimer = 0;
+  f0.weaponFireTimer = 0;
+  f0.weaponCooldown = 0;
+
+  const props = [{ id: 'crate_test', kind: 'rubble', name: 'Softdrink Crate', x: 1.5, y: 0.3, z: 3.5, radius: 0.45, explosive: false, burning: false, intact: true }];
+  stepDeathmatch(match, 0.05, { props });
+  assert.ok(f0.gravityHeld, 'Gravity Gun should pull nearby eligible prop toward weapon nozzle');
+  assert.equal(props[0].intact, false, 'Pulled prop should be detached from world');
+
+  // Step until pull completes and Gravity Gun launches the object toward the enemy
+  let launched = false;
+  for (let i = 0; i < 20; i++) {
+    const evs = stepDeathmatch(match, 0.05, { props });
+    if (evs.some((e) => e.type === 'gravity_launch')) {
+      launched = true;
+      break;
+    }
+  }
+  assert.equal(launched, true, 'Gravity Gun should launch pulled object toward the enemy');
+  assert.equal(f0.gravityHeld, null, 'Gravity Gun should release held object upon launch');
+  assert.equal(f0.weapon.ammo, gg.maxAmmo - 1, 'Launching an object should consume 1 Gravity Gun charge');
 });
 
 

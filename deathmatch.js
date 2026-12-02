@@ -132,7 +132,8 @@ export const WEAPON_TYPES = Object.freeze({
   PISTOL: 'pistol',
   ASSAULT_RIFLE: 'assault_rifle',
   GRENADE: 'grenade',
-  SNIPER_RIFLE: 'sniper_rifle'
+  SNIPER_RIFLE: 'sniper_rifle',
+  GRAVITY_GUN: 'gravity_gun'
 });
 
 export const ALL_WEAPON_TYPES = Object.freeze([
@@ -142,7 +143,8 @@ export const ALL_WEAPON_TYPES = Object.freeze([
   WEAPON_TYPES.PISTOL,
   WEAPON_TYPES.ASSAULT_RIFLE,
   WEAPON_TYPES.GRENADE,
-  WEAPON_TYPES.SNIPER_RIFLE
+  WEAPON_TYPES.SNIPER_RIFLE,
+  WEAPON_TYPES.GRAVITY_GUN
 ]);
 
 export function normalizeWeaponType(type) {
@@ -154,6 +156,7 @@ export function normalizeWeaponType(type) {
   if (raw === 'assault_rifle' || raw === 'assault' || raw === 'rifle' || raw === 'ar') return WEAPON_TYPES.ASSAULT_RIFLE;
   if (raw === 'grenade' || raw === 'grenades' || raw === 'frag') return WEAPON_TYPES.GRENADE;
   if (raw === 'sniper_rifle' || raw === 'sniper') return WEAPON_TYPES.SNIPER_RIFLE;
+  if (raw === 'gravity_gun' || raw === 'gravity' || raw === 'gravgun' || raw === 'grav') return WEAPON_TYPES.GRAVITY_GUN;
   return WEAPON_TYPES.ASSAULT_RIFLE;
 }
 
@@ -209,18 +212,18 @@ export const WEAPON_SPECS = Object.freeze({
     name: 'Watergun',
     shortName: 'WATERGUN',
     icon: '💦',
-    range: 8.6,
-    minRange: 1.2,
-    idealRange: 5.0,
-    coneRadius: 0.98,
+    range: 5.2,
+    minRange: 1.0,
+    idealRange: 3.4,
+    coneRadius: 0.48,
     maxAmmo: 100,
     ammoUnit: '%',
-    drainRate: 22,
-    dps: 11.5,
-    knockback: 13.0,
-    burstDuration: 1.3,
-    fireCooldown: 0.72,
-    priorityBonus: 14,
+    drainRate: 30,
+    dps: 4.0,
+    knockback: 1.8,
+    burstDuration: 1.15,
+    fireCooldown: 0.85,
+    priorityBonus: 9,
     colorHex: 0x0ea5e9,
     accentHex: 0x38bdf8
   }),
@@ -324,6 +327,28 @@ export const WEAPON_SPECS = Object.freeze({
     priorityBonus: 30,
     colorHex: 0xa855f7,
     accentHex: 0xe879f9
+  }),
+  [WEAPON_TYPES.GRAVITY_GUN]: Object.freeze({
+    type: WEAPON_TYPES.GRAVITY_GUN,
+    kind: 'gravity',
+    name: 'Gravity Gun',
+    shortName: 'GRAV-GUN',
+    icon: '🧲',
+    range: 15.0,
+    pullRange: 13.5,
+    minRange: 1.4,
+    idealRange: 8.5,
+    maxAmmo: 10,
+    ammoUnit: '',
+    damage: 56,
+    wallDamage: 0.65,
+    knockback: 13.5,
+    projectileSpeed: 24.0,
+    aimDelay: 0.14,
+    fireCooldown: 0.92,
+    priorityBonus: 26,
+    colorHex: 0xf59e0b,
+    accentHex: 0x38bdf8
   })
 });
 
@@ -509,9 +534,11 @@ function createDefaultGroundWeapons(groundY, nextIdRef, matchNumber = 1) {
     WEAPON_TYPES.SNIPER_RIFLE,
     WEAPON_TYPES.RPG,
     // Extra tactical pickups across outer corners & park
+    WEAPON_TYPES.GRAVITY_GUN,
     WEAPON_TYPES.PISTOL,
     WEAPON_TYPES.ASSAULT_RIFLE,
     WEAPON_TYPES.GRENADE,
+    WEAPON_TYPES.GRAVITY_GUN,
     WEAPON_TYPES.FLAMETHROWER
   ];
 
@@ -660,6 +687,7 @@ export function createFighter(config, spawn = {}) {
     plannedThrow: null,
     targetProp: null,
     heldProp: null,
+    gravityHeld: null,
     weapon: null,
     targetWeapon: null,
     firingWeapon: false,
@@ -1379,6 +1407,7 @@ export function dropFighterWeapon(match, fighter, events = null, impulseScale = 
   if (!fighter || !fighter.weapon) return null;
   const w = fighter.weapon;
   fighter.weapon = null;
+  fighter.gravityHeld = null;
   fighter.firingWeapon = false;
   fighter.aimingLaser = false;
   fighter.weaponFireTimer = 0;
@@ -2242,9 +2271,11 @@ function respawnFighter(match, fighter, env, events) {
   fighter.grabbedBy = null;
   fighter.grapplingTarget = null;
   fighter.heldProp = null;
+  fighter.gravityHeld = null;
   fighter.targetProp = null;
   fighter.targetWeapon = null;
   fighter.weapon = null;
+  fighter.gravityHeld = null;
   fighter.firingWeapon = false;
   fighter.aimingLaser = false;
   fighter.lastAttackerId = null;
@@ -3976,6 +4007,141 @@ function findPlayerMeleeTarget(match, f, maxRange, minDot = 0.15) {
  * Steps the human player-controlled fighter inside Deathmatch.
  * Returns true if shared kinematics should be skipped (e.g. while hoisted/grabbed).
  */
+/**
+ * Gravity Gun helpers: scan eligible environmental props, tractor-pull them
+ * toward the weapon nozzle, and launch them at high speed toward enemies.
+ */
+function findBestGravityProp(fighter, env, maxRange = 13.5, aimDir = null) {
+  if (!Array.isArray(env?.props) || env.props.length === 0) return null;
+  let best = null;
+  let bestScore = -1e9;
+  for (let i = 0; i < env.props.length; i++) {
+    const p = env.props[i];
+    if (!p || p.intact === false) continue;
+    const dx = p.x - fighter.x;
+    const dz = p.z - fighter.z;
+    const d = Math.hypot(dx, dz);
+    if (d > maxRange || d < 0.25) continue;
+    let score = (maxRange - d) * 3.0;
+    if (p.explosive) score += 34;
+    else if (p.burning) score += 16;
+    if (aimDir) {
+      const inv = 1 / Math.max(0.001, d);
+      const dot = (dx * inv) * aimDir.x + (dz * inv) * aimDir.z;
+      score += dot * 18;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return best;
+}
+
+function pullGravityProp(match, fighter, prop, events) {
+  if (!prop) return null;
+  prop.intact = false;
+  fighter.gravityHeld = {
+    propId: prop.id,
+    propKind: prop.kind || 'rubble',
+    name: prop.name || 'Object',
+    explosive: Boolean(prop.explosive),
+    burning: Boolean(prop.burning),
+    x: prop.x,
+    y: Math.max(-0.05, prop.y ?? 0.3),
+    z: prop.z,
+    pullProgress: 0,
+    radius: prop.radius ?? 0.44,
+    ref: prop.ref ?? null
+  };
+  events.push({
+    type: 'prop_pickup',
+    fighterId: fighter.id,
+    propId: prop.id,
+    propKind: fighter.gravityHeld.propKind,
+    name: fighter.gravityHeld.name,
+    x: prop.x,
+    y: prop.y ?? 0.3,
+    z: prop.z,
+    ref: prop.ref ?? null
+  });
+  return fighter.gravityHeld;
+}
+
+function updateGravityHeld(fighter, nx, ny, nz, sdx, sdy, sdz, dt) {
+  const held = fighter.gravityHeld;
+  if (!held) return;
+  const targetX = nx + sdx * 1.35;
+  const targetY = ny + sdy * 1.35 + 0.06;
+  const targetZ = nz + sdz * 1.35;
+  held.pullProgress = Math.min(1.0, (held.pullProgress || 0) + dt * 3.6);
+  const lerpAlpha = Math.min(1.0, dt * (7.5 + held.pullProgress * 12.0));
+  held.x += (targetX - held.x) * lerpAlpha;
+  held.y += (targetY - held.y) * lerpAlpha;
+  held.z += (targetZ - held.z) * lerpAlpha;
+  fighter.weaponAimX = held.x;
+  fighter.weaponAimY = held.y;
+  fighter.weaponAimZ = held.z;
+}
+
+function launchGravityProp(match, fighter, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, events) {
+  const held = fighter.gravityHeld;
+  if (!held) return null;
+  fighter.gravityHeld = null;
+  const speed = spec.projectileSpeed ?? 24.0;
+  const proj = {
+    id: match.nextProjectileId++,
+    kind: 'prop',
+    weaponType: WEAPON_TYPES.GRAVITY_GUN,
+    propKind: held.propKind,
+    name: held.name,
+    ownerId: fighter.id,
+    targetId: opp ? opp.id : null,
+    x: held.x,
+    y: held.y,
+    z: held.z,
+    vx: sdx * speed,
+    vy: sdy * speed + 1.4,
+    vz: sdz * speed,
+    radius: held.radius ?? 0.45,
+    damage: held.explosive ? 72 : (spec.damage ?? 56),
+    wallDamage: spec.wallDamage ?? 0.65,
+    explosive: Boolean(held.explosive),
+    burning: Boolean(held.burning),
+    gravity: 6.2,
+    age: 0,
+    maxAge: 2.2,
+    ref: held.ref ?? null
+  };
+  match.projectiles.push(proj);
+  w.ammo = Math.max(0, w.ammo - 1);
+  fighter.propsThrown++;
+  match.stats.totalPropThrows++;
+  match.stats.totalShotsFired++;
+  events.push({
+    type: 'gravity_launch',
+    fighterId: fighter.id,
+    targetId: opp ? opp.id : null,
+    propKind: held.propKind,
+    name: held.name,
+    x: held.x,
+    y: held.y,
+    z: held.z,
+    dirX: sdx,
+    dirY: sdy,
+    dirZ: sdz,
+    explosive: Boolean(held.explosive)
+  });
+  setCommentary(
+    match,
+    events,
+    `🧲💥 ${fighter.name} Gravity-Launched ${held.name}${opp ? ` at ${opp.name}` : ''}!`,
+    fighter.id,
+    'weapon'
+  );
+  return proj;
+}
+
 function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
   if (!match.playerInput) match.playerInput = createDefaultPlayerInput();
   const inp = match.playerInput;
@@ -4488,8 +4654,15 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
       f.aimingLaser = true;
     }
 
+    // Keep any Gravity Gun pulled object hovering in the tractor beam in front of the nozzle
+    if (spec.kind === 'gravity' && f.gravityHeld) {
+      updateGravityHeld(f, nx, ny, nz, sdx, sdy, sdz, dt);
+      f.firingWeapon = true;
+    }
+
     const wantFire = Boolean(inp.fire || firePressed);
-    if (wantFire) {
+    const wantGravityPull = spec.kind === 'gravity' && Boolean(inp.grapple || grapplePressed);
+    if (wantFire || wantGravityPull) {
       f.spawnProtection = 0;
       if (spec.kind === 'stream') {
         // Continuous Flamethrower / Watergun stream
@@ -4539,23 +4712,17 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
               cand.vx += sdx * spec.knockback * dt;
               cand.vz += sdz * spec.knockback * dt;
             } else {
-              applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Blast', w.type);
-              cand.wetTimer = Math.max(cand.wetTimer, 5.5);
+              applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Splash', w.type);
+              cand.wetTimer = Math.max(cand.wetTimer, 3.2);
               if (cand.burnTimer > 0) {
-                cand.burnTimer = 0;
-                events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+                cand.burnTimer = Math.max(0, cand.burnTimer - dt * 5.5);
+                if (cand.burnTimer === 0) {
+                  events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+                  setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+                }
               }
               cand.vx += sdx * spec.knockback * dt;
               cand.vz += sdz * spec.knockback * dt;
-              f.hydroPressureTime += dt;
-              if (f.hydroPressureTime >= 0.45 && cand.state !== 'airborne' && cand.state !== 'grabbed' && cand.state !== 'ko') {
-                f.hydroPressureTime = 0;
-                match.stats.totalEnvHits++;
-                f.envHitsLanded++;
-                launchFighter(cand, f, sdx * 10.2, 3.8, sdz * 10.2, 0.85, match, events);
-                setCommentary(match, events, `💦💥 ${f.name} hydro-blasted ${cand.name} off their feet!`, f.id, 'weapon');
-              }
             }
           }
         }
@@ -4634,6 +4801,28 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
             const emptyName = w.name;
             dropFighterWeapon(match, f, events, 0.75);
             setCommentary(match, events, `💨 ${f.name}'s ${emptyName} is out of ammo!`, f.id, 'weapon');
+          }
+        }
+      } else if (spec.kind === 'gravity') {
+        if (!f.gravityHeld) {
+          if (f.weaponCooldown <= 0) {
+            const prop = findBestGravityProp(f, env, spec.pullRange ?? 13.5, { x: sdx, z: sdz });
+            if (prop) {
+              pullGravityProp(match, f, prop, events);
+              updateGravityHeld(f, nx, ny, nz, sdx, sdy, sdz, dt);
+              f.firingWeapon = true;
+              f.weaponCooldown = 0.22;
+            }
+          }
+        } else if (wantFire && f.gravityHeld.pullProgress >= 0.45 && f.weaponCooldown <= 0) {
+          launchGravityProp(match, f, nearestOpp, w, spec, nx, ny, nz, sdx, sdy, sdz, events);
+          f.weaponCooldown = spec.fireCooldown ?? 0.92;
+          f.weaponFireTimer = 0.18;
+          f.firingWeapon = true;
+          if (w.ammo <= 0) {
+            const emptyName = w.name;
+            dropFighterWeapon(match, f, events, 0.75);
+            setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran out of charge!`, f.id, 'weapon');
           }
         }
       } else {
@@ -5573,23 +5762,17 @@ export function stepDeathmatch(match, rawDt, env = {}) {
                 cand.vx += sdx * spec.knockback * dt;
                 cand.vz += sdz * spec.knockback * dt;
               } else {
-                applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Blast', w.type);
-                cand.wetTimer = Math.max(cand.wetTimer, 5.5);
+                applyDamage(match, cand, f, spec.dps * dt, events, 'Watergun Splash', w.type);
+                cand.wetTimer = Math.max(cand.wetTimer, 3.2);
                 if (cand.burnTimer > 0) {
-                  cand.burnTimer = 0;
-                  events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
-                  setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+                  cand.burnTimer = Math.max(0, cand.burnTimer - dt * 5.5);
+                  if (cand.burnTimer === 0) {
+                    events.push({ type: 'water_extinguish', fighterId: cand.id, x: cand.x, y: cand.y + 0.9, z: cand.z });
+                    setCommentary(match, events, `💦 ${f.name} extinguished ${cand.name} with the Watergun!`, f.id, 'weapon');
+                  }
                 }
                 cand.vx += sdx * spec.knockback * dt;
                 cand.vz += sdz * spec.knockback * dt;
-                f.hydroPressureTime += dt;
-                if (f.hydroPressureTime >= 0.45 && cand.state !== 'airborne' && cand.state !== 'grabbed' && cand.state !== 'ko') {
-                  f.hydroPressureTime = 0;
-                  match.stats.totalEnvHits++;
-                  f.envHitsLanded++;
-                  launchFighter(cand, f, sdx * 10.2, 3.8, sdz * 10.2, 0.85, match, events);
-                  setCommentary(match, events, `💦💥 ${f.name} hydro-blasted ${cand.name} off their feet!`, f.id, 'weapon');
-                }
               }
             }
           }
@@ -5701,6 +5884,40 @@ export function stepDeathmatch(match, rawDt, env = {}) {
             f.weaponBurstShotsFired = 0;
             f.state = 'approach';
             f.stateTimer = 0;
+          }
+        } else if (spec.kind === 'gravity') {
+          // Gravity Gun AI: pull an eligible nearby object to the nozzle, then launch it at the enemy!
+          f.firingWeapon = true;
+          if (!f.gravityHeld) {
+            const prop = findBestGravityProp(f, env, spec.pullRange ?? 13.5, { x: sdx, z: sdz });
+            if (prop) {
+              pullGravityProp(match, f, prop, events);
+              updateGravityHeld(f, nx, ny, nz, sdx, sdy, sdz, dt);
+              f.actionLabel = `🧲 PULL ${f.gravityHeld.name}`;
+            } else {
+              f.weaponCooldown = 0.45;
+              f.weaponFireTimer = 0;
+              f.firingWeapon = false;
+              f.state = 'approach';
+              f.stateTimer = 0;
+            }
+          } else {
+            updateGravityHeld(f, nx, ny, nz, sdx, sdy, sdz, dt);
+            f.actionLabel = f.gravityHeld.pullProgress < 0.9
+              ? `🧲 PULLING ${f.gravityHeld.name}`
+              : `🧲 LAUNCH ${f.gravityHeld.name}`;
+            if (f.gravityHeld.pullProgress >= 0.92 && f.weaponFireTimer >= (spec.aimDelay ?? 0.14)) {
+              launchGravityProp(match, f, opp, w, spec, nx, ny, nz, sdx, sdy, sdz, events);
+              if (w.ammo <= 0) {
+                const emptyName = w.name;
+                dropFighterWeapon(match, f, events, 0.75);
+                setCommentary(match, events, `💨 ${f.name}'s ${emptyName} ran out of charge!`, f.id, 'weapon');
+              }
+              f.weaponCooldown = spec.fireCooldown ?? 0.92;
+              f.weaponFireTimer = 0;
+              f.state = 'approach';
+              f.stateTimer = 0;
+            }
           }
         } else {
           // Explosive projectile weapons: RPG & Frag Grenades

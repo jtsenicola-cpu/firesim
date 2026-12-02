@@ -345,10 +345,6 @@ export function createAsphaltTextures(repeat = [12, 3]) {
         : `rgba(28, 36, 56, ${(0.09 + (1 - b) * 0.12).toFixed(3)})`;
       ctx.fillRect(x, y, 3, 3);
     }
-    // Playful subtle Splatoon street-art paint drips along asphalt
-    drawInkSplat(ctx, w * 0.24, h * 0.30, 12, 'rgba(255, 30, 138, 0.22)', 5);
-    drawInkSplat(ctx, w * 0.76, h * 0.72, 14, 'rgba(0, 212, 255, 0.22)', 9);
-    drawInkSplat(ctx, w * 0.62, h * 0.22, 9, 'rgba(163, 255, 0, 0.20)', 13);
   }, repeat, true);
   const bumpMap = createLinearHeightMap('asphalt', repeat);
   return { map, bumpMap };

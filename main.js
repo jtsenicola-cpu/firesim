@@ -4339,6 +4339,26 @@ function buildDeathmatchEnvSnapshot() {
     timberAdded++;
   }
 
+  // Eligible Barangay San Isidro street props (crates, monoblock sets, street carts) for Gravity Gun & prop throws
+  for (let i = 0; i < filipinoTownState.objects.length; i++) {
+    const to = filipinoTownState.objects[i];
+    if (!to || to.destroyed) continue;
+    if (to.kind !== 'crate_cluster' && to.kind !== 'monoblock_set' && to.kind !== 'street_cart') continue;
+    props.push({
+      id: `townprop_${to.id}`,
+      kind: to.kind === 'street_cart' ? 'furniture' : 'rubble',
+      name: to.name,
+      x: to.x,
+      y: to.y,
+      z: to.z,
+      radius: 0.48,
+      explosive: Boolean(to.explosive),
+      burning: Boolean(to.burning),
+      intact: true,
+      ref: { townObj: to }
+    });
+  }
+
   // Live destructible Filipino town obstacles, non-solid objects, palms, utility poles & burning town fires
   const townObstacles = [];
   const townObjects = [];
@@ -4488,7 +4508,13 @@ function handleDeathmatchEvents(events) {
       }
     } else if (ev.type === 'prop_pickup') {
       const ref = ev.ref;
-      if (ref && ref.chunkArray) {
+      if (ref && ref.townObj && !ref.townObj.destroyed) {
+        const res = damageTownObject(filipinoTownState, ref.townObj, ref.townObj.maxHp * 2.0, { reason: 'gravity_pull' });
+        if (res.destroyed) {
+          filipinoTown.syncObject(ref.townObj);
+          removeTownPhysicsForObject(ref.townObj);
+        }
+      } else if (ref && ref.chunkArray) {
         ref.chunk.pickedUp = true;
         if (ref.chunk.bodyId != null) {
           physics.removeDynamicBody(ref.chunk.bodyId);
@@ -4562,6 +4588,22 @@ function handleDeathmatchEvents(events) {
           }
         }
       }
+    } else if (ev.type === 'gravity_launch') {
+      const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
+      dmVisuals.spawnShockwave(ev.x, Math.max(-0.15, ev.y - 0.3), ev.z, 0x38bdf8, 2.6);
+      for (let k = 0; k < 10; k++) {
+        spawnParticle(
+          'spark',
+          pt.clone(),
+          new THREE.Vector3((ev.dirX || 0) * 5.0 + (Math.random() - 0.5) * 3.2, 0.6 + Math.random() * 2.0, (ev.dirZ || 0) * 5.0 + (Math.random() - 0.5) * 3.2),
+          0,
+          0.13,
+          1.2,
+          -1
+        );
+      }
+      audio.playImpactCrunch();
+      addCameraShake(0.18);
     } else if (ev.type === 'throw_launch') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       spawnDustBurst(pt, 0, 5, 0.8, 2.2);
@@ -4786,61 +4828,62 @@ function handleDeathmatchEvents(events) {
           }
         }
       } else {
-        for (let k = 0; k < 2; k++) {
-          const frac = 0.1 + Math.random() * 0.8;
-          const pPos = nozzlePt.clone().lerp(endPt, frac).add(new THREE.Vector3((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1));
-          const pVel = streamDir.clone().multiplyScalar(8.5 + Math.random() * 3.0).add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8));
-          spawnParticle('water', pPos, pVel, endFloor, 0.18, 1.0, endHouseIdx);
+        // Handheld toy Watergun: thin, compact stream & small puddle volume proportional to its size
+        if (Math.random() < 0.75) {
+          const frac = 0.15 + Math.random() * 0.75;
+          const pPos = nozzlePt.clone().lerp(endPt, frac).add(new THREE.Vector3((Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.04));
+          const pVel = streamDir.clone().multiplyScalar(6.2 + Math.random() * 1.8).add(new THREE.Vector3((Math.random() - 0.5) * 0.35, 0.18 + Math.random() * 0.25, (Math.random() - 0.5) * 0.35));
+          spawnParticle('water', pPos, pVel, endFloor, 0.095, 0.85, endHouseIdx);
         }
-        for (let k = 0; k < 2; k++) {
+        if (Math.random() < 0.55) {
           const ang = Math.random() * Math.PI * 2;
-          const rSpd = 0.9 + Math.random() * 1.9;
-          spawnParticle('water', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.06, (Math.random() - 0.5) * 0.25)), new THREE.Vector3(Math.cos(ang) * rSpd, 1.1 + Math.random() * 1.5, Math.sin(ang) * rSpd), endFloor, 0.17, 1.0, endHouseIdx);
+          const rSpd = 0.45 + Math.random() * 0.85;
+          spawnParticle('water', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.12, 0.04, (Math.random() - 0.5) * 0.12)), new THREE.Vector3(Math.cos(ang) * rSpd, 0.55 + Math.random() * 0.65, Math.sin(ang) * rSpd), endFloor, 0.085, 0.8, endHouseIdx);
         }
-        if (Math.random() < 0.45) {
-          spawnParticle('mist', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.15, (Math.random() - 0.5) * 0.3)), new THREE.Vector3((Math.random() - 0.5) * 1.0, 0.55 + Math.random() * 0.4, (Math.random() - 0.5) * 1.0), endFloor, 0.44, 0.8, endHouseIdx);
+        if (Math.random() < 0.18) {
+          spawnParticle('mist', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.14, 0.08, (Math.random() - 0.5) * 0.14)), new THREE.Vector3((Math.random() - 0.5) * 0.45, 0.28 + Math.random() * 0.2, (Math.random() - 0.5) * 0.45), endFloor, 0.22, 0.45, endHouseIdx);
         }
-        const waterAmt = 0.11 * (stepDt / 0.016);
+        const waterAmt = 0.014 * (stepDt / 0.016);
         if (endHouse) {
-          endHouse.waterFloors[endFloor].addWaterAt(ev.endX, ev.endZ, waterAmt * 0.7, { impulse: 0.75, radius: 0.6, dirX: streamDir.x, dirZ: streamDir.z });
+          endHouse.waterFloors[endFloor].addWaterAt(ev.endX, ev.endZ, waterAmt * 0.75, { impulse: 0.16, radius: 0.24, dirX: streamDir.x, dirZ: streamDir.z });
           if (endHouse.floorTemps[endFloor] > 105) {
-            coolCompartmentGas(endHouse.floorTemps, endFloor, 0.28 * (stepDt / 0.016));
+            coolCompartmentGas(endHouse.floorTemps, endFloor, 0.08 * (stepDt / 0.016));
           }
-          if (Math.random() < 0.3) {
+          if (Math.random() < 0.16) {
             const wd = endHouse.waterFloors[endFloor].getDepthAt(ev.endX, ev.endZ);
-            spawnParticle('ripple', new THREE.Vector3(ev.endX, endFloor * FLOOR_HEIGHT + wd + 0.015, ev.endZ), new THREE.Vector3(), endFloor, 0.48, 1.0, endHouseIdx);
+            spawnParticle('ripple', new THREE.Vector3(ev.endX, endFloor * FLOOR_HEIGHT + wd + 0.015, ev.endZ), new THREE.Vector3(), endFloor, 0.22, 0.8, endHouseIdx);
           }
         } else {
-          outdoorWater.addWaterAt(ev.endX, ev.endZ, waterAmt, { impulse: 0.8, radius: 0.85, dirX: streamDir.x, dirZ: streamDir.z });
-          if (Math.random() < 0.3) {
+          outdoorWater.addWaterAt(ev.endX, ev.endZ, waterAmt, { impulse: 0.18, radius: 0.30, dirX: streamDir.x, dirZ: streamDir.z });
+          if (Math.random() < 0.16) {
             const surfY = outdoorWater.getSurfaceYAt(ev.endX, ev.endZ);
-            spawnParticle('ripple', new THREE.Vector3(ev.endX, surfY + 0.015, ev.endZ), new THREE.Vector3(), -1, 0.55, 1.0, -1);
+            spawnParticle('ripple', new THREE.Vector3(ev.endX, surfY + 0.015, ev.endZ), new THREE.Vector3(), -1, 0.24, 0.8, -1);
           }
         }
-        physics.applyDirectionalImpulse(endPt, streamDir, 1.8, 0.95 * (stepDt / 0.016));
+        physics.applyDirectionalImpulse(endPt, streamDir, 0.65, 0.16 * (stepDt / 0.016));
         for (let fi = 0; fi < flammables.length; fi++) {
           const item = flammables[fi];
           if (item.shattered) continue;
-          if (item.group.position.distanceTo(endPt) < 1.9) {
-            item.wetness = Math.min(1.0, item.wetness + 0.55 * stepDt);
+          if (item.group.position.distanceTo(endPt) < 0.95) {
+            item.wetness = Math.min(1.0, item.wetness + 0.22 * stepDt);
             if (item.burning || item.temp > 120) {
-              item.temp = Math.max(22, item.temp - 260 * stepDt);
-              if (Math.random() < 0.45) {
-                spawnParticle('steam', item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7), item.floor, 0.68, 1.0, item.houseIndex);
+              item.temp = Math.max(22, item.temp - 85 * stepDt);
+              if (Math.random() < 0.25) {
+                spawnParticle('steam', item.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.25, (Math.random() - 0.5) * 0.25)), new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.95, (Math.random() - 0.5) * 0.4), item.floor, 0.38, 0.8, item.houseIndex);
                 audio.playSteamHiss();
               }
               if (item.temp < 145) item.burning = false;
             }
           }
         }
-        // Watergun extinguishes & wets nearby burning Filipino town buildings/objects!
+        // Watergun gently wets & slowly cools nearby burning Filipino town objects
         for (let ti = 0; ti < filipinoTownState.objects.length; ti++) {
           const to = filipinoTownState.objects[ti];
           if (to.destroyed) continue;
-          if (distanceToTownObjectAABB(to, endPt.x, endPt.y, endPt.z) < 2.0) {
-            const ext = extinguishTownObject(filipinoTownState, to, 0.55 * stepDt);
-            if (ext || (to.burning && Math.random() < 0.35)) {
-              spawnParticle('steam', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.35, (Math.random() - 0.5) * 0.4)), new THREE.Vector3((Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7), 0, 0.68, 1.0, -1);
+          if (distanceToTownObjectAABB(to, endPt.x, endPt.y, endPt.z) < 0.95) {
+            const ext = extinguishTownObject(filipinoTownState, to, 0.22 * stepDt);
+            if (ext || (to.burning && Math.random() < 0.2)) {
+              spawnParticle('steam', endPt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.25, 0.25, (Math.random() - 0.5) * 0.25)), new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.95, (Math.random() - 0.5) * 0.4), 0, 0.38, 0.8, -1);
               audio.playSteamHiss();
             }
           }
@@ -5068,6 +5111,7 @@ document.getElementById('btn-dm-drop-pistol')?.addEventListener('click', () => d
 document.getElementById('btn-dm-drop-rifle')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.ASSAULT_RIFLE));
 document.getElementById('btn-dm-drop-grenade')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.GRENADE));
 document.getElementById('btn-dm-drop-sniper')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.SNIPER_RIFLE));
+document.getElementById('btn-dm-drop-gravity')?.addEventListener('click', () => dropDeathmatchWeaponOnGround(WEAPON_TYPES.GRAVITY_GUN));
 document.getElementById('btn-dm-restart')?.addEventListener('click', () => startDeathmatchRestart());
 _dmToggleLeaderboardBtn?.addEventListener('click', () => {
   setDeathmatchLeaderboardHidden(!dmLeaderboardHidden);

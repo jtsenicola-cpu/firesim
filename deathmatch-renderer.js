@@ -15,7 +15,8 @@ const WEAPON_RING_COLORS = {
   pistol: { outer: 0xffe600, inner: 0xffffff },
   assault_rifle: { outer: 0xa3ff00, inner: 0xd9ff80 },
   grenade: { outer: 0x00f59b, inner: 0xffe600 },
-  sniper_rifle: { outer: 0xd946ef, inner: 0xf5d0fe }
+  sniper_rifle: { outer: 0xd946ef, inner: 0xf5d0fe },
+  gravity_gun: { outer: 0xf59e0b, inner: 0x38bdf8 }
 };
 
 function createLimbMaterial(color, emissive = 0x000000, emissiveIntensity = 0, roughness = 0.28, metalness = 0.14) {
@@ -358,6 +359,36 @@ export function createWeaponMesh(weaponType, isGroundPickup = false) {
       gr.rotation.y = i * 1.1;
       g.add(gr);
     }
+  } else if (weaponType === 'gravity_gun') {
+    // Half-Life 2 inspired Zero-Point Energy Field Manipulator (Gravity Gun): amber/gunmetal body + 3 energy prongs + glowing core
+    const chassisMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3, metalness: 0.35 });
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.44), chassisMat);
+    body.position.set(0, 0.04, 0.12);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.24, 10), darkMetal);
+    drum.rotation.x = Math.PI * 0.5;
+    drum.position.set(0, 0.05, 0.34);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), coreMat);
+    core.position.set(0, 0.05, 0.49);
+    const coreRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.014, 6, 14), emberMat);
+    coreRing.position.set(0, 0.05, 0.46);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.16, 0.08), darkMetal);
+    grip.position.set(0, -0.09, -0.02);
+    grip.rotation.x = 0.26;
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.13, 0.22), darkMetal);
+    stock.position.set(0, 0.01, -0.18);
+    // 3 angled manipulator claw prongs framing the glowing energy core
+    for (let k = 0; k < 3; k++) {
+      const ang = (k / 3) * Math.PI * 2 + Math.PI * 0.16;
+      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.032, 0.26), steelMat);
+      prong.position.set(Math.cos(ang) * 0.105, 0.05 + Math.sin(ang) * 0.105, 0.54);
+      prong.rotation.y = -Math.cos(ang) * 0.24;
+      prong.rotation.x = Math.sin(ang) * 0.24;
+      g.add(prong);
+    }
+    g.add(body, drum, core, coreRing, grip, stock);
   } else {
     // Splatoon Splat Charger-style Long Sniper Rifle with vivid magenta/white chassis!
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd946ef, roughness: 0.22, metalness: 0.14 });
@@ -486,34 +517,63 @@ function createWeaponStreamVisual() {
   const coreFlame = new THREE.Mesh(coreFlameGeom, coreFlameMat);
   flameGroup.add(outerFlame, coreFlame);
 
-  // Watergun hydro-jet beam
+  // Handheld Watergun thin squirt stream
   const waterGroup = new THREE.Group();
-  const outerWaterGeom = new THREE.CylinderGeometry(0.17, 0.045, 1.0, 12, 1, true);
+  const outerWaterGeom = new THREE.CylinderGeometry(0.065, 0.022, 1.0, 10, 1, true);
   outerWaterGeom.rotateX(Math.PI * 0.5);
   outerWaterGeom.translate(0, 0, 0.5);
   const outerWaterMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.52,
+    opacity: 0.46,
     side: THREE.DoubleSide,
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
   const outerWater = new THREE.Mesh(outerWaterGeom, outerWaterMat);
 
-  const coreWaterGeom = new THREE.CylinderGeometry(0.065, 0.025, 1.0, 10, 1, true);
+  const coreWaterGeom = new THREE.CylinderGeometry(0.028, 0.012, 1.0, 8, 1, true);
   coreWaterGeom.rotateX(Math.PI * 0.5);
   coreWaterGeom.translate(0, 0, 0.5);
   const coreWaterMat = new THREE.MeshBasicMaterial({
     color: 0xe0f2fe,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.82,
     side: THREE.DoubleSide,
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
   const coreWater = new THREE.Mesh(coreWaterGeom, coreWaterMat);
   waterGroup.add(outerWater, coreWater);
+
+  // Gravity Gun tractor beam + floating held object preview
+  const gravityGroup = new THREE.Group();
+  const gravBeamGeom = new THREE.CylinderGeometry(0.14, 0.035, 1.0, 10, 1, true);
+  gravBeamGeom.rotateX(Math.PI * 0.5);
+  gravBeamGeom.translate(0, 0, 0.5);
+  const gravBeamMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.48,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const gravBeam = new THREE.Mesh(gravBeamGeom, gravBeamMat);
+  const gravCoreGeom = new THREE.CylinderGeometry(0.045, 0.015, 1.0, 8, 1, true);
+  gravCoreGeom.rotateX(Math.PI * 0.5);
+  gravCoreGeom.translate(0, 0, 0.5);
+  const gravCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const gravCore = new THREE.Mesh(gravCoreGeom, gravCoreMat);
+  const gravPropHolder = new THREE.Group();
+  gravityGroup.add(gravBeam, gravCore, gravPropHolder);
 
   // Sniper aiming laser sight
   const laserGeom = new THREE.CylinderGeometry(0.012, 0.012, 1.0, 6, 1, true);
@@ -528,7 +588,7 @@ function createWeaponStreamVisual() {
   });
   const laserBeam = new THREE.Mesh(laserGeom, laserMat);
 
-  root.add(flameGroup, waterGroup, laserBeam);
+  root.add(flameGroup, waterGroup, gravityGroup, laserBeam);
   root.traverse((c) => {
     c.userData.noRaycast = true;
   });
@@ -537,11 +597,18 @@ function createWeaponStreamVisual() {
     root,
     flameGroup,
     waterGroup,
+    gravityGroup,
+    gravBeam,
+    gravCore,
+    gravPropHolder,
+    gravPropKey: null,
     laserBeam,
     outerFlameMat,
     coreFlameMat,
     outerWaterMat,
     coreWaterMat,
+    gravBeamMat,
+    gravCoreMat,
     laserMat
   };
 }
@@ -1304,17 +1371,22 @@ export class DeathmatchVisualManager {
         const wType = f.weapon?.type;
         const isStream = f.firingWeapon && (wType === 'flamethrower' || wType === 'watergun');
         const isLaser = f.firingWeapon && f.aimingLaser && wType === 'sniper_rifle';
-        if (isStream || isLaser) {
-          const dx = f.weaponAimX - f.weaponNozzleX;
-          const dy = f.weaponAimY - f.weaponNozzleY;
-          const dz = f.weaponAimZ - f.weaponNozzleZ;
+        const isGravity = Boolean(f.gravityHeld && wType === 'gravity_gun');
+        if (isStream || isLaser || isGravity) {
+          const aimX = isGravity ? f.gravityHeld.x : f.weaponAimX;
+          const aimY = isGravity ? f.gravityHeld.y : f.weaponAimY;
+          const aimZ = isGravity ? f.gravityHeld.z : f.weaponAimZ;
+          const dx = aimX - f.weaponNozzleX;
+          const dy = aimY - f.weaponNozzleY;
+          const dz = aimZ - f.weaponNozzleZ;
           const len = Math.max(0.35, Math.hypot(dx, dy, dz));
 
           stream.root.visible = true;
           stream.root.position.set(f.weaponNozzleX, f.weaponNozzleY, f.weaponNozzleZ);
-          stream.root.lookAt(f.weaponAimX, f.weaponAimY, f.weaponAimZ);
+          stream.root.lookAt(aimX, aimY, aimZ);
           stream.flameGroup.visible = wType === 'flamethrower';
           stream.waterGroup.visible = wType === 'watergun';
+          stream.gravityGroup.visible = isGravity;
           stream.laserBeam.visible = isLaser;
 
           if (wType === 'flamethrower') {
@@ -1326,6 +1398,23 @@ export class DeathmatchVisualManager {
             const pulse = 0.92 + Math.sin(elapsed * 36 + i * 1.7) * 0.12;
             stream.waterGroup.scale.set(pulse, pulse, len);
             stream.outerWaterMat.opacity = 0.45 + Math.sin(elapsed * 44 + i) * 0.1;
+          } else if (isGravity) {
+            const pulse = 0.9 + Math.sin(elapsed * 28 + i) * 0.16;
+            stream.gravBeam.scale.set(pulse, pulse, len);
+            stream.gravCore.scale.set(pulse * 0.9, pulse * 0.9, len);
+            stream.gravBeamMat.opacity = 0.42 + Math.sin(elapsed * 32 + i) * 0.12;
+            stream.gravCoreMat.opacity = 0.68 + Math.cos(elapsed * 38 + i) * 0.14;
+            const gh = f.gravityHeld;
+            const gKey = `${gh.propId}:${gh.propKind}:${gh.explosive}:${gh.burning}`;
+            if (gKey !== stream.gravPropKey) {
+              while (stream.gravPropHolder.children.length > 0) {
+                stream.gravPropHolder.remove(stream.gravPropHolder.children[0]);
+              }
+              stream.gravPropKey = gKey;
+              stream.gravPropHolder.add(createPropPreviewMesh(gh.propKind, gh.explosive, gh.burning));
+            }
+            stream.gravPropHolder.position.set(0, 0, len);
+            stream.gravPropHolder.rotation.set(elapsed * 2.4, elapsed * 3.1, 0);
           } else if (isLaser) {
             stream.laserBeam.scale.set(1, 1, len);
             stream.laserMat.opacity = 0.55 + Math.sin(elapsed * 40 + i) * 0.25;
