@@ -914,7 +914,15 @@ function createEntryDoor(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
   const glass = new THREE.Mesh(new THREE.PlaneGeometry(glassW, glassH), getSharedGlassMaterial());
   glass.position.set(0, stileY, 0);
 
-  g.add(frameMesh, leafMesh, handleMesh, glass);
+  // Hinged door leaf pivot at left jamb so door swings smoothly open & shut on real hinges!
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(-leafW * 0.5, 0, 0);
+  leafMesh.position.x = leafW * 0.5;
+  handleMesh.position.x = leafW * 0.5;
+  glass.position.x = leafW * 0.5;
+  doorPivot.add(leafMesh, handleMesh, glass);
+
+  g.add(frameMesh, doorPivot);
   scene.add(g);
 
   const winObj = {
@@ -924,6 +932,10 @@ function createEntryDoor(scene, x, y, z, floor, houseIndex = 0, opts = {}) {
     wallSide: opts.wallSide ?? 'front',
     outwardDir: opts.outwardDir ?? { x: 0, y: 0.15, z: 1 },
     group: g,
+    doorPivot,
+    doorAngle: 0,
+    doorTargetAngle: 0,
+    doorHoldTimer: 0,
     glass,
     broken: false
   };

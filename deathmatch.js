@@ -713,6 +713,9 @@ export function createFighter(config, spawn = {}) {
     slideSpeed: 0,
     vaultCooldown: 0,
     vaultData: null,
+    insideHouseIndex: null,
+    doorCooldown: 0,
+    doorTraverse: null,
 
     targetFighterId: null,
     grabbedBy: null,
@@ -1082,7 +1085,8 @@ export function setDeathmatchPlayerInput(match, patch = {}) {
 
 /**
  * Checks whether a fighter is near one of the 4 neighborhood houses' front doors
- * (either outside to enter, or inside on floor 1 to exit) when pressing [E].
+ * (either outside to enter, or inside on floor 1 to exit).
+ * Front glazed entry door sits on the front porch at localX = +3.075, localZ = +2.85.
  */
 export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
   if (!fighter || fighter.state === 'ko' || fighter.vehicleId != null) return null;
@@ -1092,7 +1096,7 @@ export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
   for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
     const h = HOUSE_CONFIGS[i];
     const b = computeHouseBounds(h.offsetX, h.offsetZ);
-    const doorX = h.offsetX;
+    const doorX = h.offsetX + 3.075;
     const doorZ = b.maxZ;
     const inside =
       fighter.x >= b.minX - 0.15 &&
@@ -1102,17 +1106,19 @@ export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
 
     if (inside) {
       const dDoor = dist2D(fighter.x, fighter.z, doorX, doorZ);
-      // Generous exit range when inside ground floor so the player can always leave smoothly
-      if (dDoor <= Math.max(3.6, maxDist + 0.8)) {
+      // Generous exit range when inside ground floor so player & AI can always exit smoothly
+      if (dDoor <= Math.max(4.6, maxDist + 1.8)) {
         if (!best || dDoor < best.dist) {
           best = {
             kind: 'house_exit',
             house: h,
             houseIndex: h.index,
+            doorX,
+            doorZ,
             dist: dDoor,
             targetX: doorX,
             targetY: -0.18,
-            targetZ: b.maxZ + 1.35,
+            targetZ: b.maxZ + 1.25,
             label: `[E] Exit 🚪 ${h.name}`
           };
         }
@@ -1129,10 +1135,12 @@ export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
             kind: 'house_enter',
             house: h,
             houseIndex: h.index,
+            doorX,
+            doorZ,
             dist: effectiveDist,
             targetX: doorX,
             targetY: 0.08,
-            targetZ: b.maxZ - 1.35,
+            targetZ: b.maxZ - 1.25,
             label: `[E] Enter 🏠 ${h.name} (${h.style})`
           };
         }
@@ -1140,6 +1148,99 @@ export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
     }
   }
   return best;
+}
+
+export function startHouseDoorTraverse(fighter, doorInfo, env = {}, events = null) {
+  if (!fighter || !doorInfo) return false;
+  const entering = doorInfo.kind === 'house_enter';
+  const targetGroundY = typeof env.getGroundY === 'function'
+    ? env.getGroundY(doorInfo.targetX, doorInfo.targetY + 0.5, doorInfo.targetZ)
+    : doorInfo.targetY;
+  const endY = Math.max(doorInfo.targetY, targetGroundY);
+  const dx = doorInfo.targetX - fighter.x;
+  const dz = doorInfo.targetZ - fighter.z;
+
+  fighter.state = 'door_traverse';
+  fighter.stateTimer = 0;
+  fighter.vx = 0;
+  fighter.vy = 0;
+  fighter.vz = 0;
+  fighter.grounded = true;
+  fighter.crouching = false;
+  fighter.firingWeapon = false;
+  fighter.aimingLaser = false;
+  fighter.doorCooldown = 1.45;
+  fighter.insideHouseIndex = entering ? doorInfo.houseIndex : null;
+  if (Math.hypot(dx, dz) > 0.05) {
+    fighter.yaw = Math.atan2(dx, dz);
+  }
+  fighter.doorTraverse = {
+    action: entering ? 'enter' : 'exit',
+    houseIndex: doorInfo.houseIndex,
+    houseName: doorInfo.house.name,
+    startX: fighter.x,
+    startY: fighter.y,
+    startZ: fighter.z,
+    midX: doorInfo.doorX,
+    midZ: doorInfo.doorZ,
+    endX: doorInfo.targetX,
+    endY,
+    endZ: doorInfo.targetZ,
+    elapsed: 0,
+    duration: 0.38
+  };
+  fighter.actionLabel = entering
+    ? `🚪 ENTERING ${doorInfo.house.name.toUpperCase()}`
+    : `🚪 EXITING ${doorInfo.house.name.toUpperCase()}`;
+
+  if (events) {
+    events.push({
+      type: 'house_door',
+      action: entering ? 'enter' : 'exit',
+      fighterId: fighter.id,
+      houseIndex: doorInfo.houseIndex,
+      houseName: doorInfo.house.name,
+      x: doorInfo.doorX,
+      y: endY,
+      z: doorInfo.doorZ
+    });
+  }
+  return true;
+}
+
+export function stepFighterDoorTraverse(fighter, dt) {
+  const tr = fighter.doorTraverse;
+  if (!tr) {
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+    return false;
+  }
+  tr.elapsed += dt;
+  const t = clamp(tr.elapsed / tr.duration, 0, 1);
+  // Smooth S-curve walk from start -> doorway center -> interior/exterior target
+  const s = t * t * (3 - 2 * t);
+  const omt = 1 - s;
+  fighter.x = omt * omt * tr.startX + 2 * omt * s * tr.midX + s * s * tr.endX;
+  fighter.z = omt * omt * tr.startZ + 2 * omt * s * tr.midZ + s * s * tr.endZ;
+  fighter.y = tr.startY + (tr.endY - tr.startY) * s;
+  fighter.vx = 0;
+  fighter.vy = 0;
+  fighter.vz = 0;
+  fighter.grounded = true;
+  fighter.animPhase = (fighter.animPhase || 0) + dt * 9.5;
+  fighter.actionLabel = tr.action === 'enter'
+    ? `🚪 ENTERING ${tr.houseName.toUpperCase()}`
+    : `🚪 EXITING ${tr.houseName.toUpperCase()}`;
+
+  if (t >= 1) {
+    fighter.x = tr.endX;
+    fighter.y = tr.endY;
+    fighter.z = tr.endZ;
+    fighter.doorTraverse = null;
+    fighter.state = 'approach';
+    fighter.stateTimer = 0;
+  }
+  return true;
 }
 
 /**
@@ -5324,6 +5425,12 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
     return true;
   }
 
+  // Player-controlled smooth doorway enter/exit walk (while 3D hinged door swings open/shut)
+  if (f.state === 'door_traverse') {
+    stepFighterDoorTraverse(f, dt);
+    return true;
+  }
+
   // Normal Player Locomotion (WASD + Sprint + Crouch + Slope Slide + Vault/Mantle + Jump)
   const moveF = clamp(inp.moveForward || 0, -1, 1);
   const moveR = clamp(inp.moveRight || 0, -1, 1);
@@ -5525,31 +5632,7 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
       });
       return false;
     } else if (nearby && (nearby.kind === 'house_enter' || nearby.kind === 'house_exit')) {
-      const entering = nearby.kind === 'house_enter';
-      const groundY = typeof env.getGroundY === 'function'
-        ? env.getGroundY(nearby.targetX, nearby.targetY + 0.5, nearby.targetZ)
-        : nearby.targetY;
-      f.x = nearby.targetX;
-      f.y = Math.max(nearby.targetY, groundY);
-      f.z = nearby.targetZ;
-      f.vx = 0;
-      f.vy = 0;
-      f.vz = 0;
-      f.grounded = true;
-      f.state = 'approach';
-      f.stateTimer = 0;
-      f.insideHouseIndex = entering ? nearby.houseIndex : null;
-      f.actionLabel = entering ? `🏠 INSIDE ${nearby.house.name.toUpperCase()}` : `🚪 EXITED ${nearby.house.name.toUpperCase()}`;
-      events.push({
-        type: 'house_door',
-        action: entering ? 'enter' : 'exit',
-        fighterId: f.id,
-        houseIndex: nearby.houseIndex,
-        houseName: nearby.house.name,
-        x: f.x,
-        y: f.y,
-        z: f.z
-      });
+      startHouseDoorTraverse(f, nearby, env, events);
       return true;
     }
   }
@@ -6083,6 +6166,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.repositionCooldown = Math.max(0, (f.repositionCooldown || 0) - dt);
     f.slideCooldown = Math.max(0, (f.slideCooldown || 0) - dt);
     f.vaultCooldown = Math.max(0, (f.vaultCooldown || 0) - dt);
+    f.doorCooldown = Math.max(0, (f.doorCooldown || 0) - dt);
     f.inCover = false;
     f.crouching = f.state === 'sliding';
     f.stamina = Math.min(f.maxStamina, f.stamina + 14.5 * dt);
@@ -6099,9 +6183,33 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     } else if (f.state === 'vaulting') {
       stepFighterVault(f, dt);
       continue;
+    } else if (f.state === 'door_traverse') {
+      stepFighterDoorTraverse(f, dt);
+      continue;
     } else if (f.state === 'sliding') {
       stepFighterSlide(f, dt, env, { crouchHeld: true, jumpPressed: false });
     } else {
+      // AI House Door Interaction: open & enter houses for cover/chasing, or exit when target is outside / house is burning!
+      if (f.grounded && f.doorCooldown <= 0 && !f.heldProp && !f.gravityHeld && !f.firingWeapon && f.vehicleId == null && f.state !== 'ko' && f.state !== 'grabbed' && f.state !== 'grappling') {
+        const aiDoor = findNearbyHouseDoor(f, 1.9);
+        if (aiDoor && aiDoor.dist <= 1.9) {
+          const wantEnter = aiDoor.kind === 'house_enter' && (
+            (opp && opp.insideHouseIndex === aiDoor.houseIndex) ||
+            f.underFireTimer > 0.25 ||
+            f.hp < 70 ||
+            f.state === 'seek_cover'
+          );
+          const wantExit = aiDoor.kind === 'house_exit' && (
+            f.inFire ||
+            f.burnTimer > 0.25 ||
+            (opp && opp.insideHouseIndex !== aiDoor.houseIndex)
+          );
+          if (wantEnter || wantExit) {
+            startHouseDoorTraverse(f, aiDoor, env, events);
+            continue;
+          }
+        }
+      }
     if (!opp) {
       f.vx *= Math.exp(-6 * dt);
       f.vz *= Math.exp(-6 * dt);

@@ -3333,6 +3333,44 @@ function raycastTornadoPoint(clientX, clientY) {
   return null;
 }
 
+function triggerHouseDoorSwing(houseIndex) {
+  const house = houses[houseIndex];
+  if (!house || !Array.isArray(house.windows)) return;
+  for (let i = 0; i < house.windows.length; i++) {
+    const win = house.windows[i];
+    if (!win || !win.isDoor || !win.doorPivot || win.fallen) continue;
+    // +1.82 rad (+104 deg) swings the left-hinged front door cleanly inward into the foyer
+    win.doorTargetAngle = 1.82;
+    win.doorHoldTimer = 0.85;
+  }
+}
+
+function stepHouseDoorAnimations(dt) {
+  if (dt <= 0) return;
+  for (let hi = 0; hi < houses.length; hi++) {
+    const house = houses[hi];
+    if (!house || !Array.isArray(house.windows)) continue;
+    for (let i = 0; i < house.windows.length; i++) {
+      const win = house.windows[i];
+      if (!win || !win.isDoor || !win.doorPivot || win.fallen) continue;
+      if ((win.doorHoldTimer || 0) > 0) {
+        win.doorHoldTimer = Math.max(0, win.doorHoldTimer - dt);
+        if (win.doorHoldTimer === 0 && (win.doorTargetAngle || 0) !== 0) {
+          win.doorTargetAngle = 0;
+          audio.playDebrisImpact(0.16, 'wood');
+        }
+      }
+      const cur = win.doorAngle || 0;
+      const target = win.doorTargetAngle || 0;
+      if (Math.abs(target - cur) > 0.002) {
+        const next = cur + (target - cur) * Math.min(1, dt * 11.5);
+        win.doorAngle = Math.abs(target - next) < 0.002 ? target : next;
+        win.doorPivot.rotation.y = win.doorAngle;
+      }
+    }
+  }
+}
+
 function setCutaway(enabled) {
   cutawayEnabled = Boolean(enabled);
   const btn = document.getElementById('btn-cutaway');
@@ -4713,6 +4751,7 @@ function handleDeathmatchEvents(events) {
       }
       audio.playDebrisImpact(0.28, 'metal');
     } else if (ev.type === 'house_door') {
+      triggerHouseDoorSwing(ev.houseIndex);
       audio.playDebrisImpact(0.35, 'wood');
       if (playerId != null && playerId === ev.fighterId) {
         if (ev.action === 'enter') {
@@ -5177,6 +5216,7 @@ function stepDeathmatchMode(dt, elapsed) {
     return;
   }
 
+  stepHouseDoorAnimations(dt);
   dmVisuals.sync(activeDeathmatch, elapsed, dt);
   syncDeathmatchHud(false);
 

@@ -3781,7 +3781,7 @@ test('Apex/Titanfall movement tech: Momentum Slope Slide (downhill boost & slide
   assert.ok(f0.y >= 1.35, `Fighter should mantle onto top of 1.4m wall, got y=${f0.y.toFixed(2)}`);
 });
 
-test('Pressing [E] enters and exits neighborhood houses and menu includes Natural Disasters toggle', () => {
+test('Pressing [E] animates entering/exiting houses, AI players use doors, and menu includes Natural Disasters toggle', () => {
   const dm = createDeathmatchState({ fighterCount: 2, groundY: -0.18, weapons: [], fireHazards: [] });
   joinDeathmatchAsFighter(dm, 0);
   const f0 = dm.fighters[0];
@@ -3789,28 +3789,44 @@ test('Pressing [E] enters and exits neighborhood houses and menu includes Natura
   f1.x = 50; f1.y = 0; f1.z = 50;
   const flatEnv = { getGroundY: () => -0.18, obstacles: [], props: [] };
 
-  // 1. Standing right outside House 1 front door (offsetX=0, front wall z=+2.9)
-  f0.x = 0; f0.y = -0.18; f0.z = 4.1; f0.grounded = true;
+  // 1. Standing right outside House 1 front entry door (offsetX=0, door at x=+3.075, z=+2.9)
+  f0.x = 3.075; f0.y = -0.18; f0.z = 4.1; f0.grounded = true;
   const promptIn = findNearbyPlayerInteractable(dm, f0, flatEnv, 2.35);
   assert.ok(promptIn && promptIn.kind === 'house_enter' && promptIn.houseIndex === 0, 'Should prompt to enter House 1 when outside its front door');
 
   setDeathmatchPlayerInput(dm, { interactPressed: true });
   const enterEvs = stepDeathmatch(dm, 0.03, flatEnv);
   assert.ok(enterEvs.some((e) => e.type === 'house_door' && e.action === 'enter' && e.houseIndex === 0), 'Pressing [E] should emit house_door enter event');
+  assert.equal(f0.state, 'door_traverse', 'Player should play smooth door_traverse walk-through animation');
   assert.equal(f0.insideHouseIndex, 0, 'Player should be marked inside House 1');
+
+  // Complete the 0.38s door walk-through animation
+  for (let i = 0; i < 15; i++) {
+    stepDeathmatch(dm, 0.03, flatEnv);
+  }
+  assert.notEqual(f0.state, 'door_traverse', 'Door traverse should complete smoothly');
   assert.ok(f0.z < 2.9 && f0.z > -2.9, `Player should step inside House 1 footprint, got z=${f0.z.toFixed(2)}`);
 
-  // 2. Standing inside House 1 near the front door -> [E] exits back outside
+  // 2. AI fighter chasing player inside House 1 opens the door and enters too!
+  f1.x = 3.075; f1.y = -0.18; f1.z = 4.0; f1.grounded = true; f1.doorCooldown = 0; f1.state = 'approach';
+  const aiDoorEvs = stepDeathmatch(dm, 0.03, flatEnv);
+  assert.ok(aiDoorEvs.some((e) => e.type === 'house_door' && e.fighterId === f1.id && e.action === 'enter' && e.houseIndex === 0), 'AI fighter should open the door and enter House 1 to chase target inside');
+  assert.equal(f1.state, 'door_traverse', 'AI fighter should use smooth door_traverse animation');
+
+  // 3. Standing inside House 1 near the front door -> [E] exits back outside
   const promptOut = findNearbyPlayerInteractable(dm, f0, flatEnv, 2.35);
   assert.ok(promptOut && promptOut.kind === 'house_exit' && promptOut.houseIndex === 0, 'Should prompt to exit House 1 when inside near the door');
 
   setDeathmatchPlayerInput(dm, { interactPressed: true });
   const exitEvs = stepDeathmatch(dm, 0.03, flatEnv);
   assert.ok(exitEvs.some((e) => e.type === 'house_door' && e.action === 'exit' && e.houseIndex === 0), 'Pressing [E] should emit house_door exit event');
+  for (let i = 0; i < 15; i++) {
+    stepDeathmatch(dm, 0.03, flatEnv);
+  }
   assert.equal(f0.insideHouseIndex, null, 'Player should no longer be inside a house');
   assert.ok(f0.z > 2.9, `Player should step back outside House 1, got z=${f0.z.toFixed(2)}`);
 
-  // 3. Natural Disasters menu toggle exists in index.html & disables MatchEventDirector
+  // 4. Natural Disasters menu toggle exists in index.html & disables MatchEventDirector
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="btn-disasters-toggle"'), 'index.html should contain Natural Disasters toggle button');
   const dir = new MatchEventDirector({ enabled: false, firstEventDelay: 1, warningLead: 0.5 });

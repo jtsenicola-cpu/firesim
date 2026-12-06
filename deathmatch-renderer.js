@@ -899,6 +899,25 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
     rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     rig.leftLeg.hip.rotation.set(-0.18, 0, -0.15);
     rig.rightLeg.hip.rotation.set(0.18, 0, 0.15);
+  } else if (st === 'door_traverse') {
+    // Quick reach-for-door-handle & step-through doorway animation!
+    const dtProg = fighter.doorTraverse
+      ? Math.min(1, (fighter.doorTraverse.elapsed || 0) / (fighter.doorTraverse.duration || 0.38))
+      : 0.5;
+    const reach = Math.sin(dtProg * Math.PI);
+    const stride = Math.sin(p) * 0.55;
+    rig.bodyPivot.position.y = 0.92 + Math.abs(Math.cos(p)) * 0.04;
+    rig.torsoPivot.rotation.set(0.12 * reach, -0.22 * reach, 0);
+    rig.headPivot.rotation.set(0, 0.14 * reach, 0);
+    // Right hand reaches forward to push/pull door handle while left arm guards
+    rig.rightArm.shoulder.rotation.set(-1.35 * reach - 0.35, -0.15, 0.12);
+    rig.rightArm.elbow.rotation.set(-0.35 - 0.35 * (1 - reach), 0, 0);
+    rig.leftArm.shoulder.rotation.set(-0.75 + stride * 0.3, 0.15, -0.22);
+    rig.leftArm.elbow.rotation.set(-0.95, 0, 0);
+    rig.leftLeg.hip.rotation.set(stride, 0, -0.08);
+    rig.rightLeg.hip.rotation.set(-stride, 0, 0.08);
+    rig.leftLeg.knee.rotation.set(Math.max(0.12, -stride * 0.8), 0, 0);
+    rig.rightLeg.knee.rotation.set(Math.max(0.12, stride * 0.8), 0, 0);
   } else if (st === 'sliding') {
     // Apex Legends / Titanfall low momentum slide: leaned-back torso, front leg extended, rear knee tucked, weapon leveled!
     rig.bodyPivot.position.y = 0.44;
