@@ -1080,7 +1080,69 @@ export function setDeathmatchPlayerInput(match, patch = {}) {
 }
 
 /**
- * Finds the closest nearby ground weapon or throwable prop for the player interact prompt ([E]).
+ * Checks whether a fighter is near one of the 4 neighborhood houses' front doors
+ * (either outside to enter, or inside on floor 1 to exit) when pressing [E].
+ */
+export function findNearbyHouseDoor(fighter, maxDist = 2.8) {
+  if (!fighter || fighter.state === 'ko' || fighter.vehicleId != null) return null;
+  if ((fighter.y ?? 0) > 2.3) return null;
+
+  let best = null;
+  for (let i = 0; i < HOUSE_CONFIGS.length; i++) {
+    const h = HOUSE_CONFIGS[i];
+    const b = computeHouseBounds(h.offsetX, h.offsetZ);
+    const doorX = h.offsetX;
+    const doorZ = b.maxZ;
+    const inside =
+      fighter.x >= b.minX - 0.15 &&
+      fighter.x <= b.maxX + 0.15 &&
+      fighter.z >= b.minZ - 0.15 &&
+      fighter.z <= b.maxZ + 0.15;
+
+    if (inside) {
+      const dDoor = dist2D(fighter.x, fighter.z, doorX, doorZ);
+      // Generous exit range when inside ground floor so the player can always leave smoothly
+      if (dDoor <= Math.max(3.6, maxDist + 0.8)) {
+        if (!best || dDoor < best.dist) {
+          best = {
+            kind: 'house_exit',
+            house: h,
+            houseIndex: h.index,
+            dist: dDoor,
+            targetX: doorX,
+            targetY: -0.18,
+            targetZ: b.maxZ + 1.35,
+            label: `[E] Exit 🚪 ${h.name}`
+          };
+        }
+      }
+    } else {
+      const clampedX = clamp(fighter.x, b.minX, b.maxX);
+      const clampedZ = clamp(fighter.z, b.minZ, b.maxZ);
+      const distToWall = dist2D(fighter.x, fighter.z, clampedX, clampedZ);
+      const distToDoor = dist2D(fighter.x, fighter.z, doorX, doorZ);
+      const effectiveDist = Math.min(distToDoor, distToWall + 0.35);
+      if (distToDoor <= maxDist || distToWall <= 1.65) {
+        if (!best || effectiveDist < best.dist) {
+          best = {
+            kind: 'house_enter',
+            house: h,
+            houseIndex: h.index,
+            dist: effectiveDist,
+            targetX: doorX,
+            targetY: 0.08,
+            targetZ: b.maxZ - 1.35,
+            label: `[E] Enter 🏠 ${h.name} (${h.style})`
+          };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Finds the closest nearby vehicle, ground weapon, throwable prop, or house door for the player interact prompt ([E]).
  */
 export function findNearbyPlayerInteractable(match, fighter, env = {}, maxDist = 2.25) {
   if (!match || !fighter || fighter.state === 'ko') return null;
@@ -1164,6 +1226,8 @@ export function findNearbyPlayerInteractable(match, fighter, env = {}, maxDist =
       };
     }
   }
+  const houseDoor = findNearbyHouseDoor(fighter, Math.max(2.8, maxDist + 0.45));
+  if (houseDoor) return houseDoor;
   return null;
 }
 
@@ -5459,6 +5523,33 @@ function stepPlayerFighter(match, f, nearestOpp, dt, env, events) {
         ref: f.heldProp.ref
       });
       return false;
+    } else if (nearby && (nearby.kind === 'house_enter' || nearby.kind === 'house_exit')) {
+      const entering = nearby.kind === 'house_enter';
+      const groundY = typeof env.getGroundY === 'function'
+        ? env.getGroundY(nearby.targetX, nearby.targetY + 0.5, nearby.targetZ)
+        : nearby.targetY;
+      f.x = nearby.targetX;
+      f.y = Math.max(nearby.targetY, groundY);
+      f.z = nearby.targetZ;
+      f.vx = 0;
+      f.vy = 0;
+      f.vz = 0;
+      f.grounded = true;
+      f.state = 'approach';
+      f.stateTimer = 0;
+      f.insideHouseIndex = entering ? nearby.houseIndex : null;
+      f.actionLabel = entering ? `🏠 INSIDE ${nearby.house.name.toUpperCase()}` : `🚪 EXITED ${nearby.house.name.toUpperCase()}`;
+      events.push({
+        type: 'house_door',
+        action: entering ? 'enter' : 'exit',
+        fighterId: f.id,
+        houseIndex: nearby.houseIndex,
+        houseName: nearby.house.name,
+        x: f.x,
+        y: f.y,
+        z: f.z
+      });
+      return true;
     }
   }
 

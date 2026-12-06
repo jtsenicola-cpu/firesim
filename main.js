@@ -2770,6 +2770,8 @@ function spawnParticle(type, pos, vel, floor, scale = 0.55, intensity = 1.0, hou
 // Tool State & Multi-Touch Input
 let tool = 'ignite';
 let cutawayEnabled = false;
+let autoCutawayForHouse = false;
+let naturalDisastersEnabled = true;
 let isPointerDown = false;
 let hoseHoldTime = 0;
 let lastPointerClientX = 0;
@@ -2989,6 +2991,10 @@ function disposeTornadoVisual(tornado) {
 }
 
 function spawnTornadoAt(x, z, options = {}) {
+  if (!naturalDisastersEnabled) {
+    showDisasterHint('🚫 Natural Disasters are OFF — enable in top menu', 2000);
+    return null;
+  }
   // Clamp click target to reasonable stage footprint so tornadoes never spawn miles away at horizon
   const clampedX = Math.max(-28, Math.min(60, x));
   const clampedZ = Math.max(-24, Math.min(24, z));
@@ -3051,6 +3057,10 @@ floodWaveMesh.userData.noRaycast = true;
 scene.add(floodWaveMesh);
 
 function triggerFlashFlood(options = {}) {
+  if (!naturalDisastersEnabled) {
+    showDisasterHint('🚫 Natural Disasters are OFF — enable in top menu', 2000);
+    return null;
+  }
   audio.unlock();
   const wasActive = Boolean(activeFlashFlood && activeFlashFlood.active);
   if (wasActive) {
@@ -3112,6 +3122,10 @@ function restoreEarthquakeBlockOffsets() {
 }
 
 function triggerEarthquake(options = {}) {
+  if (!naturalDisastersEnabled) {
+    showDisasterHint('🚫 Natural Disasters are OFF — enable in top menu', 2000);
+    return null;
+  }
   audio.unlock();
   const wasActive = Boolean(activeEarthquake && activeEarthquake.active);
   if (wasActive) {
@@ -3247,6 +3261,10 @@ function spawnCraterDecal(x, y, z, radius) {
 }
 
 function spawnMeteorAt(targetX, targetZ, targetY = null, options = {}) {
+  if (!naturalDisastersEnabled) {
+    showDisasterHint('🚫 Natural Disasters are OFF — enable in top menu', 2000);
+    return null;
+  }
   audio.unlock();
   const clampedX = Math.max(-24, Math.min(56, targetX));
   const clampedZ = Math.max(-20, Math.min(20, targetZ));
@@ -3379,7 +3397,45 @@ document.getElementById('btn-meteor').onclick = () => {
   }
 };
 document.getElementById('btn-orbit').onclick = () => setTool('orbit');
-document.getElementById('btn-cutaway').onclick = () => setCutaway(!cutawayEnabled);
+document.getElementById('btn-cutaway').onclick = () => {
+  autoCutawayForHouse = false;
+  setCutaway(!cutawayEnabled);
+};
+
+function setNaturalDisastersEnabled(enabled) {
+  naturalDisastersEnabled = Boolean(enabled);
+  matchEventDirector.enabled = naturalDisastersEnabled;
+  const btn = document.getElementById('btn-disasters-toggle');
+  if (btn) {
+    btn.classList.toggle('active', naturalDisastersEnabled);
+    btn.setAttribute('aria-pressed', naturalDisastersEnabled ? 'true' : 'false');
+    const lbl = btn.querySelector('.btn-label');
+    if (lbl) lbl.textContent = naturalDisastersEnabled ? 'Disasters: ON' : 'Disasters: OFF';
+  }
+  const bar = document.getElementById('disaster-bar');
+  if (bar) {
+    bar.style.opacity = naturalDisastersEnabled ? '' : '0.42';
+    bar.style.pointerEvents = naturalDisastersEnabled ? '' : 'none';
+  }
+  if (!naturalDisastersEnabled) {
+    matchEventDirector.reset();
+    clearAllTornadoes();
+    clearFlashFlood();
+    clearEarthquake();
+    clearAllMeteors();
+    if (tool === 'tornado' || tool === 'meteor') {
+      setTool('ignite');
+    }
+    showDisasterHint('🚫 Natural Disasters: OFF', 2000);
+  } else {
+    showDisasterHint('🌪️ Natural Disasters: ON', 2000);
+  }
+}
+
+const disastersToggleBtn = document.getElementById('btn-disasters-toggle');
+if (disastersToggleBtn) {
+  disastersToggleBtn.onclick = () => setNaturalDisastersEnabled(!naturalDisastersEnabled);
+}
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
   if (gameMode === GAME_MODES.DEATHMATCH) {
@@ -4656,6 +4712,23 @@ function handleDeathmatchEvents(events) {
         addCameraShake(0.07);
       }
       audio.playDebrisImpact(0.28, 'metal');
+    } else if (ev.type === 'house_door') {
+      audio.playDebrisImpact(0.35, 'wood');
+      if (playerId != null && playerId === ev.fighterId) {
+        if (ev.action === 'enter') {
+          if (!cutawayEnabled) {
+            autoCutawayForHouse = true;
+            setCutaway(true);
+          }
+          showDisasterHint(`🏠 Entered ${ev.houseName} — press [E] at the door to exit`, 2400);
+        } else {
+          if (autoCutawayForHouse) {
+            autoCutawayForHouse = false;
+            setCutaway(false);
+          }
+          showDisasterHint(`🚪 Exited ${ev.houseName}`, 1600);
+        }
+      }
     } else if (ev.type === 'fire_ignite') {
       const pt = new THREE.Vector3(ev.x, ev.y, ev.z);
       for (let k = 0; k < 10; k++) {
@@ -9286,6 +9359,11 @@ window.__firesim = {
   clearEarthquake() {
     clearEarthquake();
     composer.render();
+  },
+  setNaturalDisastersEnabled(enabled) {
+    setNaturalDisastersEnabled(enabled);
+    composer.render();
+    return naturalDisastersEnabled;
   },
   spawnMeteor(x = 0, z = 0, y = null, options = {}) {
     const m = spawnMeteorAt(x, z, y, options);
