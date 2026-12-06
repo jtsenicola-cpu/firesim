@@ -862,7 +862,8 @@ export function createDeathmatchState(options = {}) {
       x: p.x,
       y: vy,
       z: p.z,
-      yaw: p.rotY || 0
+      // Jeepney/Tricycle mesh nose is +X at rotY=0, so physics forward (+Z) starts at p.yaw + PI/2
+      yaw: (p.yaw ?? p.rotY ?? 0) + Math.PI * 0.5
     }));
   }
 

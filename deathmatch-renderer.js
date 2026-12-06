@@ -771,11 +771,27 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
   const hasWeapon = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
   const wType = hasWeapon ? fighter.weapon.type : null;
 
+  rig.root.visible = true;
+
   if (st === 'driving') {
-    rig.root.visible = false;
+    // Seated driver pose visibly gripping the steering wheel inside the Jeepney/Tricycle cabin
+    rig.groundRing.visible = false;
+    rig.weaponAnchor.visible = false;
+    rig.bodyPivot.position.set(0, 0.72, 0.25);
+    rig.bodyPivot.rotation.set(0, 0, 0);
+    rig.torsoPivot.rotation.set(0.14, 0, 0);
+    rig.headPivot.rotation.set(-0.08, 0, 0);
+    rig.leftArm.shoulder.rotation.set(-1.18, 0.16, -0.18);
+    rig.leftArm.elbow.rotation.set(-0.55, 0, 0);
+    rig.rightArm.shoulder.rotation.set(-1.18, -0.16, 0.18);
+    rig.rightArm.elbow.rotation.set(-0.55, 0, 0);
+    rig.leftLeg.hip.rotation.set(-1.35, 0, -0.14);
+    rig.leftLeg.knee.rotation.set(1.25, 0, 0);
+    rig.rightLeg.hip.rotation.set(-1.35, 0, 0.14);
+    rig.rightLeg.knee.rotation.set(1.25, 0, 0);
+    as.initialized = true;
     return;
   }
-  rig.root.visible = true;
 
   const isRagdolling = Boolean(fighter.ragdoll && (st === 'ko' || st === 'airborne' || st === 'knockdown'));
   if (isRagdolling) {

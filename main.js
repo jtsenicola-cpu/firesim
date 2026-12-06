@@ -5094,10 +5094,17 @@ function stepDeathmatchMode(dt, elapsed) {
     for (let vi = 0; vi < activeDeathmatch.vehicles.length; vi++) {
       const v = activeDeathmatch.vehicles[vi];
       const vis = filipinoTown.visualsById.get(v.propId);
-      if (!vis || !vis.group || v.destroyed) continue;
+      if (!vis || !vis.rootGroup || v.destroyed) continue;
       if (v.driverId != null || v.speed > 0.02 || !v.grounded) {
-        vis.group.position.set(v.x, v.y, v.z);
-        vis.group.rotation.set(v.pitch || 0, v.yaw || 0, v.roll || 0);
+        vis.rootGroup.position.set(v.x, v.y, v.z);
+        // Jeepney & Tricycle meshes face local +X; vehicle physics forward is +Z at yaw=0
+        vis.rootGroup.rotation.set(v.roll || 0, (v.yaw || 0) - Math.PI * 0.5, -(v.pitch || 0));
+        if (vis.origPos) vis.origPos.set(v.x, v.y, v.z);
+        if (vis.origRot) vis.origRot.copy(vis.rootGroup.rotation);
+        const townObj = filipinoTownState?.byId?.get(v.propId);
+        if (townObj && !townObj.destroyed) {
+          syncDynamicTownObjectTransform(townObj, { x: v.x, y: v.y + (townObj.h ?? 1.6) * 0.5, z: v.z });
+        }
       }
     }
   }
