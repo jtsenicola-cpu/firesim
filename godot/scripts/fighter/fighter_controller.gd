@@ -1,0 +1,390 @@
+class_name FighterController
+extends CharacterBody3D
+## Unified Fighter CharacterBody3D driven solely by InputCommand (Player, AI, or future Multiplayer RPC).
+## Loads res://assets/models/soldier.glb, drives 8-way directional mocap animations, combat, doors, and respawn.
+
+@export var fighter_name: String = "Vanguard"
+@export var is_player: bool = false
+@export var accent_color: Color = Color(0.98, 0.80, 0.08)
+@export var max_hp: float = 100.0
+@export var walk_speed: float = 5.2
+@export var sprint_speed: float = 7.4
+@export var crouch_speed: float = 3.0
+@export var jump_velocity: float = 6.2
+@export var model_yaw_offset: float = PI ## Flip to 0.0 if your GLB faces -Z already
+
+const GRAVITY: float = 19.6
+const MELEE_RANGE: float = 2.35
+const MELEE_DAMAGE: float = 16.0
+const RIFLE_RANGE: float = 42.0
+const RIFLE_DAMAGE: float = 14.0
+
+var hp: float = 100.0
+var is_ko: bool = false
+var respawn_timer: float = 0.0
+var attack_cooldown: float = 0.0
+var hit_flash_timer: float = 0.0
+var _aim_yaw: float = 0.0
+var _aim_pitch: float = -0.15
+var _current_anim: String = ""
+var _anim_player: AnimationPlayer = null
+var _model_root: Node3D = null
+var _camera_pivot: Node3D = null
+var _spring_arm: SpringArm3D = null
+var _camera: Camera3D = null
+var _ai_brain: Node = null
+var _meshes: Array[MeshInstance3D] = []
+
+func _ready() -> void:
+	hp = max_hp
+	collision_layer = 2
+	collision_mask = 1 | 2
+	_setup_collider()
+	_setup_soldier_model()
+	_setup_contact_shadow()
+	if is_player:
+		_setup_player_camera()
+	else:
+		var ai_script: Script = load("res://scripts/fighter/fighter_ai.gd")
+		_ai_brain = ai_script.new()
+		_ai_brain.name = "AIBrain"
+		add_child(_ai_brain)
+	WorldSim.register_fighter(self)
+
+func _setup_collider() -> void:
+	var col := CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.36
+	cap.height = 1.76
+	col.shape = cap
+	col.position = Vector3(0.0, 0.88, 0.0)
+	add_child(col)
+
+func _setup_soldier_model() -> void:
+	_model_root = Node3D.new()
+	_model_root.name = "ModelRoot"
+	add_child(_model_root)
+
+	var packed: PackedScene = load("res://assets/models/soldier.glb")
+	if packed != null:
+		var inst: Node3D = packed.instantiate()
+		inst.rotation.y = model_yaw_offset
+		_model_root.add_child(inst)
+		_anim_player = _find_animation_player(inst)
+		_collect_meshes(inst)
+	else:
+		# Clean fallback capsule if GLB is missing
+		var fallback := MeshInstance3D.new()
+		var cm := CapsuleMesh.new()
+		cm.radius = 0.34
+		cm.height = 1.72
+		fallback.mesh = cm
+		fallback.position = Vector3(0.0, 0.86, 0.0)
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = accent_color
+		fallback.material_override = mat
+		_model_root.add_child(fallback)
+		_meshes.append(fallback)
+
+func _setup_contact_shadow() -> void:
+	# Grounded ambient contact shadow under boots (UE5 grounded feel)
+	var shadow_mesh := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.15, 1.15)
+	shadow_mesh.mesh = quad
+	shadow_mesh.rotation_degrees.x = -90.0
+	shadow_mesh.position = Vector3(0.0, 0.03, 0.0)
+	shadow_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.03, 0.05, 0.08, 0.45)
+	var grad := GradientTexture2D.new()
+	grad.fill = GradientTexture2D.FILL_RADIAL
+	grad.fill_from = Vector2(0.5, 0.5)
+	grad.fill_to = Vector2(0.5, 0.0)
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 1))
+	g.set_color(1, Color(1, 1, 1, 0))
+	grad.gradient = g
+	mat.albedo_texture = grad
+	shadow_mesh.material_override = mat
+	add_child(shadow_mesh)
+
+func _setup_player_camera() -> void:
+	_camera_pivot = Node3D.new()
+	_camera_pivot.name = "CameraPivot"
+	_camera_pivot.position = Vector3(0.0, 1.55, 0.0)
+	add_child(_camera_pivot)
+
+	_spring_arm = SpringArm3D.new()
+	_spring_arm.spring_length = 3.8
+	_spring_arm.margin = 0.25
+	_spring_arm.position = Vector3(0.55, 0.15, 0.0)
+	_camera_pivot.add_child(_spring_arm)
+
+	_camera = Camera3D.new()
+	_camera.fov = 68.0
+	_camera.current = true
+	_spring_arm.add_child(_camera)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_player:
+		return
+	if event is InputEventMouseButton and event.pressed and Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
+		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	elif event.is_action_pressed("ui_cancel"):
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	elif event.is_action_pressed("toggle_mode"):
+		WorldSim.cycle_mode()
+	elif event is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
+		_aim_yaw -= event.relative.x * 0.0028
+		_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0024, -0.85, 0.65)
+
+func _physics_process(delta: float) -> void:
+	attack_cooldown = maxf(0.0, attack_cooldown - delta)
+	if hit_flash_timer > 0.0:
+		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
+		_update_hit_flash()
+
+	if is_ko:
+		respawn_timer -= delta
+		if respawn_timer <= 0.0 and WorldSim.is_authority():
+			_respawn()
+		return
+
+	var cmd: InputCommand
+	if is_player:
+		cmd = _sample_local_player_input()
+	elif _ai_brain != null:
+		cmd = _ai_brain.compute_command(delta)
+	else:
+		cmd = InputCommand.new()
+
+	apply_command(cmd, delta)
+
+func _sample_local_player_input() -> InputCommand:
+	var cmd := InputCommand.new()
+	cmd.move_dir = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	cmd.aim_yaw = _aim_yaw
+	cmd.aim_pitch = _aim_pitch
+	cmd.sprint = Input.is_action_pressed("sprint")
+	cmd.crouch = Input.is_action_pressed("crouch")
+	cmd.jump_pressed = Input.is_action_just_pressed("jump")
+	cmd.primary_pressed = Input.is_action_just_pressed("primary_action")
+	cmd.secondary_held = Input.is_action_pressed("secondary_action")
+	cmd.interact_pressed = Input.is_action_just_pressed("interact")
+	return cmd
+
+func apply_command(cmd: InputCommand, delta: float) -> void:
+	_aim_yaw = cmd.aim_yaw
+	_aim_pitch = cmd.aim_pitch
+	if _camera_pivot != null:
+		_camera_pivot.rotation.y = _aim_yaw - rotation.y
+		_camera_pivot.rotation.x = _aim_pitch
+
+	# Build horizontal movement vector in camera/aim yaw space
+	var basis_yaw := Basis(Vector3.UP, _aim_yaw)
+	var wish_dir := (basis_yaw * Vector3(cmd.move_dir.x, 0.0, cmd.move_dir.y))
+	wish_dir.y = 0.0
+	if wish_dir.length_squared() > 0.001:
+		wish_dir = wish_dir.normalized()
+
+	var target_speed := crouch_speed if cmd.crouch else (sprint_speed if cmd.sprint else walk_speed)
+	var accel := 12.0 if is_on_floor() else 4.0
+	velocity.x = lerpf(velocity.x, wish_dir.x * target_speed, clampf(accel * delta, 0.0, 1.0))
+	velocity.z = lerpf(velocity.z, wish_dir.z * target_speed, clampf(accel * delta, 0.0, 1.0))
+
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	elif cmd.jump_pressed:
+		velocity.y = jump_velocity
+
+	# Rotate body smoothly toward aim direction (or travel direction when sprinting)
+	var face_yaw := _aim_yaw
+	if not cmd.secondary_held and wish_dir.length_squared() > 0.04 and not is_player:
+		face_yaw = atan2(-wish_dir.x, -wish_dir.z)
+	rotation.y = lerp_angle(rotation.y, face_yaw, clampf(12.0 * delta, 0.0, 1.0))
+
+	move_and_slide()
+
+	if cmd.interact_pressed:
+		_try_interact_door()
+
+	if cmd.primary_pressed and attack_cooldown <= 0.0:
+		if WorldSim.is_melee_only():
+			_perform_melee_attack()
+		else:
+			_perform_rifle_shot()
+
+	_update_mocap_animation(cmd)
+
+func _try_interact_door() -> void:
+	for door in get_tree().get_nodes_in_group("house_doors"):
+		if door.global_position.distance_to(global_position) <= 2.9:
+			door.toggle_door()
+			return
+
+func _perform_melee_attack() -> void:
+	attack_cooldown = 0.36
+	var forward := -global_transform.basis.z
+	var hit_target: FighterController = null
+	var best_dist: float = MELEE_RANGE
+
+	for f in WorldSim.fighters:
+		if f == self or not is_instance_valid(f) or f.is_ko:
+			continue
+		var to_f: Vector3 = f.global_position - global_position
+		var dist := to_f.length()
+		if dist <= best_dist and to_f.normalized().dot(forward) > 0.25:
+			best_dist = dist
+			hit_target = f
+
+	if hit_target != null:
+		var kb := (hit_target.global_position - global_position).normalized() * 7.5 + Vector3.UP * 2.5
+		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists")
+	else:
+		# Check if punching a wall — WorldSim enforces hardened masonry rules!
+		var space := get_world_3d().direct_space_state
+		var origin := global_position + Vector3(0.0, 1.2, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 1.85)
+		q.exclude = [self]
+		var res := space.intersect_ray(q)
+		if res and res.collider != null and res.collider.has_method("apply_structural_damage"):
+			res.collider.apply_structural_damage(MELEE_DAMAGE, "melee", res.position)
+
+func _perform_rifle_shot() -> void:
+	attack_cooldown = 0.16
+	var origin := global_position + Vector3(0.0, 1.42, 0.0)
+	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * RIFLE_RANGE)
+	q.exclude = [self]
+	var res := space.intersect_ray(q)
+	if not res:
+		return
+	var col: Object = res.collider
+	if col is FighterController and not col.is_ko:
+		col.take_damage(RIFLE_DAMAGE, self, dir * 3.0, "Rifle")
+	elif col != null and col.has_method("apply_structural_damage"):
+		col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
+
+func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists") -> void:
+	if is_ko or not WorldSim.is_authority():
+		return
+	hp = maxf(0.0, hp - amount)
+	velocity += knockback
+	hit_flash_timer = 0.14
+	_update_hit_flash()
+	if hp <= 0.0:
+		is_ko = true
+		respawn_timer = 3.0
+		velocity = Vector3.ZERO
+		WorldSim.report_kill(attacker, self, weapon)
+		_play_anim("rifle_death_from_front_headshot", 0.12, false)
+
+func _respawn() -> void:
+	is_ko = false
+	hp = max_hp
+	global_position = WorldSim.pick_respawn_point(self)
+	velocity = Vector3.ZERO
+	_current_anim = ""
+	_play_anim("rifle_idle", 0.15, true)
+
+func _update_mocap_animation(cmd: InputCommand) -> void:
+	if _anim_player == null:
+		return
+	if is_ko:
+		return
+	if not is_on_floor():
+		_play_anim("pistol_jump", 0.12, false)
+		return
+
+	var horiz := Vector3(velocity.x, 0.0, velocity.z)
+	var spd := horiz.length()
+	if spd < 0.45:
+		if cmd.crouch:
+			_play_anim("rifle_idle_crouching", 0.18, true)
+		elif cmd.secondary_held:
+			_play_anim("rifle_idle_aiming", 0.16, true)
+		else:
+			_play_anim("rifle_idle", 0.20, true)
+		return
+
+	# Convert world velocity to local character space for 8-way directional mocap clips
+	var local_v := global_transform.basis.inverse() * horiz
+	var fwd := -local_v.z
+	var right := local_v.x
+	var clip := "rifle_run_forward"
+	if fwd >= 0.35:
+		if right > 0.35:
+			clip = "rifle_run_forward_right"
+		elif right < -0.35:
+			clip = "rifle_run_forward_left"
+		else:
+			clip = "rifle_run_forward"
+	elif fwd <= -0.35:
+		if right > 0.35:
+			clip = "rifle_run_backward_right"
+		elif right < -0.35:
+			clip = "rifle_run_backward_left"
+		else:
+			clip = "rifle_run_backward"
+	else:
+		clip = "rifle_run_right" if right >= 0.0 else "rifle_run_left"
+
+	_play_anim(clip, 0.14, true, clampf(spd / 5.4, 0.72, 1.45))
+
+func _play_anim(clip_name: String, blend: float = 0.16, loop: bool = true, speed_scale: float = 1.0) -> void:
+	if _anim_player == null:
+		return
+	var matched := _resolve_anim_name(clip_name)
+	if matched == "":
+		return
+	var anim := _anim_player.get_animation(matched)
+	if anim != null:
+		anim.loop_mode = Animation.LOOP_LINEAR if loop else Animation.LOOP_NONE
+	_anim_player.speed_scale = speed_scale
+	if _current_anim != matched:
+		_current_anim = matched
+		_anim_player.play(matched, blend)
+
+func _resolve_anim_name(target: String) -> String:
+	if _anim_player.has_animation(target):
+		return target
+	var lower := target.to_lower()
+	for a in _anim_player.get_animation_list():
+		if a.to_lower().contains(lower):
+			return a
+	var all_anims := _anim_player.get_animation_list()
+	return all_anims[0] if all_anims.size() > 0 else ""
+
+func _find_animation_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node
+	for child in node.get_children():
+		var found := _find_animation_player(child)
+		if found != null:
+			return found
+	return null
+
+func _collect_meshes(node: Node) -> void:
+	if node is MeshInstance3D:
+		_meshes.append(node)
+	for child in node.get_children():
+		_collect_meshes(child)
+
+func _update_hit_flash() -> void:
+	var flash := hit_flash_timer > 0.0
+	for m in _meshes:
+		if not is_instance_valid(m):
+			continue
+		if flash:
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = Color(1.0, 0.32, 0.25)
+			mat.emission_enabled = true
+			mat.emission = Color(1.0, 0.2, 0.1)
+			mat.emission_energy_multiplier = 1.6
+			m.material_overlay = mat
+		else:
+			m.material_overlay = null
