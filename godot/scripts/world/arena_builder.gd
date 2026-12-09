@@ -307,50 +307,56 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		var by := float(f) * floor_h
 		var wy := by + floor_h * 0.5 + 0.08
 		# Back, left, and right load-bearing walls
-		_add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col, idx, f)
-		_add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
-		_add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
+		var back_w := _add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col, idx, f)
+		var left_w := _add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
+		var right_w := _add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
+		var _keep_ref := [back_w, left_w, right_w]
+		var front_anchor_wall: DestructibleWall = null
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
 			_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f)
-			_add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col, idx, f)
-			_add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col, idx, f)
-			_add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
-			_add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65)
-			_add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65)
+			var sill_w := _add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col, idx, f)
+			var lint_w := _add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col, idx, f)
+			var w0 := _add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
+			WorldSim.register_house_decor(idx, f, w0, sill_w)
+			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65), sill_w)
+			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65), lint_w)
 
-			_add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col, idx, f)
+			var mid_w := _add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col, idx, f)
+			front_anchor_wall = mid_w
 			_add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col, idx, f)
-			_add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col, idx, f)
+			var door_lint := _add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col, idx, f)
 
 			var door := HouseDoor.new()
 			door.position = Vector3(2.38, 0.12, 2.9)
 			house.add_child(door)
-			# Entry rain awning + concrete ground plinth
-			_add_visual_box(house, Vector3(2.38, 2.48, 3.24), Vector3(1.78, 0.10, 0.58), trim_col, 0.65)
-			_add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88)
+			WorldSim.register_house_decor(idx, f, door, door_lint)
+			# Entry rain awning + concrete ground plinth (bound to walls so they never float!)
+			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(2.38, 2.48, 3.24), Vector3(1.78, 0.10, 0.58), trim_col, 0.65), door_lint)
+			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88), mid_w)
 		else:
-			# Front 2nd Floor: Two wide shatterable windows with sills & lintels
+			# Front 2nd Floor: Two wide shatterable windows with sills & lintels bound to their walls
 			_add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
-			_add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
+			front_anchor_wall = _add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
 			_add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
 			for wx in [-1.85, 1.85]:
-				_add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col, idx, f)
-				_add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col, idx, f)
-				_add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
-				_add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65)
-				_add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65)
+				var sw := _add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col, idx, f)
+				var lw := _add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col, idx, f)
+				var w1 := _add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
+				WorldSim.register_house_decor(idx, f, w1, sw)
+				WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65), sw)
+				WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65), lw)
 
-		# Horizontal floor-line cornice band
-		_add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68)
+		# Horizontal floor-line cornice band (bound to front wall so it never floats across a blown-out facade!)
+		WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68), front_anchor_wall)
 
 	# Destructible overhanging roof slab (collapses into concrete chunks when Floor 1/2 fails!)
 	var top_y := floor_h * 2.0 + 0.18
-	_add_destructible_slab(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, idx, 1, true)
-	_add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55)
+	var roof_slab := _add_destructible_slab(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, idx, 1, true)
+	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55), roof_slab)
 	var ac_side := -1.0 if idx % 2 == 0 else 1.0
-	_add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52)
+	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52), roof_slab)
 
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
@@ -409,23 +415,26 @@ func _build_tropical_tree(pos: Vector3) -> void:
 		crown.material_override = leaf_mat
 		tree.add_child(crown)
 
-func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> void:
+func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> DestructibleWall:
 	var wall := DestructibleWall.new()
 	wall.position = pos
 	parent.add_child(wall)
 	wall.setup_box(size, color, p_house_id, p_floor, true, false, false, true)
+	return wall
 
-func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int, p_floor: int, p_is_roof: bool) -> void:
+func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int, p_floor: int, p_is_roof: bool) -> DestructibleWall:
 	var slab := DestructibleWall.new()
 	slab.position = pos
 	parent.add_child(slab)
 	slab.setup_box(size, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false)
+	return slab
 
-func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> void:
+func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> ShatterableWindow:
 	var win := ShatterableWindow.new()
 	win.position = pos
 	parent.add_child(win)
 	win.setup_window(size)
+	return win
 
 func _add_static_box_mat(parent: Node3D, pos: Vector3, size: Vector3, mat: Material) -> void:
 	var body := StaticBody3D.new()
@@ -445,7 +454,7 @@ func _add_static_box_mat(parent: Node3D, pos: Vector3, size: Vector3, mat: Mater
 	body.add_child(col)
 	parent.add_child(body)
 
-func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, roughness: float) -> void:
+func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, roughness: float) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
 	mesh.position = pos
 	var box := BoxMesh.new()
@@ -456,6 +465,7 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 	mat.roughness = roughness
 	mesh.material_override = mat
 	parent.add_child(mesh)
+	return mesh
 
 func _spawn_fighters() -> void:
 	var configs := [
