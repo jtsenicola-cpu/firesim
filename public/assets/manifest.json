@@ -2,7 +2,7 @@
   "version": 1,
   "description": "Drop real .hdr skies, 2K PBR texture maps, and Draco-compressed .glb models into public/assets/ and set their paths below. Any null slot automatically falls back to the procedural mesh/material.",
   "hdri": {
-    "url": null,
+    "url": "/assets/hdri/sky_2k.hdr",
     "keepBackground": true,
     "environmentIntensity": 0.9
   },
