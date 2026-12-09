@@ -19,7 +19,7 @@ func _ready() -> void:
 
 func compute_command(delta: float) -> InputCommand:
 	var cmd := InputCommand.new()
-	if _fighter == null or _nav_agent == null or _fighter.is_ko:
+	if _fighter == null or _nav_agent == null or not _nav_agent.is_inside_tree() or _fighter.is_ko:
 		return cmd
 
 	_repath_timer -= delta

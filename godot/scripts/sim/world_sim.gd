@@ -122,7 +122,7 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 			var falloff := clampf(1.0 - (dist / radius) * 0.72, 0.25, 1.0)
 			var dir := diff.normalized() if dist > 0.05 else Vector3.UP
 			var kb := dir * (13.5 * falloff) + Vector3.UP * (6.0 * falloff)
-			f.take_damage(fighter_damage * falloff, attacker, kb, weapon_label)
+			f.take_damage(fighter_damage * falloff, attacker, kb, weapon_label, center, kb * 12.5)
 
 	# 2. Breach destructible walls, shatter windows, and chain-detonate nearby LPG tanks!
 	var root := get_tree().current_scene

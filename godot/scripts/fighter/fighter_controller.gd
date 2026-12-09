@@ -13,6 +13,8 @@ extends CharacterBody3D
 @export var jump_velocity: float = 6.2
 @export var model_yaw_offset: float = 0.0 ## Faces away from over-the-shoulder camera (-Z)
 
+const EuphoriaRagdollScript := preload("res://scripts/fighter/euphoria_ragdoll.gd")
+
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
 const MELEE_DAMAGE: float = 16.0
@@ -43,6 +45,10 @@ var _camera: Camera3D = null
 var _ai_brain: Node = null
 var _meshes: Array[MeshInstance3D] = []
 var _hit_flash_mat: StandardMaterial3D = null
+var _body_collider: CollisionShape3D = null
+var _contact_shadow: MeshInstance3D = null
+var _skeleton: Skeleton3D = null
+var _ragdoll: Node = null
 
 func _ready() -> void:
 	hp = max_hp
@@ -67,13 +73,13 @@ func _ready() -> void:
 	WorldSim.register_fighter(self)
 
 func _setup_collider() -> void:
-	var col := CollisionShape3D.new()
+	_body_collider = CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = 0.36
 	cap.height = 1.76
-	col.shape = cap
-	col.position = Vector3(0.0, 0.88, 0.0)
-	add_child(col)
+	_body_collider.shape = cap
+	_body_collider.position = Vector3(0.0, 0.88, 0.0)
+	add_child(_body_collider)
 
 func _setup_soldier_model() -> void:
 	_model_root = Node3D.new()
@@ -88,6 +94,12 @@ func _setup_soldier_model() -> void:
 		_anim_player = _find_animation_player(inst)
 		_strip_horizontal_root_motion(_anim_player)
 		_collect_meshes(inst)
+		_skeleton = _find_skeleton(inst)
+		if _skeleton != null:
+			_ragdoll = EuphoriaRagdollScript.new()
+			_ragdoll.name = "EuphoriaRagdoll"
+			add_child(_ragdoll)
+			_ragdoll.setup(_skeleton)
 	else:
 		# Clean fallback capsule if GLB is missing
 		var fallback := MeshInstance3D.new()
@@ -125,6 +137,7 @@ func _setup_contact_shadow() -> void:
 	grad.gradient = g
 	mat.albedo_texture = grad
 	shadow_mesh.material_override = mat
+	_contact_shadow = shadow_mesh
 	add_child(shadow_mesh)
 
 func _setup_player_camera() -> void:
@@ -326,7 +339,8 @@ func _perform_melee_attack() -> void:
 	if hit_target != null:
 		var kb := (hit_target.global_position - global_position).normalized() * 7.5 + Vector3.UP * 2.5
 		var killed: bool = hit_target.hp - MELEE_DAMAGE <= 0.0
-		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists")
+		var hit_pos := hit_target.global_position + Vector3(0.0, 1.25, 0.0)
+		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists", hit_pos, kb * 9.5)
 		hit_confirmed.emit(killed)
 	else:
 		# Check if punching a wall — WorldSim enforces hardened masonry rules!
@@ -354,7 +368,7 @@ func _perform_rifle_shot() -> void:
 		if col is FighterController and not (col as FighterController).is_ko:
 			var target_f := col as FighterController
 			var killed: bool = target_f.hp - RIFLE_DAMAGE <= 0.0
-			target_f.take_damage(RIFLE_DAMAGE, self, Vector3.ZERO, "Assault Rifle")
+			target_f.take_damage(RIFLE_DAMAGE, self, Vector3.ZERO, "Assault Rifle", res.position, dir * 72.0 + Vector3.UP * 14.0)
 			hit_confirmed.emit(killed)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
@@ -407,22 +421,22 @@ func _spawn_tracer_and_muzzle(from_pos: Vector3, to_pos: Vector3) -> void:
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.albedo_color = Color(1.0, 0.88, 0.42)
 		beam.material_override = mat
+		fx.add_child(beam)
 		beam.global_position = from_pos.lerp(to_pos, 0.5)
 		beam.look_at(to_pos, Vector3.UP)
 		beam.rotate_object_local(Vector3.RIGHT, PI * 0.5)
-		fx.add_child(beam)
 
 	# Muzzle flash point light
 	var flash := OmniLight3D.new()
-	flash.global_position = from_pos
 	flash.light_color = Color(1.0, 0.72, 0.25)
 	flash.light_energy = 3.2
 	flash.omni_range = 4.5
 	fx.add_child(flash)
+	flash.global_position = from_pos
 
 	get_tree().create_timer(0.055).timeout.connect(fx.queue_free)
 
-func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists") -> void:
+func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists", hit_pos: Vector3 = Vector3.INF, ragdoll_impulse: Vector3 = Vector3.ZERO) -> void:
 	if is_ko or spawn_protection > 0.0 or not WorldSim.is_authority():
 		return
 	hp = maxf(0.0, hp - amount)
@@ -431,15 +445,37 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	_update_hit_flash()
 	if hp <= 0.0:
 		is_ko = true
-		respawn_timer = 3.0
+		respawn_timer = 3.5
+		var pre_vel := velocity
 		velocity = Vector3.ZERO
+		hit_flash_timer = 0.0
+		_update_hit_flash()
 		WorldSim.report_kill(attacker, self, weapon)
-		_play_anim("rifle_death_from_front_headshot", 0.12, false)
+		if _ragdoll != null:
+			if _body_collider != null:
+				_body_collider.set_deferred("disabled", true)
+			if _contact_shadow != null:
+				_contact_shadow.visible = false
+			if _anim_player != null:
+				_anim_player.stop()
+			var impact_pt := hit_pos if hit_pos.is_finite() else (global_position + Vector3(0.0, 1.2, 0.0))
+			var imp := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else (pre_vel * 8.0 + Vector3.UP * 18.0)
+			_ragdoll.activate(pre_vel, imp, impact_pt)
+		else:
+			_play_anim("rifle_death_from_front_headshot", 0.12, false)
 
 func _respawn() -> void:
 	is_ko = false
 	hp = max_hp
 	spawn_protection = 1.5
+	if _ragdoll != null:
+		_ragdoll.deactivate()
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
+	if _body_collider != null:
+		_body_collider.disabled = false
+	if _contact_shadow != null:
+		_contact_shadow.visible = true
 	global_position = WorldSim.pick_respawn_point(self)
 	velocity = Vector3.ZERO
 	_current_anim = ""
@@ -546,6 +582,15 @@ func _find_animation_player(node: Node) -> AnimationPlayer:
 		return node
 	for child in node.get_children():
 		var found := _find_animation_player(child)
+		if found != null:
+			return found
+	return null
+
+func _find_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _find_skeleton(child)
 		if found != null:
 			return found
 	return null
