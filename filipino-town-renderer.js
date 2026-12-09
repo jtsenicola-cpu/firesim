@@ -1375,12 +1375,12 @@ function buildJeepney(p, mats) {
       const wg = wheelIdx++ < 2 ? 'wheels_rear' : 'wheels_front';
       const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.24, 12), wheelMat);
       tire.rotation.x = Math.PI * 0.5;
-      tire.position.set(wx, 0.38, wz);
+      tire.position.set(wx, 0.45, wz);
       tire.castShadow = true;
       tire.userData.wreckGroup = wg;
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.26, 8), mats.chrome);
       hub.rotation.x = Math.PI * 0.5;
-      hub.position.set(wx, 0.38, wz);
+      hub.position.set(wx, 0.45, wz);
       hub.userData.wreckGroup = wg;
       g.add(tire, hub);
     }
@@ -1663,7 +1663,7 @@ function buildFiestaBanderitas() {
   triShape.lineTo(0, -0.36);
   triShape.closePath();
   const triGeom = new THREE.ShapeGeometry(triShape);
-  const triMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const triMat = new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0.0, side: THREE.DoubleSide });
 
   const placements = [];
   for (let s = 0; s < FIESTA_BANDERITAS.length; s++) {

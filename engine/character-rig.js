@@ -444,9 +444,15 @@ export function createSculptedFighterRig(fighter) {
   neck.position.y = 0.04;
   headPivot.add(neck);
 
-  const helmet = new THREE.Mesh(A.helmetGeom, primaryMat);
+  // Matte gunmetal/carbon ballistic helmet shell with team-colored top stripe (reads cleanly as tactical armor from behind!)
+  const helmet = new THREE.Mesh(A.helmetGeom, darkMetalMat);
   helmet.position.y = 0.21;
   headPivot.add(helmet);
+
+  const helmetStripe = new THREE.Mesh(A.pouchGeom, primaryMat);
+  helmetStripe.scale.set(0.65, 1.85, 2.2);
+  helmetStripe.position.set(0, 0.36, -0.02);
+  headPivot.add(helmetStripe);
 
   const jawGuard = new THREE.Mesh(A.jawGuardGeom, darkMetalMat);
   jawGuard.position.set(0, 0.115, 0.035);

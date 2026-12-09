@@ -1114,9 +1114,13 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
     rig.bodyPivot.position.y = 0.94 + Math.abs(Math.cos(p)) * 0.08 * moveAmt;
     rig.torsoPivot.rotation.set(0.24 * moveAmt, Math.sin(p) * 0.16 * moveAmt, 0);
 
-    rig.leftLeg.hip.rotation.x = stride;
-    rig.rightLeg.hip.rotation.x = -stride;
-    rig.leftLeg.knee.rotation.x = Math.max(0, -stride * 0.95) + 0.14;
+    // Natural relaxed athletic combat stance when idle (prevents stiff straight-leg pose)
+    const idleMix = Math.max(0, 1 - moveAmt * 3.0);
+    rig.leftLeg.hip.rotation.x = stride - 0.10 * idleMix;
+    rig.rightLeg.hip.rotation.x = -stride + 0.12 * idleMix;
+    rig.leftLeg.hip.rotation.z = -0.06 * idleMix;
+    rig.rightLeg.hip.rotation.z = 0.06 * idleMix;
+    rig.leftLeg.knee.rotation.x = Math.max(0, -stride * 0.95) + 0.16;
     rig.rightLeg.knee.rotation.x = Math.max(0, stride * 0.95) + 0.14;
 
     if (hasWeapon) {

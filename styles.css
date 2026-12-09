@@ -998,3 +998,47 @@ button.mode-btn.melee.active {
     padding: 5px 11px;
   }
 }
+
+/* ============================================================================
+   AAA Dark Glassmorphic Tactical HUD Theme (Active in Unreal Photoreal / Melee)
+   ============================================================================ */
+body.theme-photoreal .panel,
+body.theme-photoreal #dm-hud .dm-shell,
+body.theme-photoreal #dm-player-bar {
+  background: rgba(15, 20, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 10px;
+}
+body.theme-photoreal #dm-interact-prompt {
+  background: rgba(15, 20, 28, 0.86);
+  color: #f8fafc;
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+body.theme-photoreal #dm-player-bar .dm-pbar-id {
+  color: #f8fafc;
+}
+body.theme-photoreal #dm-player-bar .dm-pbar-weapon {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+body.theme-photoreal #dm-player-bar .dm-pbar-fill-hp {
+  background: linear-gradient(90deg, #dc2626, #f59e0b);
+}
+body.theme-photoreal #dm-player-bar .dm-pbar-fill-stam {
+  background: linear-gradient(90deg, #38bdf8, #e2e8f0);
+}
+body.theme-photoreal #dm-ticker {
+  background: rgba(15, 20, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+}
+body.theme-photoreal #fps-counter {
+  background: rgba(15, 20, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}

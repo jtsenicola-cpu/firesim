@@ -4122,11 +4122,11 @@ function applyScenePhotorealMaterials(isPhotoreal) {
         mat.color.getHSL(_pbrHslScratch);
         // Grounded UE5 physical albedo range: tame neon saturation, weathered concrete tint for canvas-textured surfaces (e.g. basketball court)
         if (mat.map && _pbrHslScratch.s < 0.08 && _pbrHslScratch.l > 0.85) {
-          mat.color.setHex(0x8c877d);
+          mat.color.setHex(0x868178);
         } else {
-          const s = Math.min(_pbrHslScratch.s * 0.42, 0.36);
-          const l = Math.min(_pbrHslScratch.l * 0.68, 0.54);
-          mat.color.setHSL(_pbrHslScratch.h, s, Math.max(0.06, l));
+          const s = Math.min(_pbrHslScratch.s * 0.28, 0.24);
+          const l = Math.min(_pbrHslScratch.l * 0.58, 0.44);
+          mat.color.setHSL(_pbrHslScratch.h, s, Math.max(0.05, l));
         }
       }
       mat.roughness = orig.metalness > 0.45 ? Math.max(0.26, orig.roughness) : Math.max(0.72, orig.roughness);
@@ -4167,6 +4167,9 @@ function applyFullRenderStyle(style = 'stylized') {
   const active = setRenderStyle(style);
   applyEnvironmentRenderStyle(active);
   applyScenePhotorealMaterials(active === 'photoreal');
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.toggle('theme-photoreal', active === 'photoreal');
+  }
   renderer.shadowMap.needsUpdate = true;
   return active;
 }

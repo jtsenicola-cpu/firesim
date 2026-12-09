@@ -231,21 +231,22 @@ export function applySurfacePhysicsShader(material, options = {}) {
            vec3 c = mix(cherry, orange, smoothstep(0.0, 0.55, t));
            return mix(c, gold, smoothstep(0.55, 1.0, t));
          }
-         // Multi-scale jagged structural fracture ridge field (0 = intact, 1 = deep fissure)
+         // Realistic sharp hairline concrete fracture field (tight Voronoi edges localized to damaged patches)
          float structuralCrackField(vec3 wp, float dmg, float stress) {
-           float totalLoad = clamp(max(dmg, stress * 0.72), 0.0, 1.0);
-           if (totalLoad < 0.04) return 0.0;
-           vec3 warp = vec3(
-             noise3D(wp * 4.2) - 0.5,
-             noise3D(wp * 4.2 + vec3(7.1, 3.3, 1.9)) - 0.5,
-             noise3D(wp * 4.2 + vec3(2.4, 9.7, 5.1)) - 0.5
-           ) * 0.42;
-           vec3 p1 = (wp + warp) * 2.6;
-           float r1 = 1.0 - abs(noise3D(p1) * 2.0 - 1.0);
-           float r2 = 1.0 - abs(noise3D(p1 * 2.35 + vec3(13.2, 5.7, 8.4)) * 2.0 - 1.0);
-           float primaryCrack = smoothstep(mix(0.955, 0.76, totalLoad), 0.995, r1);
-           float branchCrack = smoothstep(mix(0.96, 0.80, dmg), 0.995, r2) * smoothstep(0.18, 0.75, totalLoad);
-           return clamp(max(primaryCrack, branchCrack * 0.85), 0.0, 1.0);
+           float totalLoad = clamp(max(dmg, stress * 0.65), 0.0, 1.0);
+           if (totalLoad < 0.06) return 0.0;
+           // Localize cracking into organic damage patches instead of zebra-striping the whole wall
+           float patchMask = smoothstep(mix(0.68, 0.24, totalLoad), 0.86, fbm3D(wp * 0.75 + vec3(2.3, 1.1, 4.7)));
+           if (patchMask < 0.01) return 0.0;
+           vec2 pUv = vec2(wp.x + wp.z, wp.y);
+           vec2 jWarp = vec2(noise3D(wp * 6.5) - 0.5, noise3D(wp * 6.5 + vec3(5.2, 1.7, 3.1)) - 0.5) * 0.22;
+           vec3 v1 = voronoiChar(pUv * 1.45 + jWarp);
+           vec3 v2 = voronoiChar(pUv * 3.4 + jWarp * 1.6 + vec2(4.1, 2.7));
+           float w1 = mix(0.012, 0.042, totalLoad);
+           float w2 = mix(0.008, 0.028, dmg);
+           float c1 = 1.0 - smoothstep(0.002, w1, v1.x);
+           float c2 = (1.0 - smoothstep(0.002, w2, v2.x)) * smoothstep(0.25, 0.85, totalLoad);
+           return clamp(max(c1, c2 * 0.7) * patchMask, 0.0, 1.0);
          }
          float computeSurfaceWetness(vec3 wp, float n) {
            float w = uWetness;

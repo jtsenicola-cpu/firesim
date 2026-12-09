@@ -72,21 +72,21 @@ export function createRendererRig({
   const photorealSky = new Sky();
   photorealSky.scale.setScalar(380);
   const skyU = photorealSky.material.uniforms;
-  skyU.turbidity.value = 4.2;
-  skyU.rayleigh.value = 1.85;
-  skyU.mieCoefficient.value = 0.005;
-  skyU.mieDirectionalG.value = 0.82;
-  const sunPhi = THREE.MathUtils.degToRad(90 - 24); // warm golden-daylight 24 deg elevation
+  skyU.turbidity.value = 2.6;
+  skyU.rayleigh.value = 2.25;
+  skyU.mieCoefficient.value = 0.004;
+  skyU.mieDirectionalG.value = 0.80;
+  const sunPhi = THREE.MathUtils.degToRad(90 - 26); // crisp golden-blue daylight 26 deg elevation
   const sunTheta = THREE.MathUtils.degToRad(142);
   const sunVec = new THREE.Vector3().setFromSphericalCoords(1, sunPhi, sunTheta);
   skyU.sunPosition.value.copy(sunVec);
   const physEnvScene = new THREE.Scene();
   const skyClone = new Sky();
   skyClone.scale.setScalar(20);
-  skyClone.material.uniforms.turbidity.value = 4.2;
-  skyClone.material.uniforms.rayleigh.value = 1.85;
-  skyClone.material.uniforms.mieCoefficient.value = 0.005;
-  skyClone.material.uniforms.mieDirectionalG.value = 0.82;
+  skyClone.material.uniforms.turbidity.value = 2.6;
+  skyClone.material.uniforms.rayleigh.value = 2.25;
+  skyClone.material.uniforms.mieCoefficient.value = 0.004;
+  skyClone.material.uniforms.mieDirectionalG.value = 0.80;
   skyClone.material.uniforms.sunPosition.value.copy(sunVec);
   physEnvScene.add(skyClone);
   const photorealEnvTex = pmremGenerator.fromScene(physEnvScene, 0.02).texture;
