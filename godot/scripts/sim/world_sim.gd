@@ -387,6 +387,22 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 			if prop.global_position.distance_to(center) <= radius * 0.95:
 				prop.call_deferred("apply_structural_damage", 100.0, "explosive", center, attacker)
 
+		for furn in get_tree().get_nodes_in_group("furniture_props"):
+			if not is_instance_valid(furn):
+				continue
+			var fd: float = (furn as Node3D).global_position.distance_to(center)
+			if fd <= radius + 1.4:
+				var ffall: float = clampf(1.0 - (fd / (radius + 1.4)) * 0.65, 0.30, 1.0)
+				furn.apply_structural_damage(wall_damage * ffall, "explosive", center)
+
+		for dprop in get_tree().get_nodes_in_group("destructible_props"):
+			if not is_instance_valid(dprop):
+				continue
+			var pd: float = (dprop as Node3D).global_position.distance_to(center)
+			if pd <= radius + 1.8:
+				var pfall: float = clampf(1.0 - (pd / (radius + 1.8)) * 0.60, 0.35, 1.0)
+				dprop.apply_structural_damage(wall_damage * pfall, "explosive", center)
+
 func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	var root := get_tree().current_scene
 	if root == null:
@@ -395,6 +411,34 @@ func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	root.add_child(fx)
 	fx.global_position = center
 	var puff_tex := get_soft_puff_texture()
+
+	# 0. Dynamic Explosion Flash OmniLight3D + Ground Scorch Mark!
+	var flash := OmniLight3D.new()
+	flash.light_color = Color(1.0, 0.64, 0.22)
+	flash.light_energy = 8.5
+	flash.omni_range = maxf(10.0, radius * 2.4)
+	fx.add_child(flash)
+	var flash_tw := fx.create_tween()
+	flash_tw.tween_property(flash, "light_energy", 0.0, 0.34).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+
+	if center.y < 2.2:
+		var scorch := MeshInstance3D.new()
+		var sq := QuadMesh.new()
+		sq.size = Vector2(radius * 1.15, radius * 1.15)
+		scorch.mesh = sq
+		var smat := StandardMaterial3D.new()
+		smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		smat.albedo_texture = puff_tex
+		smat.albedo_color = Color(0.05, 0.04, 0.04, 0.72)
+		smat.roughness = 0.98
+		scorch.material_override = smat
+		root.add_child(scorch)
+		var gy := 0.06
+		if _terrain != null and is_instance_valid(_terrain) and _terrain.has_method("get_height_at"):
+			gy = float(_terrain.get_height_at(center.x, center.z)) + 0.06
+		scorch.global_position = Vector3(center.x, gy, center.z)
+		scorch.rotation_degrees.x = -90.0
+		register_rubble_piece(scorch)
 
 	# 1. Billowing Fireball GPUParticles3D burst (replaces sphere orb!)
 	var fire_p := GPUParticles3D.new()

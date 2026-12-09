@@ -15,6 +15,7 @@ const TerrainDeformerScript := preload("res://scripts/world/terrain_deformer.gd"
 const WaterGridScript := preload("res://scripts/sim/water_grid.gd")
 const FurniturePropScript := preload("res://scripts/world/furniture_prop.gd")
 const CompartmentThermalScript := preload("res://scripts/sim/compartment_thermal.gd")
+const DestructiblePropScript := preload("res://scripts/world/destructible_prop.gd")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -181,7 +182,9 @@ func _setup_environment_and_sun() -> void:
 	env.ambient_light_sky_contribution = 0.52
 	env.ambient_light_energy = 0.52
 	env.sdfgi_enabled = false
-	env.ssao_enabled = false
+	env.ssao_enabled = true
+	env.ssao_radius = 1.25
+	env.ssao_intensity = 1.15
 	env.ssil_enabled = false
 	env.ssr_enabled = false
 	env.glow_enabled = false
@@ -255,9 +258,11 @@ func _setup_nav_region_and_world() -> void:
 	# Barangay Basketball Court on the south side of the boulevard
 	_build_basketball_court(Vector3(0.0, 0.0, 19.5))
 
-	# Streetlamps, tropical trees, CHB tactical cover barriers, and shootable Red LPG tanks
-	for lx in [-22.0, -11.0, 0.0, 11.0, 22.0]:
+	# Streetlamps, tropical coconut palms, fiesta banderitas, utility power lines, CHB barriers & Red LPG tanks
+	var pole_xs: Array[float] = [-22.0, -11.0, 0.0, 11.0, 22.0]
+	for lx in pole_xs:
 		_build_streetlamp(Vector3(lx, 0.10, 3.55))
+	_build_barangay_banderitas_and_wires(pole_xs)
 	for tpos in [
 		Vector3(-25.0, 0.0, 1.0), Vector3(-24.0, 0.0, 15.0),
 		Vector3(25.0, 0.0, 1.0), Vector3(24.0, 0.0, 15.0),
@@ -366,9 +371,11 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 
 	# Floor 1 foundation + destructible Floor 2 & Floor 3 slabs + walkable stairs connecting all 3 stories!
 	_add_static_box_mat(house, Vector3(0.0, 0.06, 0.0), Vector3(8.4, 0.12, 6.0), concrete_mat)
+	var floor_slabs: Array[Node] = []
 	for sf in range(2):
 		var slab_y := float(sf + 1) * floor_h + 0.08
-		_add_destructible_slab(house, Vector3(1.1, slab_y, 0.0), Vector3(6.2, 0.18, 5.8), Color(0.62, 0.60, 0.56), idx, sf, false)
+		var slab_node := _add_destructible_slab(house, Vector3(1.1, slab_y, 0.0), Vector3(6.2, 0.18, 5.8), Color(0.62, 0.60, 0.56), idx, sf, false)
+		floor_slabs.append(slab_node)
 		var stair := StaticBody3D.new()
 		stair.position = Vector3(-2.9, float(sf) * floor_h + floor_h * 0.5, 0.2)
 		stair.rotation_degrees.x = 34.0
@@ -408,7 +415,8 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		var front_anchor_wall: DestructibleWall = null
 
 		# Furnish each floor so blown-out walls reveal rich living rooms, kitchens & bedrooms!
-		_furnish_house_floor(house, idx, f, by + 0.14, sofa_col)
+		var support_slab: Node = floor_slabs[f - 1] if (f > 0 and f - 1 < floor_slabs.size()) else null
+		_furnish_house_floor(house, idx, f, by + 0.14, sofa_col, support_slab)
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
@@ -469,19 +477,20 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	var ac_side := -1.0 if idx % 2 == 0 else 1.0
 	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52), roof_slab)
 
-func _furnish_house_floor(house: Node3D, hid: int, fl: int, fy: float, accent_col: Color) -> void:
+func _furnish_house_floor(house: Node3D, hid: int, fl: int, fy: float, accent_col: Color, support_slab: Node = null) -> void:
 	# Spawn real physical buoyant/flammable RigidBody3D furniture props (Gravity Gun & Flood buoyant!)
 	if fl == 0:
 		_spawn_furniture(house, "sofa", Vector3(0.6, fy + 0.05, -1.75), accent_col, hid, fl)
 		_spawn_furniture(house, "coffee_table", Vector3(0.6, fy + 0.05, -0.45), accent_col, hid, fl)
 		var rug := _add_visual_box(house, Vector3(0.6, fy + 0.02, -0.85), Vector3(2.8, 0.03, 2.2), accent_col.lightened(0.28), 0.96)
-		WorldSim.register_house_decor(hid, fl, rug)
+		WorldSim.register_house_decor(hid, fl, rug, support_slab)
 	elif fl == 1:
 		var counter := _add_visual_box(house, Vector3(2.1, fy + 0.45, -2.25), Vector3(2.8, 0.90, 0.75), Color(0.84, 0.84, 0.82), 0.65)
-		WorldSim.register_house_decor(hid, fl, counter)
+		WorldSim.register_house_decor(hid, fl, counter, support_slab)
 		_spawn_furniture(house, "dining_table", Vector3(1.4, fy + 0.05, 0.65), accent_col, hid, fl)
 		var part := _add_destructible_wall(house, Vector3(-0.3, fy + 1.42, -0.5), Vector3(0.16, 2.84, 3.2), Color(0.90, 0.88, 0.84), hid, fl)
 		part.is_load_bearing = false
+		WorldSim.register_house_decor(hid, fl, part, support_slab)
 	else:
 		_spawn_furniture(house, "bed", Vector3(1.8, fy + 0.05, -1.35), accent_col, hid, fl)
 		_spawn_furniture(house, "dresser", Vector3(3.35, fy + 0.05, 1.25), accent_col, hid, fl)
@@ -505,49 +514,66 @@ func _build_basketball_court(origin: Vector3) -> void:
 		_add_visual_box(court, Vector3(sx - signf(sx) * 0.32, 3.25, 0.0), Vector3(0.10, 1.05, 1.65), Color(0.94, 0.95, 0.97), 0.42)
 
 func _build_streetlamp(pos: Vector3) -> void:
-	var lamp := Node3D.new()
+	var lamp: StaticBody3D = DestructiblePropScript.new()
 	lamp.position = pos
 	_nav_region.add_child(lamp)
-	_add_static_box_mat(lamp, Vector3(0.0, 2.6, 0.0), Vector3(0.16, 5.2, 0.16), PBRMaterials.make_concrete(Color(0.45, 0.47, 0.50)))
-	_add_visual_box(lamp, Vector3(0.0, 5.15, 0.55), Vector3(0.12, 0.10, 1.2), Color(0.38, 0.40, 0.44), 0.50)
+	lamp.setup_prop("lamp")
 
 func _build_tropical_tree(pos: Vector3) -> void:
-	var tree := Node3D.new()
+	var tree: StaticBody3D = DestructiblePropScript.new()
 	tree.position = pos
 	_nav_region.add_child(tree)
-	var trunk := StaticBody3D.new()
-	trunk.position = Vector3(0.0, 2.0, 0.0)
-	var tm := MeshInstance3D.new()
-	var tc := CylinderMesh.new()
-	tc.top_radius = 0.16
-	tc.bottom_radius = 0.24
-	tc.height = 4.0
-	tm.mesh = tc
-	var tmat := StandardMaterial3D.new()
-	tmat.albedo_color = Color(0.36, 0.26, 0.18)
-	tmat.roughness = 0.92
-	tm.material_override = tmat
-	trunk.add_child(tm)
-	var col := CollisionShape3D.new()
-	var cs := CylinderShape3D.new()
-	cs.radius = 0.26
-	cs.height = 4.0
-	col.shape = cs
-	trunk.add_child(col)
-	tree.add_child(trunk)
+	tree.setup_prop("palm")
 
-	var leaf_mat := StandardMaterial3D.new()
-	leaf_mat.albedo_color = Color(0.20, 0.44, 0.20)
-	leaf_mat.roughness = 0.85
-	for offset in [Vector3(0, 4.3, 0), Vector3(0.9, 3.9, 0.5), Vector3(-0.85, 3.85, -0.4), Vector3(0.2, 3.95, -0.85)]:
-		var crown := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 1.45
-		sm.height = 2.2
-		crown.mesh = sm
-		crown.position = offset
-		crown.material_override = leaf_mat
-		tree.add_child(crown)
+func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
+	# Iconic Filipino Barangay Fiesta banderitas (colorful triangular bunting) & overhead power lines!
+	var wire_mat := StandardMaterial3D.new()
+	wire_mat.albedo_color = Color(0.08, 0.08, 0.09)
+	wire_mat.roughness = 0.75
+	var flag_colors := [
+		Color(0.95, 0.22, 0.20),
+		Color(0.98, 0.80, 0.10),
+		Color(0.16, 0.56, 0.96),
+		Color(0.18, 0.76, 0.36),
+		Color(0.94, 0.34, 0.74),
+	]
+	var flag_mats: Array[StandardMaterial3D] = []
+	for fc in flag_colors:
+		var fm := StandardMaterial3D.new()
+		fm.albedo_color = fc
+		fm.roughness = 0.72
+		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		flag_mats.append(fm)
+
+	for i in range(pole_xs.size() - 1):
+		var x0: float = pole_xs[i]
+		var x1: float = pole_xs[i + 1]
+		var span: float = absf(x1 - x0)
+		var mx: float = (x0 + x1) * 0.5
+		# 2 parallel dark overhead power lines connecting the concrete utility poles
+		for z_off in [-0.24, 0.24]:
+			var w := MeshInstance3D.new()
+			var wb := BoxMesh.new()
+			wb.size = Vector3(span, 0.035, 0.035)
+			w.mesh = wb
+			w.material_override = wire_mat
+			w.position = Vector3(mx, 5.05, 3.55 + z_off)
+			add_child(w)
+		# Colorful drooping fiesta banderitas strung across the boulevard!
+		var flags_count := 10
+		for fi in range(flags_count):
+			var t: float = (float(fi) + 0.5) / float(flags_count)
+			var sag: float = sin(t * PI) * 0.65
+			var fx: float = lerpf(x0, x1, t)
+			var fy: float = 4.95 - sag
+			var flag := MeshInstance3D.new()
+			var pm := PrismMesh.new()
+			pm.size = Vector3(0.34, 0.42, 0.025)
+			flag.mesh = pm
+			flag.material_override = flag_mats[(i * flags_count + fi) % flag_mats.size()]
+			flag.position = Vector3(fx, fy, 3.55)
+			flag.rotation_degrees = Vector3(0.0, 0.0, 180.0)
+			add_child(flag)
 
 func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> DestructibleWall:
 	var wall := DestructibleWall.new()

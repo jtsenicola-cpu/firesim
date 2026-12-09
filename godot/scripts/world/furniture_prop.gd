@@ -10,6 +10,8 @@ const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 var prop_name: String = "Furniture"
 var house_id: int = -1
 var floor_index: int = 0
+var hp: float = 85.0
+var is_broken: bool = false
 var is_burning: bool = false
 var fuel: float = 1.0
 var gravity_held: bool = false
@@ -79,7 +81,7 @@ func setup_furniture(kind: String, accent_col: Color, p_house_id: int, p_floor: 
 	cs.shape = bs
 	cs.position = Vector3(0.0, col_size.y * 0.5, 0.0)
 	add_child(cs)
-	WorldSim.register_rubble_piece(self)
+	# Keep furniture independent of WorldSim's concrete rubble ring buffer so it NEVER vanishes!
 
 func _add_part(pos: Vector3, sz: Vector3, col: Color, rough: float) -> void:
 	var m := MeshInstance3D.new()
@@ -94,6 +96,66 @@ func _add_part(pos: Vector3, sz: Vector3, col: Color, rough: float) -> void:
 	add_child(m)
 	_meshes.append(m)
 	_base_colors.append(col)
+
+func apply_structural_damage(raw_amount: float, damage_kind: String, hit_pos: Vector3) -> void:
+	if is_broken:
+		return
+	var push := (global_position - hit_pos)
+	var dist := maxf(0.4, push.length())
+	var dir := push.normalized() if push.length_squared() > 0.01 else Vector3.UP
+	# Blast impulse hurls furniture realistically across the room
+	if damage_kind == "explosive":
+		freeze = false
+		apply_central_impulse((dir * 10.5 + Vector3.UP * 4.5) * mass * clampf(1.5 / dist, 0.35, 1.25))
+		if raw_amount >= 60.0 and randf() < 0.45:
+			ignite()
+	hp -= raw_amount * (0.45 if damage_kind == "bullet" else 0.72)
+	if hp <= 0.0:
+		_shatter_into_wreckage(hit_pos)
+
+func _shatter_into_wreckage(blast_pos: Vector3) -> void:
+	if is_broken:
+		return
+	is_broken = true
+	var root := get_tree().current_scene
+	if root != null:
+		var push_dir := (global_position - blast_pos)
+		push_dir.y = 0.0
+		push_dir = push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
+		var char_t := clampf(1.0 - fuel, 0.0, 0.75)
+		var wood_col := Color(0.48, 0.31, 0.16).darkened(char_t)
+		var fabric_col := (_base_colors[0] if not _base_colors.is_empty() else Color(0.35, 0.45, 0.58)).darkened(char_t + 0.12)
+		# Spawn 6 persistent physical wooden slats, broken legs & torn fabric cushions!
+		for i in range(6):
+			var is_cushion := (i < 2 and (prop_name == "Sofa" or prop_name == "Bed"))
+			var rb := RigidBody3D.new()
+			rb.collision_layer = 4
+			rb.collision_mask = 1 | 4
+			rb.mass = 1.6 if is_cushion else 1.2
+			rb.linear_damp = 0.28
+			rb.angular_damp = 0.42
+			rb.set_meta("buoyant_density", 0.48 if is_cushion else 0.58)
+			var sz := Vector3(randf_range(0.42, 0.72), randf_range(0.14, 0.24), randf_range(0.38, 0.62)) if is_cushion else Vector3(randf_range(0.55, 1.15), 0.07, randf_range(0.10, 0.22))
+			var m := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = sz
+			m.mesh = bm
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = fabric_col if is_cushion else wood_col
+			mat.roughness = 0.94 if is_cushion else 0.86
+			m.material_override = mat
+			rb.add_child(m)
+			var col := CollisionShape3D.new()
+			var bs := BoxShape3D.new()
+			bs.size = sz * 0.92
+			col.shape = bs
+			rb.add_child(col)
+			root.add_child(rb)
+			rb.global_position = global_position + Vector3(randf_range(-0.45, 0.45), randf_range(0.15, 0.65), randf_range(-0.45, 0.45))
+			rb.linear_velocity = linear_velocity * 0.5 + push_dir * randf_range(2.2, 6.2) + Vector3(randf_range(-1.8, 1.8), randf_range(1.6, 4.2), randf_range(-1.8, 1.8))
+			rb.angular_velocity = Vector3(randf_range(-6.0, 6.0), randf_range(-6.0, 6.0), randf_range(-6.0, 6.0))
+			WorldSim.register_rubble_piece(rb)
+	queue_free()
 
 func ignite(attacker: Node = null) -> void:
 	if is_burning or fuel <= 0.05:

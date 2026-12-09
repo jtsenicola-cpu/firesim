@@ -276,7 +276,9 @@ func _step_upper_floor_pools(delta: float) -> void:
 func _step_object_buoyancy(delta: float) -> void:
 	# Archimedes Buoyancy & hydrodynamic drag/current on RigidBody3D rubble, timber planks & ragdolls!
 	# Ported from engine/buoyancy.js: wood (density ~0.55) floats & drifts; concrete (density ~2.2) sinks with drag.
-	var rubble_list: Array = WorldSim.get_persistent_rubble()
+	var rubble_list: Array = []
+	rubble_list.append_array(WorldSim.get_persistent_rubble())
+	rubble_list.append_array(get_tree().get_nodes_in_group("furniture_props"))
 	for rb in rubble_list:
 		if not is_instance_valid(rb) or not (rb is RigidBody3D):
 			continue
