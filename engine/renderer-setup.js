@@ -266,8 +266,8 @@ export function createRendererRig({
     setStylizedShaderBlend(isPhotoreal ? 0.0 : 1.0);
     scene.environment = isPhotoreal ? photorealEnvTex : stylizedEnvTex;
     scene.environmentIntensity = isPhotoreal ? 0.45 : 0.78;
-    scene.background = new THREE.Color(isPhotoreal ? 0xaec4db : 0x56ccf2);
-    scene.fog = new THREE.FogExp2(isPhotoreal ? 0xcad6e3 : 0x7be0ff, isPhotoreal ? 0.0038 : 0.0028);
+    scene.background = new THREE.Color(isPhotoreal ? 0xc2d3e5 : 0x56ccf2);
+    scene.fog = new THREE.FogExp2(isPhotoreal ? 0xd2dce8 : 0x7be0ff, isPhotoreal ? 0.0042 : 0.0028);
     skyDome.visible = !isPhotoreal;
     photorealSky.visible = isPhotoreal;
     _syncPostPasses();

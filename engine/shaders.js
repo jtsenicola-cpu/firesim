@@ -428,12 +428,22 @@ export function applySurfacePhysicsShader(material, options = {}) {
            diffuseColor.rgb = mix(diffuseColor.rgb, ashCol, surfAshMask * 0.62);
          }
 
-         // Localized porous wetness darkening + glossy vibrant Splatoon aqua-ink sheen
+         // Localized porous wetness darkening (+ Splatoon aqua-ink sheen only in stylized mode)
          if (surfWet > 0.004) {
            float porosity = mix(0.38, 0.12, metalness);
            porosity = mix(porosity, 0.36, surfChar);
            diffuseColor.rgb *= (1.0 - porosity * surfWet);
-           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.74, 0.96), surfWet * (1.0 - surfChar * 0.55) * 0.32);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.74, 0.96), surfWet * (1.0 - surfChar * 0.55) * 0.32 * uStylizedBlend);
+         }
+
+         // Unreal Photoreal Mode: base-of-wall ground grime/moisture & weathered plaster micro-staining
+         if (uStylizedBlend < 0.5) {
+           float photoAmt = 1.0 - uStylizedBlend * 2.0;
+           float wallVertMask = 1.0 - abs(vWorldNormal.y);
+           float baseGrime = smoothstep(0.95, -0.05, vWorldPos.y) * wallVertMask * (0.55 + 0.45 * surfN);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.46, 0.44, 0.39), baseGrime * 0.58 * photoAmt);
+           float weatherStain = smoothstep(0.38, 0.82, fbm3D(vWorldPos * 0.85));
+           diffuseColor.rgb *= mix(1.0, 0.84, weatherStain * 0.45 * photoAmt);
          }
 
          // Progressive structural fracture cracks & plaster/masonry spalling

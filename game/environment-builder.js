@@ -316,6 +316,193 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   crownInst.instanceMatrix.needsUpdate = true;
   scene.add(trunkInst, crownInst);
 
+  // Unreal Photoreal Leaf-Card Foliage Canopies (alpha-cutout clustered leaf cards, 1 instanced draw call!)
+  let leafCardTex = null;
+  if (typeof document !== 'undefined') {
+    const lc = document.createElement('canvas');
+    lc.width = 128;
+    lc.height = 128;
+    const lctx = lc.getContext('2d');
+    lctx.clearRect(0, 0, 128, 128);
+    // Draw organic layered tropical/oak leaf cluster with darker shaded inner leaves & sunlit outer tips
+    for (let k = 0; k < 58; k++) {
+      const ang = k * 2.39996;
+      const rad = Math.sqrt(k / 58) * 44;
+      const lx = 64 + Math.cos(ang) * rad;
+      const ly = 64 + Math.sin(ang) * rad;
+      const shade = k / 58;
+      const r = Math.round(42 + shade * 46);
+      const g = Math.round(64 + shade * 58);
+      const b = Math.round(28 + shade * 24);
+      lctx.save();
+      lctx.translate(lx, ly);
+      lctx.rotate(ang + 0.5);
+      lctx.fillStyle = `rgb(${r},${g},${b})`;
+      lctx.beginPath();
+      lctx.ellipse(0, 0, 11 + (k % 5), 6.5 + (k % 3), 0, 0, Math.PI * 2);
+      lctx.fill();
+      lctx.restore();
+    }
+    leafCardTex = new THREE.CanvasTexture(lc);
+    leafCardTex.colorSpace = THREE.SRGBColorSpace;
+    leafCardTex.needsUpdate = true;
+  }
+  const leafCardGeom = new THREE.PlaneGeometry(1.75, 1.75);
+  const leafCardMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: leafCardTex,
+    alphaTest: 0.42,
+    roughness: 0.78,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
+  const cardsPerTree = 6;
+  const leafCrownInst = new THREE.InstancedMesh(leafCardGeom, leafCardMat, treeSpots.length * cardsPerTree);
+  leafCrownInst.castShadow = true;
+  leafCrownInst.receiveShadow = true;
+  leafCrownInst.visible = false;
+  leafCrownInst.userData.noRaycast = true;
+  const _cardEuler = new THREE.Euler();
+  const _cardOffsets = [
+    [0, 2.55, 0, 0.12, 0.0, 0.0, 1.25],
+    [0, 2.55, 0, 0.15, Math.PI * 0.33, 0.08, 1.22],
+    [0, 2.55, 0, -0.14, Math.PI * 0.66, -0.06, 1.22],
+    [-0.52, 2.15, 0.32, 0.28, 0.4, 0.1, 0.95],
+    [0.52, 2.20, -0.28, -0.25, 1.9, -0.1, 0.95],
+    [0.05, 2.95, 0.05, 1.15, 0.7, 0.0, 1.05]
+  ];
+  for (let i = 0; i < treeSpots.length; i++) {
+    const [tx, tz, sc] = treeSpots[i];
+    const baseElev = terrainSystem.getBaseElevationAt(tx, tz);
+    for (let c = 0; c < cardsPerTree; c++) {
+      const [ox, oy, oz, rx, ry, rz, cs] = _cardOffsets[c];
+      const yawOff = i * 1.3;
+      const wx = ox * Math.cos(yawOff) - oz * Math.sin(yawOff);
+      const wz = ox * Math.sin(yawOff) + oz * Math.cos(yawOff);
+      _envPos.set(tx + wx * sc, -0.18 + baseElev + oy * sc, tz + wz * sc);
+      _cardEuler.set(rx, ry + yawOff, rz);
+      _envQuat.setFromEuler(_cardEuler);
+      _envScale.setScalar(cs * sc);
+      _envMat4.compose(_envPos, _envQuat, _envScale);
+      leafCrownInst.setMatrixAt(i * cardsPerTree + c, _envMat4);
+    }
+  }
+  leafCrownInst.instanceMatrix.needsUpdate = true;
+  scene.add(leafCrownInst);
+
+  // 2,600 GPU-Instanced Grass & Roadside Weed Tufts (1 draw call, visible in Unreal Photoreal mode!)
+  const grassTuftCount = isMobileDevice ? 1200 : 2600;
+  const tuftPlanes = [
+    [0, 0],
+    [Math.PI / 3, 0.14],
+    [-Math.PI / 3, -0.14]
+  ];
+  const tuftPosArr = [];
+  const tuftNormArr = [];
+  const tuftIdxArr = [];
+  let tVert = 0;
+  for (let p = 0; p < tuftPlanes.length; p++) {
+    const [ang, lean] = tuftPlanes[p];
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const hw = 0.19;
+    const h = 0.42;
+    tuftPosArr.push(
+      -hw * ca, 0, -hw * sa,
+      hw * ca, 0, hw * sa,
+      lean * ca, h, lean * sa
+    );
+    tuftNormArr.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    tuftIdxArr.push(tVert, tVert + 1, tVert + 2);
+    tVert += 3;
+  }
+  const grassTuftGeom = new THREE.BufferGeometry();
+  grassTuftGeom.setAttribute('position', new THREE.Float32BufferAttribute(tuftPosArr, 3));
+  grassTuftGeom.setAttribute('normal', new THREE.Float32BufferAttribute(tuftNormArr, 3));
+  grassTuftGeom.setIndex(tuftIdxArr);
+  const grassTuftMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.90,
+    metalness: 0.0,
+    side: THREE.DoubleSide
+  });
+  const grassTuftInst = new THREE.InstancedMesh(grassTuftGeom, grassTuftMat, grassTuftCount);
+  grassTuftInst.receiveShadow = true;
+  grassTuftInst.visible = false;
+  grassTuftInst.userData.noRaycast = true;
+  const _tuftColor = new THREE.Color();
+  const _tuftPalette = [0x3d5527, 0x4b6431, 0x324720, 0x5d6b34, 0x6b6a38];
+  let placedTufts = 0;
+  for (let attempt = 0; attempt < grassTuftCount * 4 && placedTufts < grassTuftCount; attempt++) {
+    // Deterministic Halton-like scatter across the 136m x 68m Barangay lawns
+    const h1 = ((attempt * 0.6180339887) % 1);
+    const h2 = ((attempt * 0.3819660113 + Math.sin(attempt * 1.7) * 0.5 + 0.5) % 1);
+    const gx = centerX - 66 + h1 * 132;
+    const gz = centerZ - 32 + h2 * 64;
+    // Skip asphalt road + sidewalks, central 4 houses, and basketball court
+    const roadZ = getRoadCenterZ(gx);
+    if (Math.abs(gz - roadZ) < 5.6) continue;
+    if (gx > -5.5 && gx < 37.5 && gz > -4.2 && gz < 4.8) continue;
+    if (gx > 7.0 && gx < 25.0 && gz > 15.0 && gz < 24.5) continue;
+
+    const gy = -0.18 + terrainSystem.getBaseElevationAt(gx, gz);
+    const sc = 0.65 + (attempt % 9) * 0.09;
+    _envPos.set(gx, gy, gz);
+    _envQuat.setFromAxisAngle(_yAxis, (attempt * 1.93) % (Math.PI * 2));
+    _envScale.set(sc, sc * (0.85 + (attempt % 5) * 0.14), sc);
+    _envMat4.compose(_envPos, _envQuat, _envScale);
+    grassTuftInst.setMatrixAt(placedTufts, _envMat4);
+    _tuftColor.setHex(_tuftPalette[placedTufts % _tuftPalette.length]);
+    grassTuftInst.setColorAt(placedTufts, _tuftColor);
+    placedTufts++;
+  }
+  grassTuftInst.count = placedTufts;
+  grassTuftInst.instanceMatrix.needsUpdate = true;
+  if (grassTuftInst.instanceColor) grassTuftInst.instanceColor.needsUpdate = true;
+  scene.add(grassTuftInst);
+
+  // 14 Reflective Sky-Puddles along the weathered asphalt boulevard (1 instanced draw call, UE5 wet road realism!)
+  const puddleGeom = new THREE.CircleGeometry(1.0, 14);
+  puddleGeom.rotateX(-Math.PI / 2);
+  const puddlePos = puddleGeom.attributes.position;
+  for (let i = 1; i < puddlePos.count; i++) {
+    const px = puddlePos.getX(i);
+    const pz = puddlePos.getZ(i);
+    const a = Math.atan2(pz, px);
+    const rMod = 0.85 + Math.sin(a * 3.0) * 0.16 + Math.cos(a * 5.0 + 0.7) * 0.09;
+    puddlePos.setX(i, px * rMod);
+    puddlePos.setZ(i, pz * rMod);
+  }
+  puddleGeom.computeVertexNormals();
+  const puddleMat = new THREE.MeshPhysicalMaterial({
+    color: 0x161d24,
+    roughness: 0.04,
+    metalness: 0.15,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 2.4,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false
+  });
+  const puddleCount = 14;
+  const puddleInst = new THREE.InstancedMesh(puddleGeom, puddleMat, puddleCount);
+  puddleInst.visible = false;
+  puddleInst.userData.noRaycast = true;
+  for (let i = 0; i < puddleCount; i++) {
+    const px = centerX - 52 + i * 8.1 + Math.sin(i * 2.3) * 1.4;
+    const side = i % 2 === 0 ? -1.85 : 1.75;
+    const pz = getRoadCenterZ(px) + side;
+    const py = -0.154 + terrainSystem.getBaseElevationAt(px, pz);
+    _envPos.set(px, py, pz);
+    _envQuat.setFromAxisAngle(_yAxis, i * 1.1);
+    _envScale.set(1.5 + (i % 3) * 0.55, 1, 0.78 + (i % 2) * 0.35);
+    _envMat4.compose(_envPos, _envQuat, _envScale);
+    puddleInst.setMatrixAt(i, _envMat4);
+  }
+  puddleInst.instanceMatrix.needsUpdate = true;
+  scene.add(puddleInst);
+
   // Distant rolling mountain ridge framing the horizon in Unreal Photoreal mode
   const horizonGroup = new THREE.Group();
   horizonGroup.visible = false;
@@ -339,8 +526,8 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   }
   ridgeGeom.computeVertexNormals();
   const ridgeMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4a3e,
-    roughness: 0.96,
+    color: 0x738696,
+    roughness: 0.98,
     metalness: 0.0,
     side: THREE.BackSide
   });
@@ -458,6 +645,10 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   function applyEnvironmentRenderStyle(style = 'stylized') {
     const isPhotoreal = style === 'photoreal';
     horizonGroup.visible = isPhotoreal;
+    grassTuftInst.visible = isPhotoreal;
+    puddleInst.visible = isPhotoreal;
+    crownInst.visible = !isPhotoreal;
+    leafCrownInst.visible = isPhotoreal;
 
     if (isPhotoreal) {
       // Dramatic Unreal Engine 5 Golden-Hour Sun + Low Grounded Ambient Fill (crisp dark shadows!)

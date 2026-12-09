@@ -4120,13 +4120,17 @@ function applyScenePhotorealMaterials(isPhotoreal) {
       if (mat.color) {
         mat.color.setHex(orig.hex);
         mat.color.getHSL(_pbrHslScratch);
-        // Grounded UE5 physical albedo range: tame neon saturation & blown-out pastel lightness
-        const s = Math.min(_pbrHslScratch.s * 0.52, 0.44);
-        const l = Math.min(_pbrHslScratch.l * 0.72, 0.58);
-        mat.color.setHSL(_pbrHslScratch.h, s, Math.max(0.06, l));
+        // Grounded UE5 physical albedo range: tame neon saturation, weathered concrete tint for canvas-textured surfaces (e.g. basketball court)
+        if (mat.map && _pbrHslScratch.s < 0.08 && _pbrHslScratch.l > 0.85) {
+          mat.color.setHex(0x8c877d);
+        } else {
+          const s = Math.min(_pbrHslScratch.s * 0.42, 0.36);
+          const l = Math.min(_pbrHslScratch.l * 0.68, 0.54);
+          mat.color.setHSL(_pbrHslScratch.h, s, Math.max(0.06, l));
+        }
       }
-      mat.roughness = orig.metalness > 0.45 ? Math.max(0.28, orig.roughness) : Math.max(0.68, orig.roughness);
-      if (mat.bumpMap) mat.bumpScale = Math.max(orig.bumpScale * 1.8, 0.025);
+      mat.roughness = orig.metalness > 0.45 ? Math.max(0.26, orig.roughness) : Math.max(0.72, orig.roughness);
+      if (mat.bumpMap) mat.bumpScale = Math.max(orig.bumpScale * 2.0, 0.028);
     } else {
       if (mat.color) mat.color.setHex(orig.hex);
       mat.roughness = orig.roughness;
