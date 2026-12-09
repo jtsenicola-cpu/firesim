@@ -130,9 +130,9 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 		for wall in get_tree().get_nodes_in_group("destructible_walls"):
 			if not is_instance_valid(wall):
 				continue
-			var d := wall.global_position.distance_to(center)
+			var d: float = (wall as Node3D).global_position.distance_to(center)
 			if d <= radius + 1.6:
-				var falloff := clampf(1.0 - (d / (radius + 1.6)) * 0.65, 0.35, 1.0)
+				var falloff: float = clampf(1.0 - (d / (radius + 1.6)) * 0.65, 0.35, 1.0)
 				wall.apply_structural_damage(wall_damage * falloff, "explosive", center)
 
 		for win in get_tree().get_nodes_in_group("shatterable_windows"):

@@ -25,6 +25,24 @@ func _ready() -> void:
 	WorldSim.kill_recorded.connect(_on_kill_recorded)
 	if _player != null:
 		_player.hit_confirmed.connect(_on_player_hit)
+	_check_cli_screenshot()
+
+func _check_cli_screenshot() -> void:
+	var out_path := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--screenshot="):
+			out_path = arg.substr("--screenshot=".length())
+			break
+	if out_path == "":
+		return
+	for _i in range(18):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	if img != null:
+		img.save_png(out_path)
+		print("[VERIFY] Saved screenshot: ", out_path, " FPS=", Engine.get_frames_per_second())
+	get_tree().quit(0)
 
 func _setup_environment_and_sun() -> void:
 	var env := Environment.new()
@@ -38,26 +56,22 @@ func _setup_environment_and_sun() -> void:
 	sky.sky_material = sky_mat
 	env.sky = sky
 
-	# Fast, crisp Forward+ Filmic Lighting (60+ FPS; clean sky IBL + medium SSAO)
+	# Fast, crisp Forward+ Filmic Lighting (smooth 60 FPS on laptops & desktops)
 	env.background_energy_multiplier = 0.85
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.90
+	env.tonemap_exposure = 0.92
 	env.tonemap_white = 6.0
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.55
-	env.ambient_light_energy = 0.55
+	env.ambient_light_sky_contribution = 0.52
+	env.ambient_light_energy = 0.52
 	env.sdfgi_enabled = false
-	env.ssao_enabled = true
-	env.ssao_intensity = 1.25
+	env.ssao_enabled = false
 	env.ssil_enabled = false
 	env.ssr_enabled = false
-	env.glow_enabled = true
-	env.glow_intensity = 0.12
-	env.glow_bloom = 0.015
-	env.glow_hdr_threshold = 1.5
+	env.glow_enabled = false
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.68, 0.78, 0.90)
-	env.fog_density = 0.0020
+	env.fog_density = 0.0018
 	env.fog_sky_affect = 0.20
 
 	var world_env := WorldEnvironment.new()
@@ -68,10 +82,10 @@ func _setup_environment_and_sun() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
 	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 1.2
+	sun.light_energy = 1.25
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 110.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 85.0
 	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
 	add_child(sun)
 

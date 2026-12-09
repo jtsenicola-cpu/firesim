@@ -86,8 +86,8 @@ func _pick_best_target() -> FighterController:
 	for f in WorldSim.fighters:
 		if f == _fighter or not is_instance_valid(f) or f.is_ko:
 			continue
-		var d := _fighter.global_position.distance_to(f.global_position)
-		var score := 100.0 - d * 3.0
+		var d: float = _fighter.global_position.distance_to((f as Node3D).global_position)
+		var score: float = 100.0 - d * 3.0
 		if _has_line_of_sight(f):
 			score += 28.0
 		if f == _target:

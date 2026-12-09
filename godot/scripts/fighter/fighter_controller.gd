@@ -11,7 +11,7 @@ extends CharacterBody3D
 @export var sprint_speed: float = 7.4
 @export var crouch_speed: float = 3.0
 @export var jump_velocity: float = 6.2
-@export var model_yaw_offset: float = PI ## Flip to 0.0 if your GLB faces -Z already
+@export var model_yaw_offset: float = 0.0 ## Faces away from over-the-shoulder camera (-Z)
 
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
@@ -25,6 +25,7 @@ signal hit_confirmed(was_kill: bool)
 
 var hp: float = 100.0
 var is_ko: bool = false
+var spawn_protection: float = 1.5
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
@@ -50,7 +51,7 @@ func _ready() -> void:
 	_hit_flash_mat = StandardMaterial3D.new()
 	_hit_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_hit_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_hit_flash_mat.albedo_color = Color(1.0, 0.22, 0.16, 0.36)
+	_hit_flash_mat.albedo_color = Color(1.0, 0.22, 0.16, 0.22)
 	_setup_collider()
 	_setup_soldier_model()
 	_setup_contact_shadow()
@@ -158,6 +159,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
+	spawn_protection = maxf(0.0, spawn_protection - delta)
 	if hit_flash_timer > 0.0:
 		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
 		_update_hit_flash()
@@ -299,7 +301,7 @@ func _perform_melee_attack() -> void:
 
 	if hit_target != null:
 		var kb := (hit_target.global_position - global_position).normalized() * 7.5 + Vector3.UP * 2.5
-		var killed := hit_target.hp - MELEE_DAMAGE <= 0.0
+		var killed: bool = hit_target.hp - MELEE_DAMAGE <= 0.0
 		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists")
 		hit_confirmed.emit(killed)
 	else:
@@ -325,9 +327,10 @@ func _perform_rifle_shot() -> void:
 	if res:
 		end_pos = res.position
 		var col: Object = res.collider
-		if col is FighterController and not col.is_ko:
-			var killed := col.hp - RIFLE_DAMAGE <= 0.0
-			col.take_damage(RIFLE_DAMAGE, self, dir * 2.6, "Assault Rifle")
+		if col is FighterController and not (col as FighterController).is_ko:
+			var target_f := col as FighterController
+			var killed: bool = target_f.hp - RIFLE_DAMAGE <= 0.0
+			target_f.take_damage(RIFLE_DAMAGE, self, dir * 2.6, "Assault Rifle")
 			hit_confirmed.emit(killed)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
@@ -396,7 +399,7 @@ func _spawn_tracer_and_muzzle(from_pos: Vector3, to_pos: Vector3) -> void:
 	get_tree().create_timer(0.055).timeout.connect(fx.queue_free)
 
 func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists") -> void:
-	if is_ko or not WorldSim.is_authority():
+	if is_ko or spawn_protection > 0.0 or not WorldSim.is_authority():
 		return
 	hp = maxf(0.0, hp - amount)
 	velocity += knockback
@@ -412,6 +415,7 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 func _respawn() -> void:
 	is_ko = false
 	hp = max_hp
+	spawn_protection = 1.5
 	global_position = WorldSim.pick_respawn_point(self)
 	velocity = Vector3.ZERO
 	_current_anim = ""
