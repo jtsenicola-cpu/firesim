@@ -28,8 +28,31 @@ var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: flo
 var _persistent_rubble: Array[Node] = []
 const MAX_PERSISTENT_RUBBLE: int = 180
 var _nav_region: NavigationRegion3D = null
+var _terrain: Node = null
+var _water_grid: Node = null
 var _rebake_queued: bool = false
 var _puff_tex: ImageTexture = null
+
+func register_terrain(t: Node) -> void:
+	_terrain = t
+
+func get_terrain() -> Node:
+	return _terrain
+
+func register_water_grid(w: Node) -> void:
+	_water_grid = w
+
+func get_water_grid() -> Node:
+	return _water_grid
+
+func add_water_at(world_pos: Vector3, volume_m3: float, splash_radius: float = 1.6) -> void:
+	if _water_grid != null and is_instance_valid(_water_grid):
+		_water_grid.add_water_at(world_pos, volume_m3, splash_radius)
+
+func sample_water_at(wx: float, wz: float) -> Dictionary:
+	if _water_grid != null and is_instance_valid(_water_grid):
+		return _water_grid.sample_water_at(wx, wz)
+	return { "depth": 0.0, "surface_y": -10.0, "flow_x": 0.0, "flow_z": 0.0 }
 
 func get_soft_puff_texture() -> ImageTexture:
 	if _puff_tex != null:
@@ -59,6 +82,8 @@ func reset_world_tracking() -> void:
 	house_structures.clear()
 	_persistent_rubble.clear()
 	_nav_region = null
+	_terrain = null
+	_water_grid = null
 	_rebake_queued = false
 
 func register_structural_element(elem: Node) -> void:
@@ -299,6 +324,12 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 		return
 	explosion_occurred.emit(center, radius)
 	_spawn_explosion_vfx(center, radius)
+
+	# 0. Carve real 3D blast crater into TerrainDeformer & refresh WaterGrid bed so water pools inside!
+	if _terrain != null and is_instance_valid(_terrain) and center.y < 3.2:
+		_terrain.carve_crater(center, radius * 0.56, clampf(radius * 0.17, 0.55, 1.55))
+		if _water_grid != null and is_instance_valid(_water_grid):
+			_water_grid.refresh_bed_from_terrain()
 
 	# 1. Damage & launch fighters inside blast radius
 	for f in fighters:

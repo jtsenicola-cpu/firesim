@@ -11,6 +11,8 @@ const JeepneyScript := preload("res://scripts/world/jeepney_vehicle.gd")
 const MedkitScript := preload("res://scripts/world/medkit_pickup.gd")
 const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 const SandboxControllerScript := preload("res://scripts/world/sandbox_controller.gd")
+const TerrainDeformerScript := preload("res://scripts/world/terrain_deformer.gd")
+const WaterGridScript := preload("res://scripts/sim/water_grid.gd")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -51,6 +53,7 @@ func _check_cli_screenshot() -> void:
 	var test_ragdoll := false
 	var test_sandbox := false
 	var test_destruction := false
+	var test_crater_water := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
@@ -60,11 +63,27 @@ func _check_cli_screenshot() -> void:
 			test_sandbox = true
 		elif arg == "--test-destruction":
 			test_destruction = true
+		elif arg == "--test-crater-water":
+			test_crater_water = true
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_destruction:
+	if test_crater_water:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		for _s in range(6):
+			await get_tree().process_frame
+		# Carve 2 deep blast craters right into the asphalt boulevard & pour shallow water into them!
+		WorldSim.trigger_explosion(Vector3(-2.5, 0.2, 7.5), 6.2, 140.0, 0.0, null, "C4")
+		WorldSim.trigger_explosion(Vector3(-2.5, 0.2, 7.5), 5.2, 120.0, 0.0, null, "C4")
+		WorldSim.trigger_explosion(Vector3(5.5, 0.2, 7.5), 6.5, 140.0, 0.0, null, "Meteor")
+		for _w in range(6):
+			WorldSim.add_water_at(Vector3(-2.5, 0.0, 7.5), 5.5, 3.2)
+			WorldSim.add_water_at(Vector3(5.5, 0.0, 7.5), 6.0, 3.4)
+			await get_tree().process_frame
+		for _d in range(36):
+			await get_tree().process_frame
+	elif test_destruction:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		for _s in range(6):
 			await get_tree().process_frame
@@ -154,11 +173,14 @@ func _setup_nav_region_and_world() -> void:
 	add_child(_nav_region)
 	WorldSim.register_nav_region(_nav_region)
 
-	# Textured Barangay ground, asphalt boulevard, and concrete sidewalks
-	_add_static_box_mat(_nav_region, Vector3(0.0, -0.25, 0.0), Vector3(110.0, 0.5, 110.0), PBRMaterials.make_grass())
-	_add_static_box_mat(_nav_region, Vector3(0.0, 0.01, 7.5), Vector3(110.0, 0.06, 8.2), PBRMaterials.make_asphalt())
-	_add_static_box_mat(_nav_region, Vector3(0.0, 0.05, 3.0), Vector3(110.0, 0.10, 1.8), PBRMaterials.make_concrete(Color(0.64, 0.64, 0.62)))
-	_add_static_box_mat(_nav_region, Vector3(0.0, 0.05, 12.0), Vector3(110.0, 0.10, 1.8), PBRMaterials.make_concrete(Color(0.64, 0.64, 0.62)))
+	# Real-time Deformable Terrain (grass, sidewalks & asphalt boulevard baked into HeightMapShape3D) + Shallow-Water Fluid Grid!
+	var terrain := TerrainDeformerScript.new()
+	terrain.name = "TerrainDeformer"
+	_nav_region.add_child(terrain)
+
+	var water_grid := WaterGridScript.new()
+	water_grid.name = "WaterGrid"
+	add_child(water_grid)
 
 	# Yellow boulevard center dashes & 3 pedestrian zebra crosswalks
 	for i in range(-10, 11):

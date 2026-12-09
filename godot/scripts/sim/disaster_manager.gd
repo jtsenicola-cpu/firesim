@@ -79,10 +79,11 @@ func trigger_earthquake() -> void:
 	disaster_status_changed.emit("EARTHQUAKE! Seismic S-waves shaking Barangay San Isidro!")
 
 func trigger_flash_flood() -> void:
-	_flood_timer = 18.0
-	if _flood_mesh != null:
-		_flood_mesh.visible = true
-	disaster_status_changed.emit("FLASH FLOOD surging across the Barangay street!")
+	_flood_timer = 14.0
+	var wg: Node = WorldSim.get_water_grid()
+	if wg != null and is_instance_valid(wg):
+		wg.inject_flash_flood_bore(0.85)
+	disaster_status_changed.emit("FLASH FLOOD bore wave surging across Barangay San Isidro!")
 
 func get_flood_surface_y() -> float:
 	return _flood_level if _flood_timer > 0.0 else -10.0
@@ -157,32 +158,10 @@ func _step_earthquake(delta: float) -> void:
 
 func _step_flash_flood(delta: float) -> void:
 	if _flood_timer <= 0.0:
-		if _flood_mesh != null and _flood_mesh.visible:
-			_flood_level = lerpf(_flood_level, -0.35, clampf(delta * 1.5, 0.0, 1.0))
-			_flood_mesh.position.y = _flood_level
-			if _flood_level <= -0.25:
-				_flood_mesh.visible = false
 		return
 	_flood_timer -= delta
-	var target_h := 0.82 if _flood_timer > 4.0 else -0.20
-	_flood_level = lerpf(_flood_level, target_h, clampf(delta * 1.1, 0.0, 1.0))
-	if _flood_mesh != null:
-		_flood_mesh.visible = true
-		_flood_mesh.position.y = _flood_level
-
-	# Extinguish ground fires & apply buoyant hydrodynamic drag/current to wading fighters
-	if _flood_level > 0.15:
-		for fire in get_tree().get_nodes_in_group("fire_hazards"):
-			if is_instance_valid(fire) and (fire as Node3D).global_position.y < _flood_level + 0.3:
-				fire.suppress_with_water(2.5 * delta)
-		for f in WorldSim.fighters:
-			if not is_instance_valid(f) or f.is_ko:
-				continue
-			var fc := f as CharacterBody3D
-			var depth := _flood_level - fc.global_position.y
-			if depth > 0.15:
-				if f.has_method("extinguish_burn"):
-					f.extinguish_burn()
-				fc.velocity.x += 4.2 * delta # Eastward flood current
-				if depth > 0.55:
-					fc.velocity.y = maxf(fc.velocity.y, (depth - 0.55) * 6.5)
+	# Periodically feed the surging shallow-water flood wave during the first 8 seconds!
+	if _flood_timer > 6.0 and fmod(_flood_timer, 1.4) < delta:
+		var wg: Node = WorldSim.get_water_grid()
+		if wg != null and is_instance_valid(wg):
+			wg.inject_flash_flood_bore(0.45)

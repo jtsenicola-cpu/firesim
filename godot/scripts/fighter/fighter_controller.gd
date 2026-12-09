@@ -365,6 +365,21 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				velocity += wish_dir * 3.8
 		velocity.y = jump_velocity * vault_boost
 
+	# Shallow-water wading, flow current, fire extinguishing & waist-deep swimming buoyancy!
+	var water_sample := WorldSim.sample_water_at(global_position.x, global_position.z)
+	var w_depth: float = float(water_sample["depth"])
+	if w_depth > 0.15 and global_position.y <= float(water_sample["surface_y"]) + 0.15:
+		extinguish_burn()
+		velocity.x += float(water_sample["flow_x"]) * 1.8 * delta
+		velocity.z += float(water_sample["flow_z"]) * 1.8 * delta
+		if w_depth > 0.72:
+			# Waist-deep swimming drag + upward buoyancy toward water surface
+			velocity.x *= exp(-2.8 * delta)
+			velocity.z *= exp(-2.8 * delta)
+			var target_y := float(water_sample["surface_y"]) - 0.85
+			if global_position.y < target_y:
+				velocity.y = maxf(velocity.y, (target_y - global_position.y) * 9.0)
+
 	# Rotate body smoothly toward aim direction (or travel direction when sprinting)
 	var face_yaw := _aim_yaw
 	if not cmd.secondary_held and wish_dir.length_squared() > 0.04 and not is_player:
@@ -592,7 +607,8 @@ func _fire_watergun_stream() -> void:
 			tf.extinguish_burn()
 			tf.velocity += dir * 4.5 + Vector3.UP * 0.8
 			hit_confirmed.emit(false)
-	# Suppress any fire hazards near the water stream impact point
+	# Suppress any fire hazards near the water stream impact point & deposit real shallow water!
+	WorldSim.add_water_at(end_pos, 0.55, 1.5)
 	for fire in get_tree().get_nodes_in_group("fire_hazards"):
 		if is_instance_valid(fire) and (fire as Node3D).global_position.distance_to(end_pos) <= 2.6:
 			fire.suppress_with_water(0.45)

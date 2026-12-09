@@ -133,6 +133,7 @@ func _apply_tool_at_mouse(screen_pos: Vector2) -> void:
 				fh.setup(pt, 1.15, null)
 				status_message.emit("Ignited fire at (%.1f, %.1f)" % [pt.x, pt.z])
 		SandboxTool.WATER:
+			WorldSim.add_water_at(pt, 2.2, 2.2)
 			for fire in get_tree().get_nodes_in_group("fire_hazards"):
 				if is_instance_valid(fire) and (fire as Node3D).global_position.distance_to(pt) <= 3.6:
 					fire.suppress_with_water(0.75)
