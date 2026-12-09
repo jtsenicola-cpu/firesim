@@ -49,9 +49,9 @@ func add_water_at(world_pos: Vector3, volume_m3: float, splash_radius: float = 1
 	if _water_grid != null and is_instance_valid(_water_grid):
 		_water_grid.add_water_at(world_pos, volume_m3, splash_radius)
 
-func sample_water_at(wx: float, wz: float) -> Dictionary:
+func sample_water_at(wx: float, wz: float, wy: float = 0.0) -> Dictionary:
 	if _water_grid != null and is_instance_valid(_water_grid):
-		return _water_grid.sample_water_at(wx, wz)
+		return _water_grid.sample_water_at(wx, wz, wy)
 	return { "depth": 0.0, "surface_y": -10.0, "flow_x": 0.0, "flow_z": 0.0 }
 
 func get_soft_puff_texture() -> ImageTexture:
@@ -76,6 +76,9 @@ func register_rubble_piece(rb: Node) -> void:
 		var oldest: Node = _persistent_rubble.pop_front()
 		if is_instance_valid(oldest):
 			oldest.queue_free()
+
+func get_persistent_rubble() -> Array[Node]:
+	return _persistent_rubble
 
 func reset_world_tracking() -> void:
 	fighters.clear()

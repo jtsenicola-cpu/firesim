@@ -365,8 +365,8 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				velocity += wish_dir * 3.8
 		velocity.y = jump_velocity * vault_boost
 
-	# Shallow-water wading, flow current, fire extinguishing & waist-deep swimming buoyancy!
-	var water_sample := WorldSim.sample_water_at(global_position.x, global_position.z)
+	# Shallow-water wading, flow current, fire extinguishing & waist-deep swimming buoyancy (ground + upper floors)!
+	var water_sample := WorldSim.sample_water_at(global_position.x, global_position.z, global_position.y)
 	var w_depth: float = float(water_sample["depth"])
 	if w_depth > 0.15 and global_position.y <= float(water_sample["surface_y"]) + 0.15:
 		extinguish_burn()

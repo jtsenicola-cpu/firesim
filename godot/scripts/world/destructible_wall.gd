@@ -215,6 +215,8 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 		rb.collision_layer = 4
 		rb.collision_mask = 1
 		rb.mass = 1.4 if is_timber else (4.8 if (is_slab or is_roof) else 2.4)
+		# Archimedes buoyancy density: wood (0.55) floats on water & drifts; concrete masonry (2.2) sinks with drag
+		rb.set_meta("buoyant_density", 0.55 if is_timber else 2.2)
 		var spread := Vector3(
 			randf_range(-minf(1.6, _wall_size.x * 0.4), minf(1.6, _wall_size.x * 0.4)),
 			randf_range(-minf(1.0, _wall_size.y * 0.35), minf(1.0, _wall_size.y * 0.35)),

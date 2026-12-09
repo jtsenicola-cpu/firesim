@@ -14,6 +14,10 @@ const MAX_Z: float = 36.0
 const CELL_X: float = (MAX_X - MIN_X) / float(NX)
 const CELL_Z: float = (MAX_Z - MIN_Z) / float(NZ)
 
+const HOUSE_CENTERS_X := [-16.5, -5.5, 5.5, 16.5]
+const HOUSE_CENTER_Z: float = -1.6
+const FLOOR_HEIGHT: float = 3.0
+
 var _depth: PackedFloat32Array = PackedFloat32Array()
 var _bed: PackedFloat32Array = PackedFloat32Array()
 var _qx: PackedFloat32Array = PackedFloat32Array() ## (NX+1) * NZ horizontal flux
@@ -21,6 +25,7 @@ var _qz: PackedFloat32Array = PackedFloat32Array() ## NX * (NZ+1) vertical flux
 var _has_water: bool = false
 var _mesh_inst: MeshInstance3D = null
 var _array_mesh: ArrayMesh = null
+var _upper_pools: Dictionary = {} ## "hid_fl" -> { hid, fl, depth, mesh, waterfall }
 var _sim_accum: float = 0.0
 var _fire_accum: float = 0.0
 
@@ -44,8 +49,70 @@ func _ready() -> void:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_mesh_inst.material_override = mat
 	add_child(_mesh_inst)
+	_init_upper_floor_pools()
 
 	WorldSim.register_water_grid(self)
+
+func _init_upper_floor_pools() -> void:
+	var pool_mat := StandardMaterial3D.new()
+	pool_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pool_mat.albedo_color = Color(0.16, 0.58, 0.78, 0.68)
+	pool_mat.roughness = 0.08
+	pool_mat.metallic = 0.14
+
+	var fall_mat := StandardMaterial3D.new()
+	fall_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fall_mat.albedo_color = Color(0.58, 0.88, 0.98, 0.56)
+	fall_mat.roughness = 0.10
+
+	for hid in range(HOUSE_CENTERS_X.size()):
+		var hx: float = HOUSE_CENTERS_X[hid]
+		for fl in [1, 2]:
+			var key := "%d_%d" % [hid, fl]
+			var floor_y := float(fl) * FLOOR_HEIGHT + 0.18
+			var pm := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(6.1, 0.10, 5.65)
+			pm.mesh = bm
+			pm.position = Vector3(hx + 1.1, floor_y, HOUSE_CENTER_Z)
+			pm.visible = false
+			pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pm.material_override = pool_mat
+			add_child(pm)
+
+			# Cascading waterfall sheet at stairwell lip when upper floor drains downward!
+			var wf := MeshInstance3D.new()
+			var wb := BoxMesh.new()
+			wb.size = Vector3(0.28, FLOOR_HEIGHT, 1.8)
+			wf.mesh = wb
+			wf.position = Vector3(hx - 2.0, floor_y - FLOOR_HEIGHT * 0.5, HOUSE_CENTER_Z + 0.2)
+			wf.visible = false
+			wf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wf.material_override = fall_mat
+			add_child(wf)
+
+			_upper_pools[key] = { "hid": hid, "fl": fl, "depth": 0.0, "floor_y": floor_y, "mesh": pm, "waterfall": wf }
+
+func _find_house_index_at(wx: float, wz: float) -> int:
+	if absf(wz - HOUSE_CENTER_Z) > 3.1:
+		return -1
+	for i in range(HOUSE_CENTERS_X.size()):
+		if absf(wx - HOUSE_CENTERS_X[i]) <= 4.3:
+			return i
+	return -1
+
+func _is_upper_slab_intact(hid: int, fl: int) -> bool:
+	var entry: Dictionary = WorldSim.house_structures.get(hid, {})
+	if entry.is_empty():
+		return true
+	var collapsed: Dictionary = entry.get("collapsed", {})
+	if bool(collapsed.get(fl - 1, false)):
+		return false
+	for e in entry.get("elements", []):
+		if is_instance_valid(e) and not bool(e.get("is_destroyed")):
+			if bool(e.get("is_slab")) and int(e.get("floor_index")) == fl - 1:
+				return true
+	return false
 
 func refresh_bed_from_terrain() -> void:
 	var terr: Node = WorldSim.get_terrain()
@@ -57,6 +124,18 @@ func refresh_bed_from_terrain() -> void:
 			_bed[iz * NX + ix] = h
 
 func add_water_at(world_pos: Vector3, volume_m3: float, splash_radius: float = 1.6) -> void:
+	# Route upper-story water onto Floor 2 or Floor 3 pools if sprayed onto an upper floor!
+	if world_pos.y >= 2.2:
+		var hid := _find_house_index_at(world_pos.x, world_pos.z)
+		if hid >= 0:
+			var fl := 2 if world_pos.y >= 5.2 else 1
+			var key := "%d_%d" % [hid, fl]
+			if _upper_pools.has(key) and _is_upper_slab_intact(hid, fl):
+				var pool: Dictionary = _upper_pools[key]
+				var area := 6.1 * 5.65
+				pool["depth"] = minf(1.25, float(pool["depth"]) + volume_m3 / area * 2.2)
+				return
+
 	var r := maxf(0.8, splash_radius)
 	var min_ix := maxi(0, int(floor((world_pos.x - r - MIN_X) / CELL_X)))
 	var max_ix := mini(NX - 1, int(ceil((world_pos.x + r - MIN_X) / CELL_X)))
@@ -94,7 +173,19 @@ func inject_flash_flood_bore(depth_add: float = 0.68) -> void:
 			_qx[iz * (NX + 1) + ix + 1] += 3.8 if on_street else 1.8
 	_has_water = true
 
-func sample_water_at(wx: float, wz: float) -> Dictionary:
+func sample_water_at(wx: float, wz: float, wy: float = 0.0) -> Dictionary:
+	# Check upper-story floor pools first if sampling at upper-floor elevation!
+	if wy >= 2.2:
+		var hid := _find_house_index_at(wx, wz)
+		if hid >= 0:
+			var fl := 2 if wy >= 5.2 else 1
+			var key := "%d_%d" % [hid, fl]
+			if _upper_pools.has(key):
+				var pool: Dictionary = _upper_pools[key]
+				var d_up: float = float(pool["depth"])
+				if d_up > 0.015:
+					return { "depth": d_up, "surface_y": float(pool["floor_y"]) + d_up, "flow_x": -0.6, "flow_z": 0.0 }
+
 	if not _has_water or wx < MIN_X or wx > MAX_X or wz < MIN_Z or wz > MAX_Z:
 		return { "depth": 0.0, "surface_y": -10.0, "flow_x": 0.0, "flow_z": 0.0 }
 	var ix := clampi(int(floor((wx - MIN_X) / CELL_X)), 0, NX - 1)
@@ -113,6 +204,9 @@ func sample_water_at(wx: float, wz: float) -> Dictionary:
 	}
 
 func _physics_process(delta: float) -> void:
+	_step_upper_floor_pools(delta)
+	_step_object_buoyancy(delta)
+
 	if not _has_water:
 		return
 	_sim_accum += delta
@@ -123,7 +217,7 @@ func _physics_process(delta: float) -> void:
 		_step_shallow_water(dt * 0.5)
 		_rebuild_water_mesh()
 
-	# Suppress ground fires standing in water (4 Hz)
+	# Suppress ground & upper-floor fires standing in water (4 Hz)
 	_fire_accum += delta
 	if _fire_accum >= 0.25:
 		_fire_accum = 0.0
@@ -131,9 +225,101 @@ func _physics_process(delta: float) -> void:
 			if not is_instance_valid(fire):
 				continue
 			var fp := (fire as Node3D).global_position
-			var w := sample_water_at(fp.x, fp.z)
-			if float(w["depth"]) > 0.04 and fp.y <= float(w["surface_y"]) + 0.25:
-				fire.suppress_with_water(0.85)
+			var w := sample_water_at(fp.x, fp.z, fp.y)
+			if float(w["depth"]) > 0.03 and fp.y <= float(w["surface_y"]) + 0.35:
+				fire.suppress_with_water(0.95)
+
+func _step_upper_floor_pools(delta: float) -> void:
+	for key in _upper_pools.keys():
+		var pool: Dictionary = _upper_pools[key]
+		var d: float = float(pool["depth"])
+		var pm: MeshInstance3D = pool["mesh"]
+		var wf: MeshInstance3D = pool["waterfall"]
+		if d <= 0.01:
+			pm.visible = false
+			wf.visible = false
+			continue
+
+		var hid: int = int(pool["hid"])
+		var fl: int = int(pool["fl"])
+		var intact := _is_upper_slab_intact(hid, fl)
+		var drain_rate := 0.0
+		if not intact:
+			# Breached floor slab drains rapidly downward into the story below!
+			drain_rate = minf(d, 0.85 * delta)
+		elif d > 0.22:
+			# Stairwell overflow drains gently into the lower floor as a cascading waterfall!
+			drain_rate = minf(d - 0.20, 0.14 * delta)
+
+		if drain_rate > 0.0005:
+			d = maxf(0.0, d - drain_rate)
+			var vol := drain_rate * (6.1 * 5.65)
+			var hx: float = HOUSE_CENTERS_X[hid]
+			if fl == 2:
+				add_water_at(Vector3(hx + 1.0, 3.5, HOUSE_CENTER_Z), vol, 2.2)
+			else:
+				add_water_at(Vector3(hx - 1.5, 0.1, HOUSE_CENTER_Z + 0.2), vol, 2.6)
+			wf.visible = true
+		else:
+			wf.visible = false
+
+		pool["depth"] = maxf(0.0, d - 0.002 * delta)
+		if float(pool["depth"]) > 0.012:
+			pm.visible = true
+			var h_vis := maxf(0.04, float(pool["depth"]))
+			pm.scale.y = h_vis / 0.10
+			pm.position.y = float(pool["floor_y"]) + h_vis * 0.5
+		else:
+			pm.visible = false
+			wf.visible = false
+
+func _step_object_buoyancy(delta: float) -> void:
+	# Archimedes Buoyancy & hydrodynamic drag/current on RigidBody3D rubble, timber planks & ragdolls!
+	# Ported from engine/buoyancy.js: wood (density ~0.55) floats & drifts; concrete (density ~2.2) sinks with drag.
+	var rubble_list: Array = WorldSim.get_persistent_rubble()
+	for rb in rubble_list:
+		if not is_instance_valid(rb) or not (rb is RigidBody3D):
+			continue
+		var body := rb as RigidBody3D
+		var pos := body.global_position
+		var w := sample_water_at(pos.x, pos.z, pos.y)
+		var depth: float = float(w["depth"])
+		if depth <= 0.04:
+			continue
+		var surf_y: float = float(w["surface_y"])
+		var submerge := surf_y - pos.y
+		if submerge <= -0.05:
+			continue
+		var density: float = float(body.get_meta("buoyant_density", 1.8))
+		var sub_frac := clampf((submerge + 0.12) / 0.28, 0.0, 1.0)
+		# Upward Archimedes buoyancy force: (water_density / body_density) * mass * g * sub_frac
+		var buoy_accel := (1.0 / maxf(0.25, density)) * 9.81 * sub_frac
+		body.apply_central_force(Vector3.UP * (buoy_accel * body.mass))
+		# Hydrodynamic water drag & flow-current advection
+		var flow := Vector3(float(w["flow_x"]), 0.0, float(w["flow_z"]))
+		var rel_vel := flow - body.linear_velocity
+		body.apply_central_force(Vector3(rel_vel.x, -body.linear_velocity.y * 1.4, rel_vel.z) * (body.mass * 2.8 * sub_frac))
+		body.angular_velocity *= exp(-3.2 * sub_frac * delta)
+
+	# Also float active Euphoria ragdoll chests/hips in deep water!
+	for f in WorldSim.fighters:
+		if not is_instance_valid(f) or not f.is_ko:
+			continue
+		var rag: Node = f.get("_ragdoll")
+		if rag == null or not bool(rag.get("is_active")):
+			continue
+		var pbs: Dictionary = rag.get("_phys_bones")
+		for bname in ["Hips_16", "Chest_8", "Head_6"]:
+			var pb: PhysicalBone3D = pbs.get(bname, null)
+			if pb == null or not is_instance_valid(pb):
+				continue
+			var w := sample_water_at(pb.global_position.x, pb.global_position.z, pb.global_position.y)
+			var surf_y: float = float(w["surface_y"])
+			if float(w["depth"]) > 0.25 and pb.global_position.y < surf_y - 0.08:
+				var lift := clampf((surf_y - pb.global_position.y) * 14.0, 0.0, 12.0)
+				pb.linear_velocity.y = lerpf(pb.linear_velocity.y, lift * 0.35, clampf(delta * 6.0, 0.0, 1.0))
+				pb.linear_velocity.x = lerpf(pb.linear_velocity.x, float(w["flow_x"]) * 0.7, clampf(delta * 3.0, 0.0, 1.0))
+				pb.linear_velocity.z = lerpf(pb.linear_velocity.z, float(w["flow_z"]) * 0.7, clampf(delta * 3.0, 0.0, 1.0))
 
 func _step_shallow_water(dt: float) -> void:
 	var g := 9.81

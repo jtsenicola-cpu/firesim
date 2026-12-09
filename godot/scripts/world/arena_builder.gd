@@ -54,6 +54,7 @@ func _check_cli_screenshot() -> void:
 	var test_sandbox := false
 	var test_destruction := false
 	var test_crater_water := false
+	var test_upper_water := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
@@ -65,11 +66,32 @@ func _check_cli_screenshot() -> void:
 			test_destruction = true
 		elif arg == "--test-crater-water":
 			test_crater_water = true
+		elif arg == "--test-upper-water":
+			test_upper_water = true
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_crater_water:
+	if test_upper_water:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		_cutaway_enabled = true
+		for n in _front_facade_nodes:
+			if is_instance_valid(n):
+				n.visible = false
+		for _s in range(6):
+			await get_tree().process_frame
+		# Flood Floor 3 & Floor 2 of House 3 (cutaway!) + fill a street crater with floating timber!
+		for _w in range(8):
+			WorldSim.add_water_at(Vector3(6.5, 6.5, -1.6), 4.5, 2.2)
+			WorldSim.add_water_at(Vector3(6.5, 3.5, -1.6), 4.5, 2.2)
+			await get_tree().process_frame
+		WorldSim.trigger_explosion(Vector3(-2.5, 0.2, 7.5), 5.8, 140.0, 0.0, null, "C4")
+		for _w2 in range(6):
+			WorldSim.add_water_at(Vector3(-2.5, 0.0, 7.5), 6.5, 3.2)
+			await get_tree().process_frame
+		for _d in range(36):
+			await get_tree().process_frame
+	elif test_crater_water:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		for _s in range(6):
 			await get_tree().process_frame
