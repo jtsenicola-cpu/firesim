@@ -130,7 +130,8 @@ func _setup_contact_shadow() -> void:
 func _setup_player_camera() -> void:
 	_camera_pivot = Node3D.new()
 	_camera_pivot.name = "CameraPivot"
-	_camera_pivot.position = Vector3(0.0, 1.55, 0.0)
+	_camera_pivot.top_level = true
+	_camera_pivot.position = global_position + Vector3(0.0, 1.55, 0.0)
 	add_child(_camera_pivot)
 
 	_spring_arm = SpringArm3D.new()
@@ -146,23 +147,41 @@ func _setup_player_camera() -> void:
 	_camera.current = true
 	_spring_arm.add_child(_camera)
 
-func _unhandled_input(event: InputEvent) -> void:
+	# Auto-capture mouse on start (skip during headless/CLI --screenshot checks)
+	var is_cli_shot := false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--screenshot="):
+			is_cli_shot = true
+			break
+	if not is_cli_shot:
+		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+
+func _input(event: InputEvent) -> void:
 	if not is_player:
 		return
-	if event is InputEventMouseButton and event.pressed and Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
-		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	if event is InputEventMouseButton and event.pressed:
+		if Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	elif event.is_action_pressed("ui_cancel"):
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	elif event.is_action_pressed("toggle_mode"):
 		WorldSim.cycle_mode()
-	elif event is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
-		_aim_yaw -= event.relative.x * 0.0028
-		_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0024, -0.85, 0.65)
+	elif event is InputEventMouseMotion:
+		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+			_aim_yaw -= event.relative.x * 0.0030
+			_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0025, -0.85, 0.65)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if is_player:
+		# Arrow keys also rotate camera smoothly as a fallback
+		var key_yaw := Input.get_axis("ui_right", "ui_left")
+		var key_pitch := Input.get_axis("ui_down", "ui_up")
+		if absf(key_yaw) > 0.01 or absf(key_pitch) > 0.01:
+			_aim_yaw += key_yaw * 2.2 * delta
+			_aim_pitch = clampf(_aim_pitch + key_pitch * 1.6 * delta, -0.85, 0.65)
 	if _camera_pivot != null:
-		_camera_pivot.rotation.y = _aim_yaw - rotation.y
-		_camera_pivot.rotation.x = _aim_pitch
+		_camera_pivot.global_position = global_position + Vector3(0.0, 1.55, 0.0)
+		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, 0.0)
 
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)

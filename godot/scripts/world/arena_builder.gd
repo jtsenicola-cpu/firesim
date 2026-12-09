@@ -369,16 +369,18 @@ func _setup_hud() -> void:
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 
-	# Centered crosshair dot (flashes red/gold on hit confirm)
+	# Centered crosshair dot (flashes red/gold on hit confirm; ignores mouse so it never blocks clicks)
 	_crosshair = ColorRect.new()
 	_crosshair.size = Vector2(6, 6)
 	_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
+	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
 	_crosshair.position = Vector2(-3, -3)
 	canvas.add_child(_crosshair)
 
 	var panel := PanelContainer.new()
 	panel.position = Vector2(20, 20)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.07, 0.11, 0.76)
 	style.corner_radius_top_left = 10
