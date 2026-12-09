@@ -19,6 +19,7 @@ var _ember_particles: GPUParticles3D = null
 var _light: OmniLight3D = null
 var _time: float = 0.0
 var _tick_accum: float = 0.0
+var _spread_timer: float = 5.5
 
 static func _get_soft_puff_texture() -> ImageTexture:
 	if _soft_puff_tex != null:
@@ -236,3 +237,24 @@ func _step_thermal_effects(step_dt: float) -> void:
 		if wd <= r * 1.45 and wall.has_method("apply_thermal_weakening"):
 			var falloff := clampf(1.0 - wd / (r * 1.45), 0.2, 1.0)
 			wall.apply_thermal_weakening(12.0 * intensity * falloff * step_dt)
+
+	# Organic fire extension: intense blazes spread secondary fires to nearby spots/rooms!
+	_spread_timer -= step_dt
+	if _spread_timer <= 0.0 and intensity >= 0.85:
+		_spread_timer = randf_range(5.5, 9.0)
+		var existing := get_tree().get_nodes_in_group("fire_hazards")
+		if existing.size() < 20:
+			var angle := randf_range(0.0, TAU)
+			var dist := randf_range(1.6, 2.8)
+			var next_pos := global_position + Vector3(cos(angle) * dist, 0.0, sin(angle) * dist)
+			var too_close := false
+			for ef in existing:
+				if is_instance_valid(ef) and (ef as Node3D).global_position.distance_to(next_pos) < 1.35:
+					too_close = true
+					break
+			if not too_close:
+				var root := get_tree().current_scene
+				if root != null:
+					var child_fire: Node = (get_script() as Script).new()
+					root.add_child(child_fire)
+					child_fire.setup(next_pos, clampf(intensity * 0.88, 0.6, 1.2), owner_fighter)

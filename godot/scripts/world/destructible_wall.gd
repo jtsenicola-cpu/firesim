@@ -68,10 +68,11 @@ func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int =
 func get_structural_span() -> float:
 	return maxf(_wall_size.x, _wall_size.z)
 
-func apply_sag(amount: float) -> void:
-	sag_offset = clampf(amount, 0.0, 0.45)
+func apply_sag(amount: float, tilt_rad: float = 0.0) -> void:
+	sag_offset = clampf(amount, 0.0, 0.48)
 	stress_amount = clampf(amount * 2.8, 0.0, 1.0)
 	position.y = _orig_y - sag_offset
+	rotation.z = clampf(tilt_rad, -0.14, 0.14)
 	_refresh_damage_tint()
 
 func apply_thermal_weakening(heat_delta: float) -> void:
@@ -209,31 +210,46 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 
 	for i in range(count):
 		var is_timber := (i % 3 == 2)
+		var is_wedge := (i % 3 == 1)
 		var rb := RigidBody3D.new()
 		rb.collision_layer = 4
 		rb.collision_mask = 1
-		rb.mass = 1.4 if is_timber else (4.5 if (is_slab or is_roof) else 2.2)
+		rb.mass = 1.4 if is_timber else (4.8 if (is_slab or is_roof) else 2.4)
 		var spread := Vector3(
 			randf_range(-minf(1.6, _wall_size.x * 0.4), minf(1.6, _wall_size.x * 0.4)),
 			randf_range(-minf(1.0, _wall_size.y * 0.35), minf(1.0, _wall_size.y * 0.35)),
 			randf_range(-minf(1.6, _wall_size.z * 0.4), minf(1.6, _wall_size.z * 0.4))
 		)
 		var m := MeshInstance3D.new()
-		var bm := BoxMesh.new()
+		var col_size := Vector3(0.35, 0.25, 0.30)
 		if is_timber:
 			# Splintered structural wooden framing plank!
-			bm.size = Vector3(randf_range(0.65, 1.25), 0.08, 0.14)
+			var bm := BoxMesh.new()
+			col_size = Vector3(randf_range(0.75, 1.45), 0.07, 0.13)
+			bm.size = col_size
+			m.mesh = bm
 			m.material_override = timber_mat
-		else:
-			var scale_mul := 1.65 if (is_slab or is_roof) else 1.0
-			bm.size = Vector3(randf_range(0.24, 0.56) * scale_mul, randf_range(0.16, 0.34) * scale_mul, randf_range(0.20, 0.48) * scale_mul)
+		elif is_wedge:
+			# Jagged fractured triangular masonry wedge (breaks up boxy cube silhouette!)
+			var pm := PrismMesh.new()
+			var scale_mul := 1.55 if (is_slab or is_roof) else 1.0
+			col_size = Vector3(randf_range(0.32, 0.68) * scale_mul, randf_range(0.22, 0.46) * scale_mul, randf_range(0.18, 0.34) * scale_mul)
+			pm.size = col_size
+			pm.left_to_right = randf_range(0.15, 0.85)
+			m.mesh = pm
 			m.material_override = rubble_mat
-		m.mesh = bm
+		else:
+			var bm := BoxMesh.new()
+			var scale_mul := 1.65 if (is_slab or is_roof) else 1.0
+			col_size = Vector3(randf_range(0.26, 0.64) * scale_mul, randf_range(0.14, 0.32) * scale_mul, randf_range(0.22, 0.54) * scale_mul)
+			bm.size = col_size
+			m.mesh = bm
+			m.material_override = rubble_mat
 		rb.add_child(m)
 
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
-		bs.size = bm.size
+		bs.size = col_size * 0.92
 		cs.shape = bs
 		rb.add_child(cs)
 
@@ -244,26 +260,51 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 		else:
 			rb.linear_velocity = extra_vel + push_dir * randf_range(5.0, 11.0) + Vector3(randf_range(-2.8, 2.8), randf_range(2.0, 5.8), randf_range(-2.8, 2.8))
 		rb.angular_velocity = Vector3(randf_range(-6.0, 6.0), randf_range(-6.0, 6.0), randf_range(-6.0, 6.0))
-		get_tree().create_timer(5.5).timeout.connect(rb.queue_free)
+		# Keep rubble permanently on the ground as real ruins (ring-buffered in WorldSim!)
+		WorldSim.register_rubble_piece(rb)
 
 func _spawn_dust_burst(origin: Vector3) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
-	var cloud := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.75 if (is_slab or is_roof) else 0.45
-	sm.height = sm.radius * 2.0
-	cloud.mesh = sm
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(0.76, 0.74, 0.70, 0.55)
-	cloud.material_override = mat
-	root.add_child(cloud)
-	cloud.global_position = origin
-	var tw := cloud.create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(cloud, "scale", Vector3.ONE * 3.4, 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.tween_property(mat, "albedo_color:a", 0.0, 0.58)
-	tw.chain().tween_callback(cloud.queue_free)
+	# True GPUParticles3D masonry dust plume (zero gray sphere bubbles!)
+	var dust := GPUParticles3D.new()
+	dust.one_shot = true
+	dust.explosiveness = 0.88
+	dust.amount = 22 if (is_slab or is_roof) else 14
+	dust.lifetime = 1.45
+	var dp := ParticleProcessMaterial.new()
+	dp.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	dp.emission_sphere_radius = 0.85 if (is_slab or is_roof) else 0.45
+	dp.direction = Vector3(0.0, 1.0, 0.0)
+	dp.spread = 115.0
+	dp.gravity = Vector3(0.0, 0.45, 0.0)
+	dp.initial_velocity_min = 1.2
+	dp.initial_velocity_max = 3.6
+	dp.damping_min = 2.2
+	dp.damping_max = 3.8
+	dp.scale_min = 1.3
+	dp.scale_max = 2.6
+	var dg := Gradient.new()
+	dg.add_point(0.0, Color(0.76, 0.73, 0.68, 0.52))
+	dg.add_point(0.65, Color(0.68, 0.66, 0.62, 0.24))
+	dg.add_point(1.0, Color(0.62, 0.60, 0.58, 0.0))
+	var dgt := GradientTexture1D.new()
+	dgt.gradient = dg
+	dp.color_ramp = dgt
+	dust.process_material = dp
+
+	var dq := QuadMesh.new()
+	dq.size = Vector2(1.45, 1.45)
+	var dm := StandardMaterial3D.new()
+	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	dm.vertex_color_use_as_albedo = true
+	dm.albedo_texture = WorldSim.get_soft_puff_texture()
+	dq.material = dm
+	dust.draw_pass_1 = dq
+	root.add_child(dust)
+	dust.global_position = origin
+	dust.emitting = true
+	get_tree().create_timer(1.75).timeout.connect(dust.queue_free)

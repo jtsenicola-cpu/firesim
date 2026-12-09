@@ -24,13 +24,40 @@ var spawn_points: Array[Vector3] = [
 	Vector3(15.0, 0.2, -6.0),
 ]
 var scores: Dictionary = {}
-var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], collapsed: {floor: bool} }
+var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
+var _persistent_rubble: Array[Node] = []
+const MAX_PERSISTENT_RUBBLE: int = 180
 var _nav_region: NavigationRegion3D = null
 var _rebake_queued: bool = false
+var _puff_tex: ImageTexture = null
+
+func get_soft_puff_texture() -> ImageTexture:
+	if _puff_tex != null:
+		return _puff_tex
+	var size := 64
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var half := float(size - 1) * 0.5
+	for y in range(size):
+		for x in range(size):
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var d := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - smoothstep(0.12, 1.0, d), 0.0, 1.0)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a * a))
+	_puff_tex = ImageTexture.create_from_image(img)
+	return _puff_tex
+
+func register_rubble_piece(rb: Node) -> void:
+	_persistent_rubble.append(rb)
+	while _persistent_rubble.size() > MAX_PERSISTENT_RUBBLE:
+		var oldest: Node = _persistent_rubble.pop_front()
+		if is_instance_valid(oldest):
+			oldest.queue_free()
 
 func reset_world_tracking() -> void:
 	fighters.clear()
 	house_structures.clear()
+	_persistent_rubble.clear()
 	_nav_region = null
 	_rebake_queued = false
 
@@ -148,14 +175,15 @@ func _evaluate_house_load_path(hid: int, fl: int, breach_pos: Vector3) -> void:
 			remaining_span += float(e.get_structural_span())
 
 	var support_ratio := remaining_span / init_span
-	if support_ratio < 0.74 and support_ratio >= 0.56:
-		# Progressive structural warning sag on supported upper slab / roof!
-		var sag := (0.74 - support_ratio) * 0.65
+	if support_ratio < 0.78 and support_ratio >= 0.56:
+		# Progressive structural warning sag + lean tilt toward the damaged side!
+		var sag := (0.78 - support_ratio) * 0.75
 		for e in elems:
 			if not is_instance_valid(e) or bool(e.get("is_destroyed")):
 				continue
 			if (bool(e.get("is_slab")) or bool(e.get("is_roof"))) and int(e.get("floor_index")) >= fl:
-				e.apply_sag(sag)
+				var lean_sign := -1.0 if breach_pos.x < (e as Node3D).global_position.x else 1.0
+				e.apply_sag(sag, lean_sign * sag * 0.28)
 	elif support_ratio < 0.56:
 		# Trigger full staged pancake collapse of upper floor, roof & all attached trims/windows!
 		collapsed[fl] = true
@@ -311,35 +339,101 @@ func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
-	# Expanding fiery blast sphere + bright transient OmniLight3D
 	var fx := Node3D.new()
-	fx.global_position = center
 	root.add_child(fx)
+	fx.global_position = center
+	var puff_tex := get_soft_puff_texture()
 
-	var orb := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.6
-	sm.height = 1.2
-	orb.mesh = sm
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(1.0, 0.56, 0.14, 0.90)
-	orb.material_override = mat
-	fx.add_child(orb)
+	# 1. Billowing Fireball GPUParticles3D burst (replaces sphere orb!)
+	var fire_p := GPUParticles3D.new()
+	fire_p.one_shot = true
+	fire_p.explosiveness = 0.92
+	fire_p.amount = 34
+	fire_p.lifetime = 0.62
+	var fp := ParticleProcessMaterial.new()
+	fp.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	fp.emission_sphere_radius = 0.45
+	fp.direction = Vector3(0.0, 1.0, 0.0)
+	fp.spread = 180.0
+	fp.gravity = Vector3(0.0, 2.8, 0.0)
+	fp.initial_velocity_min = 2.5
+	fp.initial_velocity_max = maxf(4.5, radius * 1.15)
+	fp.damping_min = 4.5
+	fp.damping_max = 6.5
+	fp.scale_min = 1.1
+	fp.scale_max = 2.4
+	var fg := Gradient.new()
+	fg.add_point(0.0, Color(1.0, 0.96, 0.75, 1.0))
+	fg.add_point(0.32, Color(1.0, 0.52, 0.08, 0.92))
+	fg.add_point(0.75, Color(0.55, 0.12, 0.02, 0.55))
+	fg.add_point(1.0, Color(0.12, 0.10, 0.10, 0.0))
+	var fgt := GradientTexture1D.new()
+	fgt.gradient = fg
+	fp.color_ramp = fgt
+	fire_p.process_material = fp
+	var fq := QuadMesh.new()
+	fq.size = Vector2(1.4, 1.4)
+	var fm := StandardMaterial3D.new()
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	fm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	fm.vertex_color_use_as_albedo = true
+	fm.albedo_texture = puff_tex
+	fq.material = fm
+	fire_p.draw_pass_1 = fq
+	fx.add_child(fire_p)
+	fire_p.emitting = true
 
+	# 2. Dark Blast Smoke Plume GPUParticles3D
+	var smoke_p := GPUParticles3D.new()
+	smoke_p.one_shot = true
+	smoke_p.explosiveness = 0.85
+	smoke_p.amount = 24
+	smoke_p.lifetime = 1.85
+	var sp := ParticleProcessMaterial.new()
+	sp.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	sp.emission_sphere_radius = 0.75
+	sp.direction = Vector3(0.0, 1.0, 0.0)
+	sp.spread = 110.0
+	sp.gravity = Vector3(0.0, 1.2, 0.0)
+	sp.initial_velocity_min = 1.5
+	sp.initial_velocity_max = maxf(3.2, radius * 0.75)
+	sp.damping_min = 2.0
+	sp.damping_max = 3.5
+	sp.scale_min = 1.6
+	sp.scale_max = 3.2
+	var sg := Gradient.new()
+	sg.add_point(0.0, Color(0.16, 0.15, 0.14, 0.65))
+	sg.add_point(0.65, Color(0.24, 0.23, 0.22, 0.35))
+	sg.add_point(1.0, Color(0.28, 0.28, 0.28, 0.0))
+	var sgt := GradientTexture1D.new()
+	sgt.gradient = sg
+	sp.color_ramp = sgt
+	smoke_p.process_material = sp
+	var sq := QuadMesh.new()
+	sq.size = Vector2(1.75, 1.75)
+	var sm := StandardMaterial3D.new()
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	sm.vertex_color_use_as_albedo = true
+	sm.albedo_texture = puff_tex
+	sq.material = sm
+	smoke_p.draw_pass_1 = sq
+	fx.add_child(smoke_p)
+	smoke_p.emitting = true
+
+	# 3. Bright transient blast flash light
 	var light := OmniLight3D.new()
 	light.light_color = Color(1.0, 0.58, 0.18)
-	light.light_energy = 7.5
-	light.omni_range = radius * 2.2
+	light.light_energy = 9.0
+	light.omni_range = radius * 2.4
 	fx.add_child(light)
 
 	var tw := fx.create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(orb, "scale", Vector3.ONE * (radius * 0.85), 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.tween_property(mat, "albedo_color:a", 0.0, 0.36)
-	tw.tween_property(light, "light_energy", 0.0, 0.36)
-	tw.chain().tween_callback(fx.queue_free)
+	tw.tween_property(light, "light_energy", 0.0, 0.38)
+	get_tree().create_timer(2.1).timeout.connect(fx.queue_free)
 
 func _rebake_navmesh() -> void:
 	_rebake_queued = false

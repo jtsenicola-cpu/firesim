@@ -22,6 +22,8 @@ var _hud_weapon: Label = null
 var _hud_controls: Label = null
 var _hud_feed: Label = null
 var _crosshair_hud: Control = null
+var _cutaway_enabled: bool = false
+var _front_facade_nodes: Array[Node3D] = []
 
 func _ready() -> void:
 	# Default to Deathmatch so player can test Rifle, RPG-7 wall breaches, Grenades & LPG tanks right away ([M] toggles Melee)
@@ -272,6 +274,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if WorldSim.is_sandbox() and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
 		WorldSim.reset_world_tracking()
 		get_tree().reload_current_scene()
+	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
+		_cutaway_enabled = not _cutaway_enabled
+		for n in _front_facade_nodes:
+			if is_instance_valid(n):
+				n.visible = not _cutaway_enabled
+		_on_disaster_status("Cutaway Interior View: %s ([V] to toggle)" % ("ON" if _cutaway_enabled else "OFF"))
 
 func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
 	var house := Node3D.new()
@@ -323,41 +331,55 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
-			_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f)
+			_front_facade_nodes.append(_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f))
 			var sill_w := _add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col, idx, f)
 			var lint_w := _add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col, idx, f)
 			var w0 := _add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
+			var s0 := _add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65)
+			var l0 := _add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65)
 			WorldSim.register_house_decor(idx, f, w0, sill_w)
-			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65), sill_w)
-			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65), lint_w)
+			WorldSim.register_house_decor(idx, f, s0, sill_w)
+			WorldSim.register_house_decor(idx, f, l0, lint_w)
 
 			var mid_w := _add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col, idx, f)
 			front_anchor_wall = mid_w
-			_add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col, idx, f)
+			var right_f := _add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col, idx, f)
 			var door_lint := _add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col, idx, f)
 
 			var door := HouseDoor.new()
 			door.position = Vector3(2.38, 0.12, 2.9)
 			house.add_child(door)
 			WorldSim.register_house_decor(idx, f, door, door_lint)
-			# Entry rain awning + concrete ground plinth (bound to walls so they never float!)
-			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(2.38, 2.48, 3.24), Vector3(1.78, 0.10, 0.58), trim_col, 0.65), door_lint)
-			WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88), mid_w)
+			var awning := _add_visual_box(house, Vector3(2.38, 2.48, 3.24), Vector3(1.78, 0.10, 0.58), trim_col, 0.65)
+			var plinth := _add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88)
+			WorldSim.register_house_decor(idx, f, awning, door_lint)
+			WorldSim.register_house_decor(idx, f, plinth, mid_w)
+			for fn in [sill_w, lint_w, w0, s0, l0, mid_w, right_f, door_lint, door, awning, plinth]:
+				_front_facade_nodes.append(fn)
 		else:
-			# Front 2nd Floor: Two wide shatterable windows with sills & lintels bound to their walls
-			_add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			# Front 2nd & 3rd Floors: Two wide shatterable windows with sills & lintels bound to their walls
+			var fl_l := _add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
 			front_anchor_wall = _add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
-			_add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			var fl_r := _add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			_front_facade_nodes.append(fl_l)
+			_front_facade_nodes.append(front_anchor_wall)
+			_front_facade_nodes.append(fl_r)
 			for wx in [-1.85, 1.85]:
 				var sw := _add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col, idx, f)
 				var lw := _add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col, idx, f)
 				var w1 := _add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
+				var s1 := _add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65)
+				var l1 := _add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65)
 				WorldSim.register_house_decor(idx, f, w1, sw)
-				WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65), sw)
-				WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65), lw)
+				WorldSim.register_house_decor(idx, f, s1, sw)
+				WorldSim.register_house_decor(idx, f, l1, lw)
+				for fn in [sw, lw, w1, s1, l1]:
+					_front_facade_nodes.append(fn)
 
 		# Horizontal floor-line cornice band (bound to front wall so it never floats across a blown-out facade!)
-		WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68), front_anchor_wall)
+		var cornice := _add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68)
+		WorldSim.register_house_decor(idx, f, cornice, front_anchor_wall)
+		_front_facade_nodes.append(cornice)
 
 	# Destructible overhanging roof slab atop Floor 3 (collapses when lower floors fail!)
 	var top_y := floor_h * 3.0 + 0.18
@@ -606,9 +628,9 @@ func _sync_mode_ui() -> void:
 		_hud_mode.text = "MODE: %s  ([M] Switch: Deathmatch / Melee / Sandbox)" % WorldSim.get_mode_label()
 	if _hud_controls != null:
 		if is_sb:
-			_hud_controls.text = "LMB Use Tool | RMB-Drag Look | WASD+Q/E Fly | P Toggle AI Combat | R Reset Arena | F1-F3 Disasters"
+			_hud_controls.text = "LMB Tool | RMB-Drag Look | WASD+Q/E Fly | V Cutaway | P AI Combat | R Reset | F1-F3 Disasters"
 		else:
-			_hud_controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
+			_hud_controls.text = "WASD Move | Shift+C Slide | Space Vault | E Door/Jeepney | V Cutaway | F1-F3 Disasters | N Auto"
 
 func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():
