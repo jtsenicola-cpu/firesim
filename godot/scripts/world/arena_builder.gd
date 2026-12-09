@@ -6,8 +6,13 @@ extends Node3D
 ## - Baked 3D NavMesh + 1 playable player fighter + 3 NavMesh AI fighters + crosshair/hitmarker HUD
 
 const CrosshairHUDScript := preload("res://scripts/world/crosshair_hud.gd")
+const DisasterManagerScript := preload("res://scripts/sim/disaster_manager.gd")
+const JeepneyScript := preload("res://scripts/world/jeepney_vehicle.gd")
+const MedkitScript := preload("res://scripts/world/medkit_pickup.gd")
+const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 
 var _nav_region: NavigationRegion3D = null
+var _disaster_mgr: Node3D = null
 var _player: FighterController = null
 var _hud_hp: Label = null
 var _hud_mode: Label = null
@@ -20,6 +25,7 @@ func _ready() -> void:
 	WorldSim.set_mode(WorldSim.GameMode.DEATHMATCH)
 	_setup_environment_and_sun()
 	_setup_nav_region_and_world()
+	_setup_disasters_and_vehicles()
 	_spawn_fighters()
 	_setup_hud()
 	WorldSim.mode_changed.connect(_on_mode_changed)
@@ -182,6 +188,58 @@ func _setup_nav_region_and_world() -> void:
 	]
 
 	_nav_region.bake_navigation_mesh(true)
+
+func _setup_disasters_and_vehicles() -> void:
+	_disaster_mgr = DisasterManagerScript.new()
+	_disaster_mgr.name = "DisasterManager"
+	add_child(_disaster_mgr)
+	_disaster_mgr.disaster_status_changed.connect(_on_disaster_status)
+
+	# 2 Iconic Driveable Filipino Jeepneys parked along Barangay Boulevard ([E] to drive!)
+	var j1 := JeepneyScript.new()
+	j1.vehicle_name = "Bayanihan Jeepney"
+	j1.body_color = Color(0.12, 0.42, 0.80)
+	j1.stripe_color = Color(0.96, 0.80, 0.10)
+	j1.position = Vector3(-9.5, 0.12, 7.6)
+	j1.rotation_degrees.y = -90.0
+	add_child(j1)
+
+	var j2 := JeepneyScript.new()
+	j2.vehicle_name = "Fiesta Express Jeepney"
+	j2.body_color = Color(0.56, 0.18, 0.76)
+	j2.stripe_color = Color(0.98, 0.86, 0.14)
+	j2.position = Vector3(11.5, 0.12, 7.6)
+	j2.rotation_degrees.y = 90.0
+	add_child(j2)
+
+	# 4 Respawning First-Aid Medkits
+	for mpos in [
+		Vector3(-19.0, 0.12, 11.8),
+		Vector3(19.0, 0.12, 11.8),
+		Vector3(0.0, 0.12, 19.5),
+		Vector3(0.0, 0.12, -7.2),
+	]:
+		var mk := MedkitScript.new()
+		mk.position = mpos
+		add_child(mk)
+
+	# 2 Tactical Starter Fire Hazards (extinguishable with [4] Watergun or Flash Flood!)
+	for fpos in [Vector3(-13.2, 0.08, 4.2), Vector3(14.0, 0.08, 4.2)]:
+		var fh := FireHazardScript.new()
+		add_child(fh)
+		fh.setup(fpos, 1.0, null)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _disaster_mgr == null:
+		return
+	if event.is_action_pressed("disaster_tornado"):
+		_disaster_mgr.trigger_tornado()
+	elif event.is_action_pressed("disaster_quake"):
+		_disaster_mgr.trigger_earthquake()
+	elif event.is_action_pressed("disaster_flood"):
+		_disaster_mgr.trigger_flash_flood()
+	elif event.is_action_pressed("toggle_disasters"):
+		_disaster_mgr.toggle_auto_disasters()
 
 func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
 	var house := Node3D.new()
@@ -415,12 +473,12 @@ func _setup_hud() -> void:
 	vbox.add_child(_hud_hp)
 
 	_hud_weapon = Label.new()
-	_hud_weapon.text = "WEAPON: ASSAULT RIFLE   ([1] Fists | [2] Rifle | [3] RPG-7 | [G] Grenade)"
+	_hud_weapon.text = "WEAPON: ASSAULT RIFLE   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)"
 	_hud_weapon.modulate = Color(0.55, 0.90, 1.0)
 	vbox.add_child(_hud_weapon)
 
 	var controls := Label.new()
-	controls.text = "Click to Aim | WASD Move | Shift Sprint | C Crouch | Space Jump | LMB Fire | E Door | Esc Cursor"
+	controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
 	controls.modulate = Color(0.76, 0.82, 0.90)
 	vbox.add_child(controls)
 
@@ -441,7 +499,13 @@ func _process(_delta: float) -> void:
 				Engine.get_frames_per_second()
 			]
 		if _hud_weapon != null:
-			_hud_weapon.text = "WEAPON: %s   ([1] Fists | [2] Rifle | [3] RPG-7 | [G] Grenade)" % _player.get_weapon_label()
+			var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
+			var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
+			_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)" % [_player.get_weapon_label(), veh_tag, burn_tag]
+
+func _on_disaster_status(msg: String) -> void:
+	if _hud_feed != null:
+		_hud_feed.text = msg
 
 func _on_player_hit(was_kill: bool) -> void:
 	if _crosshair_hud != null:

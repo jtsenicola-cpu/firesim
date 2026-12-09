@@ -14,6 +14,7 @@ extends CharacterBody3D
 @export var model_yaw_offset: float = 0.0 ## Faces away from over-the-shoulder camera (-Z)
 
 const EuphoriaRagdollScript := preload("res://scripts/fighter/euphoria_ragdoll.gd")
+const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
@@ -21,7 +22,7 @@ const MELEE_DAMAGE: float = 16.0
 const RIFLE_RANGE: float = 48.0
 const RIFLE_DAMAGE: float = 13.0
 
-enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2 }
+enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4 }
 
 signal hit_confirmed(was_kill: bool)
 
@@ -32,6 +33,12 @@ var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
 var hit_flash_timer: float = 0.0
+var burn_timer: float = 0.0
+var _burn_attacker: Node = null
+var slide_timer: float = 0.0
+var slide_cooldown: float = 0.0
+var _slide_dir: Vector3 = Vector3.ZERO
+var driving_vehicle: Node = null
 var weapon_slot: int = WeaponSlot.RIFLE
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
@@ -214,6 +221,10 @@ func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
 	spawn_protection = maxf(0.0, spawn_protection - delta)
+	slide_cooldown = maxf(0.0, slide_cooldown - delta)
+	if burn_timer > 0.0 and not is_ko:
+		burn_timer = maxf(0.0, burn_timer - delta)
+		take_damage(7.0 * delta, _burn_attacker, Vector3.ZERO, "Fire")
 	if hit_flash_timer > 0.0:
 		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
 		_update_hit_flash()
@@ -262,11 +273,29 @@ func _sample_local_player_input() -> InputCommand:
 		cmd.weapon_slot = WeaponSlot.RIFLE
 	elif Input.is_action_just_pressed("slot_3"):
 		cmd.weapon_slot = WeaponSlot.RPG
+	elif Input.is_action_just_pressed("slot_4"):
+		cmd.weapon_slot = WeaponSlot.WATERGUN
+	elif Input.is_action_just_pressed("slot_5"):
+		cmd.weapon_slot = WeaponSlot.FLAMETHROWER
 	return cmd
 
 func apply_command(cmd: InputCommand, delta: float) -> void:
 	_aim_yaw = cmd.aim_yaw
 	_aim_pitch = cmd.aim_pitch
+
+	# Vehicle driving mode: keep soldier visibly seated in Jeepney cab and route WASD to vehicle!
+	if driving_vehicle != null and is_instance_valid(driving_vehicle):
+		if cmd.interact_pressed:
+			_exit_vehicle()
+			return
+		var throttle := -cmd.move_dir.y
+		var steer := cmd.move_dir.x
+		driving_vehicle.drive_with_input(throttle, steer, delta)
+		global_position = driving_vehicle.get_driver_seat_world_pos()
+		rotation.y = (driving_vehicle as Node3D).rotation.y
+		velocity = Vector3.ZERO
+		_play_anim("rifle_idle_crouching", 0.16, true)
+		return
 
 	# Build horizontal movement vector in camera/aim yaw space
 	var basis_yaw := Basis(Vector3.UP, _aim_yaw)
@@ -275,15 +304,46 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	if wish_dir.length_squared() > 0.001:
 		wish_dir = wish_dir.normalized()
 
-	var target_speed := crouch_speed if cmd.crouch else (sprint_speed if cmd.sprint else walk_speed)
-	var accel := 12.0 if is_on_floor() else 4.0
-	velocity.x = lerpf(velocity.x, wish_dir.x * target_speed, clampf(accel * delta, 0.0, 1.0))
-	velocity.z = lerpf(velocity.z, wish_dir.z * target_speed, clampf(accel * delta, 0.0, 1.0))
+	# Apex/Titanfall Momentum Sprint-Slide (press C while sprinting!)
+	var horiz_spd := Vector2(velocity.x, velocity.z).length()
+	if slide_timer <= 0.0 and slide_cooldown <= 0.0 and cmd.crouch and is_on_floor() and horiz_spd >= 6.0 and wish_dir.length_squared() > 0.1:
+		slide_timer = 0.58
+		slide_cooldown = 1.15
+		_slide_dir = wish_dir
+		velocity.x = _slide_dir.x * 11.4
+		velocity.z = _slide_dir.z * 11.4
+
+	if slide_timer > 0.0:
+		slide_timer = maxf(0.0, slide_timer - delta)
+		velocity.x = lerpf(velocity.x, _slide_dir.x * 5.0, clampf(2.4 * delta, 0.0, 1.0))
+		velocity.z = lerpf(velocity.z, _slide_dir.z * 5.0, clampf(2.4 * delta, 0.0, 1.0))
+		if cmd.jump_pressed and is_on_floor():
+			# Slide-jump boost!
+			slide_timer = 0.0
+			velocity.y = jump_velocity * 1.16
+			velocity.x *= 1.15
+			velocity.z *= 1.15
+	else:
+		var target_speed := crouch_speed if cmd.crouch else (sprint_speed if cmd.sprint else walk_speed)
+		var accel := 12.0 if is_on_floor() else 4.0
+		velocity.x = lerpf(velocity.x, wish_dir.x * target_speed, clampf(accel * delta, 0.0, 1.0))
+		velocity.z = lerpf(velocity.z, wish_dir.z * target_speed, clampf(accel * delta, 0.0, 1.0))
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	elif cmd.jump_pressed:
-		velocity.y = jump_velocity
+		# Dynamic Vault boost if jumping right into low cover/CHB barrier
+		var vault_boost := 1.0
+		if wish_dir.length_squared() > 0.1:
+			var sp := get_world_3d().direct_space_state
+			var low_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 0.65, 0), global_position + Vector3(0, 0.65, 0) + wish_dir * 1.15)
+			low_q.exclude = [self]
+			var hi_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 1.55, 0), global_position + Vector3(0, 1.55, 0) + wish_dir * 1.15)
+			hi_q.exclude = [self]
+			if sp.intersect_ray(low_q) and not sp.intersect_ray(hi_q):
+				vault_boost = 1.28
+				velocity += wish_dir * 3.8
+		velocity.y = jump_velocity * vault_boost
 
 	# Rotate body smoothly toward aim direction (or travel direction when sprinting)
 	var face_yaw := _aim_yaw
@@ -294,7 +354,7 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	move_and_slide()
 
 	if cmd.interact_pressed:
-		_try_interact_door()
+		_try_interact_world()
 
 	if WorldSim.is_melee_only():
 		weapon_slot = WeaponSlot.FISTS
@@ -304,7 +364,8 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	if cmd.grenade_pressed and not WorldSim.is_melee_only() and grenade_cooldown <= 0.0:
 		_throw_frag_grenade()
 
-	var fire_trigger := cmd.primary_held if weapon_slot == WeaponSlot.RIFLE else cmd.primary_pressed
+	var auto_weapon := (weapon_slot == WeaponSlot.RIFLE or weapon_slot == WeaponSlot.WATERGUN or weapon_slot == WeaponSlot.FLAMETHROWER)
+	var fire_trigger := cmd.primary_held if auto_weapon else cmd.primary_pressed
 	if fire_trigger and attack_cooldown <= 0.0:
 		match weapon_slot:
 			WeaponSlot.FISTS:
@@ -313,15 +374,38 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				_perform_rifle_shot()
 			WeaponSlot.RPG:
 				_fire_rpg_rocket()
+			WeaponSlot.WATERGUN:
+				_fire_watergun_stream()
+			WeaponSlot.FLAMETHROWER:
+				_fire_flamethrower_stream()
 
 	_update_mocap_animation(cmd)
 
 func get_weapon_label() -> String:
 	if WorldSim.is_melee_only() or weapon_slot == WeaponSlot.FISTS:
 		return "FISTS"
-	elif weapon_slot == WeaponSlot.RPG:
-		return "RPG-7"
-	return "ASSAULT RIFLE"
+	match weapon_slot:
+		WeaponSlot.RPG:
+			return "RPG-7"
+		WeaponSlot.WATERGUN:
+			return "WATERGUN"
+		WeaponSlot.FLAMETHROWER:
+			return "FLAMETHROWER"
+		_:
+			return "ASSAULT RIFLE"
+
+func add_trauma(amount: float) -> void:
+	_shake_trauma = minf(1.0, _shake_trauma + amount)
+
+func ignite_burn(duration: float, attacker: Node = null) -> void:
+	if is_ko or spawn_protection > 0.0:
+		return
+	burn_timer = maxf(burn_timer, duration)
+	_burn_attacker = attacker
+
+func extinguish_burn() -> void:
+	burn_timer = 0.0
+	_burn_attacker = null
 
 func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
 	var d := global_position.distance_to(world_pos)
@@ -329,11 +413,34 @@ func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
 		var strength := clampf(1.0 - d / (radius * 4.5), 0.15, 1.0)
 		_shake_trauma = minf(1.0, _shake_trauma + strength * 0.85)
 
-func _try_interact_door() -> void:
+func _try_interact_world() -> void:
+	# 1. Check nearby driveable Jeepneys first
+	for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
+		if is_instance_valid(veh) and veh.driver == null and (veh as Node3D).global_position.distance_to(global_position) <= 3.6:
+			driving_vehicle = veh
+			veh.driver = self
+			if _body_collider != null:
+				_body_collider.disabled = true
+			if _contact_shadow != null:
+				_contact_shadow.visible = false
+			return
+	# 2. Otherwise toggle nearby house door
 	for door in get_tree().get_nodes_in_group("house_doors"):
-		if door.global_position.distance_to(global_position) <= 2.9:
+		if (door as Node3D).global_position.distance_to(global_position) <= 2.9:
 			door.toggle_door()
 			return
+
+func _exit_vehicle() -> void:
+	if driving_vehicle == null:
+		return
+	var exit_pos: Vector3 = driving_vehicle.get_exit_world_pos()
+	driving_vehicle.driver = null
+	driving_vehicle = null
+	global_position = exit_pos
+	if _body_collider != null:
+		_body_collider.disabled = false
+	if _contact_shadow != null:
+		_contact_shadow.visible = true
 
 func _perform_melee_attack() -> void:
 	attack_cooldown = 0.36
@@ -446,6 +553,86 @@ func _throw_frag_grenade() -> void:
 	var proj := ExplosiveProjectile.new()
 	root.add_child(proj)
 	proj.launch(origin, dir * 15.5 + Vector3.UP * 4.8, self, true)
+
+func _fire_watergun_stream() -> void:
+	attack_cooldown = 0.08
+	var origin := global_position + Vector3(0.0, 1.40, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
+	var aim_pt: Vector3 = _query_camera_aim(16.0)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 16.0)
+	var dir := (aim_pt - origin).normalized()
+	var end_pos := origin + dir * 16.0
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
+	q.exclude = [self]
+	var res := space.intersect_ray(q)
+	if res:
+		end_pos = res.position
+		var col: Object = res.collider
+		if col is FighterController and not (col as FighterController).is_ko:
+			var tf := col as FighterController
+			tf.extinguish_burn()
+			tf.velocity += dir * 4.5 + Vector3.UP * 0.8
+			hit_confirmed.emit(false)
+	# Suppress any fire hazards near the water stream impact point
+	for fire in get_tree().get_nodes_in_group("fire_hazards"):
+		if is_instance_valid(fire) and (fire as Node3D).global_position.distance_to(end_pos) <= 2.6:
+			fire.suppress_with_water(0.45)
+	_spawn_stream_beam(origin, end_pos, Color(0.22, 0.78, 1.0), 0.045)
+
+func _fire_flamethrower_stream() -> void:
+	attack_cooldown = 0.09
+	var origin := global_position + Vector3(0.0, 1.40, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
+	var aim_pt: Vector3 = _query_camera_aim(12.5)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 12.5)
+	var dir := (aim_pt - origin).normalized()
+	var end_pos := origin + dir * 12.5
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
+	q.exclude = [self]
+	var res := space.intersect_ray(q)
+	if res:
+		end_pos = res.position
+		var col: Object = res.collider
+		if col is FighterController and not (col as FighterController).is_ko:
+			var tf := col as FighterController
+			tf.ignite_burn(4.2, self)
+			var killed: bool = tf.hp - 5.5 <= 0.0
+			tf.take_damage(5.5, self, Vector3.ZERO, "Flamethrower", res.position, dir * 32.0)
+			hit_confirmed.emit(killed)
+		elif col is ExplosiveProp:
+			col.apply_structural_damage(40.0, "explosive", res.position, self)
+			hit_confirmed.emit(false)
+		# Spawn a lingering 3D FireHazard patch on the ground/wall (capped at 12 active fires)
+		if get_tree().get_nodes_in_group("fire_hazards").size() < 12 and randf() < 0.28:
+			var root := get_tree().current_scene
+			if root != null:
+				var fh := FireHazardScript.new()
+				root.add_child(fh)
+				fh.setup(res.position, 0.95, self)
+	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.45, 0.08), 0.07)
+
+func _spawn_stream_beam(from_pos: Vector3, to_pos: Vector3, color: Color, radius: float) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var diff := to_pos - from_pos
+	var dist := diff.length()
+	if dist < 0.2:
+		return
+	var beam := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius * 0.55
+	cm.height = dist
+	beam.mesh = cm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(color.r, color.g, color.b, 0.78)
+	beam.material_override = mat
+	root.add_child(beam)
+	beam.global_position = from_pos.lerp(to_pos, 0.5)
+	beam.look_at(to_pos, Vector3.UP)
+	beam.rotate_object_local(Vector3.RIGHT, PI * 0.5)
+	get_tree().create_timer(0.075).timeout.connect(beam.queue_free)
 
 func _spawn_tracer_and_muzzle(from_pos: Vector3, to_pos: Vector3) -> void:
 	var root := get_tree().current_scene
