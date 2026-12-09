@@ -146,15 +146,15 @@ func _setup_player_camera() -> void:
 	_camera_pivot = Node3D.new()
 	_camera_pivot.name = "CameraPivot"
 	_camera_pivot.top_level = true
-	_camera_pivot.position = global_position + Vector3(0.0, 1.55, 0.0)
+	_camera_pivot.position = global_position + Vector3(0.0, 1.62, 0.0)
 	add_child(_camera_pivot)
 
 	_spring_arm = SpringArm3D.new()
-	_spring_arm.spring_length = 3.8
+	_spring_arm.spring_length = 2.75
 	_spring_arm.margin = 0.25
 	_spring_arm.collision_mask = 1
 	_spring_arm.add_excluded_object(get_rid())
-	_spring_arm.position = Vector3(0.55, 0.15, 0.0)
+	_spring_arm.position = Vector3(0.95, 0.28, 0.0)
 	_camera_pivot.add_child(_spring_arm)
 
 	_camera = Camera3D.new()
@@ -196,10 +196,13 @@ func _process(delta: float) -> void:
 			_aim_pitch = clampf(_aim_pitch + key_pitch * 1.6 * delta, -0.85, 0.65)
 		is_aiming_ads = Input.is_action_pressed("secondary_action")
 		if _camera != null:
-			var target_fov := 48.0 if is_aiming_ads else 68.0
+			var target_fov := 50.0 if is_aiming_ads else 68.0
 			_camera.fov = lerpf(_camera.fov, target_fov, clampf(delta * 14.0, 0.0, 1.0))
+		if _spring_arm != null:
+			var target_len := 2.05 if is_aiming_ads else 2.75
+			_spring_arm.spring_length = lerpf(_spring_arm.spring_length, target_len, clampf(delta * 12.0, 0.0, 1.0))
 	if _camera_pivot != null:
-		_camera_pivot.global_position = global_position + Vector3(0.0, 1.55, 0.0)
+		_camera_pivot.global_position = global_position + Vector3(0.0, 1.62, 0.0)
 		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, 0.0)
 	if is_player and _camera != null and not is_ko:
 		var hover_info := _query_camera_aim(RIFLE_RANGE)
