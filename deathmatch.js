@@ -16,11 +16,15 @@ import { getBarangayElevation } from './game/topography.js';
 
 export const GAME_MODES = Object.freeze({
   SANDBOX: 'sandbox',
-  DEATHMATCH: 'deathmatch'
+  DEATHMATCH: 'deathmatch',
+  MELEE: 'melee'
 });
 
 export function normalizeGameMode(mode) {
   const m = String(mode || '').toLowerCase();
+  if (m === GAME_MODES.MELEE || m === 'brawl' || m === 'fists') {
+    return GAME_MODES.MELEE;
+  }
   if (m === GAME_MODES.DEATHMATCH || m === 'dm' || m === 'duel') {
     return GAME_MODES.DEATHMATCH;
   }
@@ -767,6 +771,7 @@ export function createDeathmatchState(options = {}) {
   const matchNumber = options.matchNumber ?? 1;
 
   // Spread fighters far apart across the 4x enlarged map so there is real distance travelled before encountering each other
+  const meleeOnly = Boolean(options.meleeOnly);
   const fighters = [];
   if (hasExplicitSeparation) {
     const separation = options.separation;
@@ -809,6 +814,26 @@ export function createDeathmatchState(options = {}) {
         })
       );
     }
+  } else if (meleeOnly) {
+    // Tighter central plaza brawl spawns for immediate fists, grapples & environmental throws!
+    const brawlSpawns = [
+      { x: anchorX - 6.5, z: anchorZ + 5.8 },
+      { x: anchorX + 6.5, z: anchorZ + 5.8 },
+      { x: anchorX - 6.5, z: anchorZ - 5.2 },
+      { x: anchorX + 6.5, z: anchorZ - 5.2 }
+    ];
+    for (let i = 0; i < fighterCount; i++) {
+      const sp = brawlSpawns[i % brawlSpawns.length];
+      const yaw = Math.atan2(anchorX - sp.x, anchorZ - sp.z);
+      fighters.push(
+        createFighter(DEFAULT_FIGHTER_CONFIGS[i], {
+          x: clamp(sp.x, ARENA_BOUNDS.minX + 2, ARENA_BOUNDS.maxX - 2),
+          y: groundY + getBarangayElevation(sp.x, sp.z),
+          z: clamp(sp.z, ARENA_BOUNDS.minZ + 2, ARENA_BOUNDS.maxZ - 2),
+          yaw
+        })
+      );
+    }
   } else {
     // 4-quadrant wide perimeter spawns across the 102m x 46m arena (~34m to 90m separation!)
     const wideSpawns = [
@@ -832,9 +857,11 @@ export function createDeathmatchState(options = {}) {
   }
 
   const nextWeaponRef = { id: 1 };
-  const weapons = Array.isArray(options.weapons)
-    ? options.weapons.map((w) => createGroundWeapon(nextWeaponRef.id++, w.type, w.x ?? anchorX, w.y ?? groundY, w.z ?? anchorZ))
-    : createDefaultGroundWeapons(groundY, nextWeaponRef, matchNumber);
+  const weapons = meleeOnly
+    ? []
+    : (Array.isArray(options.weapons)
+      ? options.weapons.map((w) => createGroundWeapon(nextWeaponRef.id++, w.type, w.x ?? anchorX, w.y ?? groundY, w.z ?? anchorZ))
+      : createDefaultGroundWeapons(groundY, nextWeaponRef, matchNumber));
 
   const nextFireIdRef = { id: 1 };
   let fireHazards;
@@ -897,7 +924,8 @@ export function createDeathmatchState(options = {}) {
 
   const state = {
     active: true,
-    mode: GAME_MODES.DEATHMATCH,
+    mode: meleeOnly ? GAME_MODES.MELEE : GAME_MODES.DEATHMATCH,
+    meleeOnly,
     matchNumber,
     killLimit,
     kills: fighters.map(() => 0),
@@ -920,7 +948,9 @@ export function createDeathmatchState(options = {}) {
     nextFireId: nextFireIdRef.id,
     projectiles: [],
     nextProjectileId: 1,
-    lastCommentary: `☠️ DEATHMATCH · Barangay San Isidro — First to ${killLimit} kills! Fighters use building cover, peek-fire, flank, brawl & dodge fire!`,
+    lastCommentary: meleeOnly
+      ? `🥊 MELEE BRAWL · Unreal PBR Arena — First to ${killLimit} KOs! Pure fists, grapples, slides, vaults & environmental throws!`
+      : `☠️ DEATHMATCH · Barangay San Isidro — First to ${killLimit} kills! Fighters use building cover, peek-fire, flank, brawl & dodge fire!`,
     commentaryAge: 0,
     stats: {
       totalKills: 0,
@@ -4920,13 +4950,17 @@ export function findVaultableLedge(fighter, dirX, dirZ, env = {}, match = null) 
     if (!best || dist < best.dist) {
       // Landing point just on top of the ledge edge in movement direction
       const landDist = Math.min(1.55, Math.max(0.85, dist * 0.65));
+      const ex = clamp(fighter.x + dx * landDist, ARENA_BOUNDS.minX + 0.6, ARENA_BOUNDS.maxX - 0.6);
+      const ez = clamp(fighter.z + dz * landDist, ARENA_BOUNDS.minZ + 0.6, ARENA_BOUNDS.maxZ - 0.6);
+      // Never auto-vault an AI fighter onto a building's 2D footprint
+      if (!fighter.isPlayer && isInsideTownObstacle(ex, ez, 0.25, env.obstacles)) return;
       best = {
         name: name || 'Ledge',
         dist,
         topY: maxY,
-        endX: clamp(fighter.x + dx * landDist, ARENA_BOUNDS.minX + 0.6, ARENA_BOUNDS.maxX - 0.6),
+        endX: ex,
         endY: maxY + 0.04,
-        endZ: clamp(fighter.z + dz * landDist, ARENA_BOUNDS.minZ + 0.6, ARENA_BOUNDS.maxZ - 0.6),
+        endZ: ez,
         dirX: dx,
         dirZ: dz
       };
@@ -7693,6 +7727,7 @@ export function restartDeathmatch(match, options = {}) {
     fighterCount: options.fighterCount ?? match?.fighters?.length ?? 4,
     killLimit: options.killLimit ?? match?.killLimit ?? DEATHMATCH_KILL_LIMIT,
     matchNumber: (match?.matchNumber ?? 0) + 1,
-    playerFighterId: nextPlayerId
+    playerFighterId: nextPlayerId,
+    meleeOnly: options.meleeOnly !== undefined ? Boolean(options.meleeOnly) : Boolean(match?.meleeOnly)
   });
 }

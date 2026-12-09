@@ -202,6 +202,12 @@ button.mode-btn.deathmatch.active {
   color: #ffffff;
   box-shadow: 0 2px 0 #090a10, 0 0 14px rgba(255, 30, 138, 0.55);
 }
+button.mode-btn.melee.active {
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  border-color: #fde68a;
+  color: #ffffff;
+  box-shadow: 0 2px 0 #090a10, 0 0 14px rgba(245, 158, 11, 0.55);
+}
 
 /* Deathmatch Mode Arena HUD (Splatoon Turf-War Scoreboard) */
 #dm-hud {

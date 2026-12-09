@@ -3855,6 +3855,27 @@ test('SpatialHashGrid accelerates AABB & ray segment queries with zero duplicate
   assert.ok(html.includes('id="btn-quality"'), 'index.html should include Graphics Quality preset toggle');
 });
 
+test('Melee mode separates pure fists/grapples brawl from Deathmatch with zero firearms and Unreal PBR tab', () => {
+  assert.equal(GAME_MODES.MELEE, 'melee');
+  assert.equal(normalizeGameMode('melee'), GAME_MODES.MELEE);
+  assert.equal(normalizeGameMode('brawl'), GAME_MODES.MELEE);
+
+  const meleeMatch = createDeathmatchState({ meleeOnly: true, fighterCount: 4, groundY: -0.18 });
+  assert.equal(meleeMatch.mode, GAME_MODES.MELEE);
+  assert.equal(meleeMatch.meleeOnly, true);
+  assert.equal(meleeMatch.weapons.length, 0, 'Melee mode must spawn zero firearms/ground weapons');
+  assert.equal(meleeMatch.fighters.length, 4);
+
+  // Restart preserves meleeOnly flag and keeps weapons empty
+  const restarted = restartDeathmatch(meleeMatch);
+  assert.equal(restarted.mode, GAME_MODES.MELEE);
+  assert.equal(restarted.meleeOnly, true);
+  assert.equal(restarted.weapons.length, 0);
+
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="btn-mode-melee"'), 'index.html should contain separate Melee mode tab button');
+});
+
 
 
 

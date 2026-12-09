@@ -9,14 +9,21 @@ DUMMY_CHAR_TEX.needsUpdate = true;
 // Shared time uniform updated in O(1) once per frame across all ~300+ surface materials
 export const SHARED_SURFACE_TIME = { value: 0.0 };
 
+// Shared stylized blend uniform (1.0 = Splatoon cel-shaded look, 0.0 = pure Unreal PBR look)
+export const SHARED_STYLIZED_BLEND = { value: 1.0 };
+
 export function updateSharedSurfaceTime(t) {
   SHARED_SURFACE_TIME.value = t;
+}
+
+export function setStylizedShaderBlend(amount) {
+  SHARED_STYLIZED_BLEND.value = Math.max(0, Math.min(1, Number(amount) || 0));
 }
 
 // Reusable Splatoon 3-band stylized cel-shading + cobalt shadow lift + vinyl specular pop + sunny Fresnel rim
 // Uses only Three.js r160 built-in fragment variables (reflectedLight, diffuseColor, normal, vViewPosition).
 const SPLATOON_CEL_LIGHTS_CHUNK = `#include <lights_fragment_end>
-{
+if (uStylizedBlend > 0.005) {
   float splatAlbedoLuma = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.08);
   float splatDirLuma = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
   float splatLit = clamp(splatDirLuma / splatAlbedoLuma, 0.0, 2.5);
@@ -24,22 +31,22 @@ const SPLATOON_CEL_LIGHTS_CHUNK = `#include <lights_fragment_end>
   float splatBandHi = smoothstep(0.46, 0.60, splatLit);
   float splatTarget = mix(0.10, mix(0.58, 1.12, splatBandHi), splatBandMid);
   float splatRatio = splatLit > 0.002 ? clamp(splatTarget / splatLit, 0.50, 1.50) : 1.0;
-  reflectedLight.directDiffuse = mix(reflectedLight.directDiffuse, reflectedLight.directDiffuse * splatRatio, 0.68);
+  reflectedLight.directDiffuse = mix(reflectedLight.directDiffuse, reflectedLight.directDiffuse * splatRatio, 0.68 * uStylizedBlend);
 
   // Sunny Inkopolis cobalt/periwinkle shadow fill so shaded faces stay colorful & crisp
   float splatShadowMask = 1.0 - smoothstep(0.05, 0.34, splatLit);
-  reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.10, 0.18, 0.34) * splatShadowMask * 0.52;
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.10, 0.18, 0.34) * splatShadowMask * 0.52 * uStylizedBlend;
 
   // Glossy vinyl/toy-plastic specular highlight pop
   float splatSpecLuma = dot(reflectedLight.directSpecular, vec3(0.299, 0.587, 0.114));
-  reflectedLight.directSpecular += reflectedLight.directSpecular * smoothstep(0.10, 0.34, splatSpecLuma) * 0.52;
+  reflectedLight.directSpecular += reflectedLight.directSpecular * smoothstep(0.10, 0.34, splatSpecLuma) * 0.52 * uStylizedBlend;
 
   // Crisp stylized Splatoon rim highlight along silhouettes
   vec3 splatViewDir = normalize(vViewPosition);
   float splatNdotV = clamp(dot(normalize(normal), splatViewDir), 0.0, 1.0);
   float splatRim = smoothstep(0.56, 0.88, 1.0 - splatNdotV) * (0.28 + 0.72 * smoothstep(0.06, 0.48, splatLit));
   vec3 splatRimCol = mix(vec3(0.38, 0.90, 1.0), vec3(1.0, 0.97, 0.78), smoothstep(0.18, 0.56, splatLit));
-  reflectedLight.indirectSpecular += splatRimCol * splatRim * 0.22;
+  reflectedLight.indirectSpecular += splatRimCol * splatRim * 0.22 * uStylizedBlend;
 }`;
 
 export function applySplatoonToonShader(material) {
@@ -50,12 +57,12 @@ export function applySplatoonToonShader(material) {
   if (material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return material;
   material.userData = material.userData || {};
   material.userData.splatoonStyled = true;
-  material.customProgramCacheKey = () => 'splatoon-toon-v1';
+  material.customProgramCacheKey = () => 'splatoon-toon-v2';
   material.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <lights_fragment_end>',
-      SPLATOON_CEL_LIGHTS_CHUNK
-    );
+    shader.uniforms.uStylizedBlend = SHARED_STYLIZED_BLEND;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uStylizedBlend;')
+      .replace('#include <lights_fragment_end>', SPLATOON_CEL_LIGHTS_CHUNK);
   };
   material.needsUpdate = true;
   return material;
@@ -105,6 +112,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    shader.uniforms.uStylizedBlend = SHARED_STYLIZED_BLEND;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -148,6 +156,7 @@ export function applySurfacePhysicsShader(material, options = {}) {
          uniform vec2 uCharSize;
          uniform float uSurfaceType;
          uniform float uTime;
+         uniform float uStylizedBlend;
          varying vec3 vWorldPos;
          varying vec3 vSamplePos;
          varying vec3 vWorldNormal;

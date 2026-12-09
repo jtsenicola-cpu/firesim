@@ -127,13 +127,16 @@ const {
   renderer,
   composer,
   bloomPass,
+  gtaoPass,
   bloomScale,
   cinematicPass,
   skyDome,
   skyDomeMat,
   controls,
   setQualityPreset,
-  getQualityPreset
+  getQualityPreset,
+  setRenderStyle,
+  getRenderStyle
 } = createRendererRig({
   container,
   neighborhoodCenterX: NEIGHBORHOOD_CENTER_X,
@@ -188,6 +191,7 @@ window.addEventListener('resize', () => {
       Math.max(1, Math.floor(window.innerWidth * bloomScale)),
       Math.max(1, Math.floor(window.innerHeight * bloomScale))
     );
+    if (gtaoPass) gtaoPass.setSize(window.innerWidth, window.innerHeight);
   }
   if (cinematicPass?.uniforms?.uResolution) {
     cinematicPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
@@ -3504,7 +3508,7 @@ if (qualityBtn) {
 }
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
-  if (gameMode === GAME_MODES.DEATHMATCH) {
+  if (isCombatMatchMode()) {
     setDeathmatchFollowCam(false);
   }
   document.querySelectorAll('.house-btn').forEach((btn) => {
@@ -3606,9 +3610,13 @@ const _dmPlayerLookTarget = new THREE.Vector3();
 const _dmPlayerAimPoint = new THREE.Vector3();
 const _dmPlayerAimDir = new THREE.Vector3();
 
+function isCombatMatchMode(m = gameMode) {
+  return m === GAME_MODES.DEATHMATCH || m === GAME_MODES.MELEE;
+}
+
 function isDeathmatchPlayerActive() {
   return Boolean(
-    gameMode === GAME_MODES.DEATHMATCH &&
+    isCombatMatchMode() &&
     activeDeathmatch &&
     activeDeathmatch.playerFighterId != null &&
     getPlayerFighter(activeDeathmatch)
@@ -3661,7 +3669,7 @@ function snapDeathmatchPlayerCamera(fighter) {
 }
 
 function joinDeathmatchPlayer(fighterId = 0) {
-  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) {
+  if (!isCombatMatchMode() || !activeDeathmatch) {
     setGameMode(GAME_MODES.DEATHMATCH);
   }
   if (!activeDeathmatch) return null;
@@ -4008,12 +4016,18 @@ function formatFighterWeaponBadge(f) {
 
 function syncDeathmatchHud(force = false) {
   if (!_dmHudEl) return;
-  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) {
+  if (!isCombatMatchMode() || !activeDeathmatch) {
     _dmHudEl.classList.remove('visible');
     syncDeathmatchPlayerHud(null);
     return;
   }
   _dmHudEl.classList.add('visible');
+
+  // Hide firearm drop buttons in pure Melee Mode
+  const isMelee = Boolean(activeDeathmatch.meleeOnly);
+  _dmHudEl.querySelectorAll('[id^="btn-dm-drop-"]').forEach((btn) => {
+    btn.style.display = isMelee ? 'none' : '';
+  });
 
   const fighters = activeDeathmatch.fighters;
   const killLimit = activeDeathmatch.killLimit;
@@ -4027,9 +4041,10 @@ function syncDeathmatchHud(force = false) {
     }
   }
 
+  const modeLabel = isMelee ? '🥊 MELEE MODE · UNREAL PBR' : '☠️ DEATHMATCH';
   const objText = activeDeathmatch.matchOver
     ? `🏆 ${activeDeathmatch.matchOver.winnerName.toUpperCase()} WINS (${activeDeathmatch.matchOver.kills}/${killLimit})`
-    : `☠️ DEATHMATCH · FIRST TO ${killLimit} KILLS${maxKills > 0 ? ` · 👑 ${leader.name.toUpperCase()} ${maxKills}/${killLimit}` : ''}`;
+    : `${modeLabel} · FIRST TO ${killLimit} KILLS${maxKills > 0 ? ` · 👑 ${leader.name.toUpperCase()} ${maxKills}/${killLimit}` : ''}`;
 
   const parts = [objText, activeDeathmatch.lastCommentary, String(playerId ?? 'spec')];
   for (let i = 0; i < fighters.length; i++) {
@@ -4088,6 +4103,7 @@ function setGameMode(nextMode, options = {}) {
 
   const btnSandbox = document.getElementById('btn-mode-sandbox');
   const btnDm = document.getElementById('btn-mode-deathmatch');
+  const btnMelee = document.getElementById('btn-mode-melee');
   if (btnSandbox) {
     btnSandbox.classList.toggle('active', gameMode === GAME_MODES.SANDBOX);
     btnSandbox.setAttribute('aria-selected', String(gameMode === GAME_MODES.SANDBOX));
@@ -4096,8 +4112,16 @@ function setGameMode(nextMode, options = {}) {
     btnDm.classList.toggle('active', gameMode === GAME_MODES.DEATHMATCH);
     btnDm.setAttribute('aria-selected', String(gameMode === GAME_MODES.DEATHMATCH));
   }
+  if (btnMelee) {
+    btnMelee.classList.toggle('active', gameMode === GAME_MODES.MELEE);
+    btnMelee.setAttribute('aria-selected', String(gameMode === GAME_MODES.MELEE));
+  }
 
-  if (gameMode === GAME_MODES.DEATHMATCH) {
+  // Melee Mode automatically engages the Unreal-style Photoreal PBR pipeline (Physical Sky + GTAO + Filmic Grading)
+  setRenderStyle(gameMode === GAME_MODES.MELEE ? 'photoreal' : 'stylized');
+
+  if (isCombatMatchMode(gameMode)) {
+    const isMelee = gameMode === GAME_MODES.MELEE;
     resetDeathmatchPlayerInputDevices();
     exitDeathmatchPointerLock();
     const anchor = getDeathmatchSpawnAnchor(options);
@@ -4107,7 +4131,8 @@ function setGameMode(nextMode, options = {}) {
       groundY: getSupportingFloorY(anchor.anchorX, 0.5, anchor.anchorZ),
       fighterCount: options.fighterCount,
       killLimit: options.killLimit,
-      playerFighterId: options.playerFighterId
+      playerFighterId: options.playerFighterId,
+      meleeOnly: isMelee
     });
     dmVisuals.attachMatch(activeDeathmatch);
     combatJuice.clear();
@@ -4120,7 +4145,11 @@ function setGameMode(nextMode, options = {}) {
       snapDeathmatchPlayerCamera(pf);
     } else if (options.frameNow !== false) {
       controls.enabled = (tool === 'orbit');
-      camera.position.set(ARENA_CENTER.x - 2.0, 26.0, ARENA_CENTER.z + 48.0);
+      camera.position.set(
+        ARENA_CENTER.x - 2.0,
+        isMelee ? 16.5 : 26.0,
+        ARENA_CENTER.z + (isMelee ? 28.0 : 48.0)
+      );
       controls.target.set(ARENA_CENTER.x, 1.4, ARENA_CENTER.z);
       camera.updateProjectionMatrix();
       controls.update();
@@ -4128,7 +4157,12 @@ function setGameMode(nextMode, options = {}) {
     syncDeathmatchHud(true);
     syncDeathmatchPlayerHud(null);
     if (changed) {
-      showDisasterHint(`☠️ Barangay San Isidro Deathmatch: First to ${activeDeathmatch.killLimit} kills! Click 🎮 Join Match or any fighter card to fight!`, 3400);
+      showDisasterHint(
+        isMelee
+          ? `🥊 Melee Mode (Unreal PBR): Pure fists, grapples, slides, vaults & environmental throws — First to ${activeDeathmatch.killLimit} KOs!`
+          : `☠️ Barangay San Isidro Deathmatch: First to ${activeDeathmatch.killLimit} kills! Click 🎮 Join Match or any fighter card to fight!`,
+        3400
+      );
     }
   } else {
     resetDeathmatchPlayerInputDevices();
@@ -4151,7 +4185,7 @@ function setGameMode(nextMode, options = {}) {
 }
 
 function startDeathmatchRestart(options = {}) {
-  if (gameMode !== GAME_MODES.DEATHMATCH) {
+  if (!isCombatMatchMode()) {
     setGameMode(GAME_MODES.DEATHMATCH, options);
     return;
   }
@@ -5145,7 +5179,7 @@ function handleDeathmatchEvents(events) {
 }
 
 function stepDeathmatchMode(dt, elapsed) {
-  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return;
+  if (!isCombatMatchMode() || !activeDeathmatch) return;
   dmHitFlashTimer = Math.max(0, dmHitFlashTimer - dt);
   const env = buildDeathmatchEnvSnapshot();
   const playerActiveBefore = isDeathmatchPlayerActive();
@@ -5285,7 +5319,7 @@ function stepDeathmatchMode(dt, elapsed) {
 }
 
 function dropDeathmatchWeaponOnGround(weaponType, x = null, z = null) {
-  if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return null;
+  if (!isCombatMatchMode() || !activeDeathmatch) return null;
   const pf = getPlayerFighter(activeDeathmatch);
   let wx, wz;
   if (!Number.isFinite(x) && !Number.isFinite(z) && pf && pf.state !== 'ko') {
@@ -5326,6 +5360,10 @@ document.getElementById('btn-mode-deathmatch')?.addEventListener('click', () => 
   audio.unlock();
   setGameMode(GAME_MODES.DEATHMATCH);
 });
+document.getElementById('btn-mode-melee')?.addEventListener('click', () => {
+  audio.unlock();
+  setGameMode(GAME_MODES.MELEE);
+});
 _dmJoinBtn?.addEventListener('click', () => {
   audio.unlock();
   if (isDeathmatchPlayerActive()) {
@@ -5338,7 +5376,7 @@ _dmCards.forEach((ui, idx) => {
   if (!ui.card) return;
   const selectFighter = () => {
     audio.unlock();
-    if (gameMode !== GAME_MODES.DEATHMATCH || !activeDeathmatch) return;
+    if (!isCombatMatchMode() || !activeDeathmatch) return;
     if (activeDeathmatch.playerFighterId === idx) {
       showDisasterHint(`🎮 Already fighting as ${activeDeathmatch.fighters[idx]?.name?.toUpperCase() || 'FIGHTER'}! Click Spectate to leave.`, 1600);
       return;
@@ -5549,11 +5587,11 @@ function applyToolAtPointer(clientX, clientY, dtScale = 1.0, isInitialClick = fa
         for (let k = 0; k < 5; k++) {
           spawnParticle('fire', pt.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.1, (Math.random() - 0.5) * 0.3)), new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.4 + Math.random() * 1.4, (Math.random() - 0.5) * 0.9), 0, 0.58, 1.15, -1);
         }
-        if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+        if (isCombatMatchMode() && activeDeathmatch) {
           const gy = getSupportingFloorY(pt.x, pt.y + 0.4, pt.z);
           spawnDeathmatchFire(activeDeathmatch, pt.x, gy, pt.z, { radius: 2.0, intensity: 1.2, ttl: 12.0 });
         }
-      } else if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+      } else if (isCombatMatchMode() && activeDeathmatch) {
         // In Deathmatch mode, Ignite spawns real damaging ground fire pools & directly ignites nearby fighters!
         const pt = hit.point;
         const gy = getSupportingFloorY(pt.x, pt.y + 0.4, pt.z);
@@ -8447,7 +8485,7 @@ function stepSimulation(dt, elapsed) {
 
   let dmFlamerAudioBoost = 0;
   let dmWatergunSpraying = false;
-  if (gameMode === GAME_MODES.DEATHMATCH && activeDeathmatch) {
+  if (isCombatMatchMode() && activeDeathmatch) {
     for (let i = 0; i < activeDeathmatch.fighters.length; i++) {
       const f = activeDeathmatch.fighters[i];
       if (f.firingWeapon && f.weapon) {
@@ -9444,6 +9482,14 @@ window.__firesim = {
     const active = applyQualityPresetUI(preset);
     composer.render();
     return active;
+  },
+  setRenderStyle(style) {
+    const active = setRenderStyle(style);
+    composer.render();
+    return active;
+  },
+  getRenderStyle() {
+    return getRenderStyle();
   },
   spawnMeteor(x = 0, z = 0, y = null, options = {}) {
     const m = spawnMeteorAt(x, z, y, options);

@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { Sky } from 'three/addons/objects/Sky.js';
 import { setMaxTextureAnisotropy } from './textures.js';
-import { createSkyDomeMaterial } from './shaders.js';
+import { createSkyDomeMaterial, setStylizedShaderBlend } from './shaders.js';
 
 export function createRendererRig({
   container,
@@ -60,15 +62,42 @@ export function createRendererRig({
   );
   envCoralHorizon.position.set(0, 1.8, -16);
   envScene.add(envCoralHorizon);
-  scene.environment = pmremGenerator.fromScene(envScene, 0.04).texture;
-  scene.environmentIntensity = 0.78;
+  const stylizedEnvTex = pmremGenerator.fromScene(envScene, 0.04).texture;
   envScene.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
     if (obj.material) obj.material.dispose();
   });
+
+  // Unreal-style Physical Atmospheric Sky (Nishita Rayleigh/Mie scattering) baked into HDRI IBL!
+  const photorealSky = new Sky();
+  photorealSky.scale.setScalar(380);
+  const skyU = photorealSky.material.uniforms;
+  skyU.turbidity.value = 4.2;
+  skyU.rayleigh.value = 1.85;
+  skyU.mieCoefficient.value = 0.005;
+  skyU.mieDirectionalG.value = 0.82;
+  const sunPhi = THREE.MathUtils.degToRad(90 - 24); // warm golden-daylight 24 deg elevation
+  const sunTheta = THREE.MathUtils.degToRad(142);
+  const sunVec = new THREE.Vector3().setFromSphericalCoords(1, sunPhi, sunTheta);
+  skyU.sunPosition.value.copy(sunVec);
+  const physEnvScene = new THREE.Scene();
+  const skyClone = new Sky();
+  skyClone.scale.setScalar(20);
+  skyClone.material.uniforms.turbidity.value = 4.2;
+  skyClone.material.uniforms.rayleigh.value = 1.85;
+  skyClone.material.uniforms.mieCoefficient.value = 0.005;
+  skyClone.material.uniforms.mieDirectionalG.value = 0.82;
+  skyClone.material.uniforms.sunPosition.value.copy(sunVec);
+  physEnvScene.add(skyClone);
+  const photorealEnvTex = pmremGenerator.fromScene(physEnvScene, 0.02).texture;
+  skyClone.geometry.dispose();
+  skyClone.material.dispose();
   pmremGenerator.dispose();
 
-  // True HDR HalfFloat + Half-Res Bloom Post-Processing Pipeline (high FPS on both desktop & mobile)
+  scene.environment = stylizedEnvTex;
+  scene.environmentIntensity = 0.78;
+
+  // True HDR HalfFloat + GTAO (Unreal Photoreal mode) + Half-Res Bloom Post-Processing Pipeline
   const composerTarget = new THREE.WebGLRenderTarget(
     Math.max(1, Math.floor(window.innerWidth * initDpr)),
     Math.max(1, Math.floor(window.innerHeight * initDpr)),
@@ -80,6 +109,18 @@ export function createRendererRig({
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(initDpr);
   composer.addPass(new RenderPass(scene, camera));
+
+  const gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+  gtaoPass.output = GTAOPass.OUTPUT.Default;
+  gtaoPass.updateGtaoMaterial({
+    radius: 0.45,
+    distanceExponent: 1.8,
+    thickness: 1.0,
+    scale: 1.15,
+    samples: 12
+  });
+  gtaoPass.enabled = false;
+  composer.addPass(gtaoPass);
   const bloomScale = 0.5;
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(
@@ -92,12 +133,13 @@ export function createRendererRig({
   );
   composer.addPass(bloomPass);
 
-  // Consolidated Stylized Post-Process + ACES Filmic Tone Mapping + sRGB Output (eliminates separate OutputPass blit!)
+  // Consolidated Post-Process + ACES/AgX Filmic Tone Mapping + sRGB Output (Stylized OR Unreal Photoreal!)
   const cinematicPass = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
       uTime: { value: 0 },
       uExposure: { value: 1.14 },
+      uPhotoreal: { value: 0.0 },
       uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
     },
     vertexShader: `
@@ -111,6 +153,7 @@ export function createRendererRig({
       uniform sampler2D tDiffuse;
       uniform float uTime;
       uniform float uExposure;
+      uniform float uPhotoreal;
       uniform vec2 uResolution;
       varying vec2 vUv;
 
@@ -129,8 +172,27 @@ export function createRendererRig({
       }
 
       void main() {
-        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
         vec3 col = splatSample(vUv);
+
+        if (uPhotoreal > 0.5) {
+          // Unreal Engine Filmic PBR Grading: clean anti-aliased luminance contrast, warm sunlit rolloff, subtle vignette & micro grain
+          float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          // Subtle cinematic warmth in highlights, grounded cool-neutral shadows
+          vec3 coolShad = col * vec3(0.96, 0.98, 1.03);
+          vec3 warmHi = col * vec3(1.03, 1.01, 0.96);
+          col = mix(coolShad, warmHi, smoothstep(0.15, 0.78, luma));
+          // Filmic S-curve contrast without cartoon saturation
+          col = mix(vec3(luma), col, 1.07);
+          col = clamp((col - 0.5) * 1.08 + 0.5, 0.0, 1.0);
+          float dist = length(vUv - 0.5);
+          col *= mix(0.88, 1.0, smoothstep(0.95, 0.32, dist));
+          float grain = (fract(sin(dot(vUv * uResolution + uTime * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
+          col = clamp(col + grain, 0.0, 1.0);
+          gl_FragColor = vec4(col, 1.0);
+          return;
+        }
+
+        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
 
         // 1. Fast 5-tap cross-gradient Splatoon ink-line edge detection (44% fewer texture fetches than 9-tap Sobel)
         vec3 tc = splatSample(vUv + vec2(0.0, texel.y));
@@ -175,9 +237,9 @@ export function createRendererRig({
   });
   composer.addPass(cinematicPass);
 
-  // Graphics Quality Preset controller ('high' | 'medium' | 'low')
-  // In 'low' mode, composer.render() bypasses EffectComposer and renders directly for maximum FPS!
+  // Graphics Quality Preset ('high' | 'medium' | 'low') & Render Style ('stylized' | 'photoreal')
   let qualityPreset = 'high';
+  let renderStyle = 'stylized';
   const _origComposerRender = composer.render.bind(composer);
   composer.render = (deltaTime) => {
     if (qualityPreset === 'low') {
@@ -187,15 +249,44 @@ export function createRendererRig({
     }
   };
 
+  function _syncPostPasses() {
+    const isPhotoreal = renderStyle === 'photoreal';
+    gtaoPass.enabled = isPhotoreal && qualityPreset === 'high';
+    bloomPass.enabled = qualityPreset === 'high';
+    bloomPass.strength = isPhotoreal ? 0.17 : 0.26;
+    cinematicPass.enabled = qualityPreset !== 'low';
+    cinematicPass.uniforms.uPhotoreal.value = isPhotoreal ? 1.0 : 0.0;
+    cinematicPass.uniforms.uExposure.value = isPhotoreal ? 1.06 : 1.14;
+  }
+
+  function setRenderStyle(style = 'stylized') {
+    const s = style === 'photoreal' ? 'photoreal' : 'stylized';
+    renderStyle = s;
+    const isPhotoreal = s === 'photoreal';
+    setStylizedShaderBlend(isPhotoreal ? 0.0 : 1.0);
+    scene.environment = isPhotoreal ? photorealEnvTex : stylizedEnvTex;
+    scene.environmentIntensity = isPhotoreal ? 1.08 : 0.78;
+    scene.background = new THREE.Color(isPhotoreal ? 0xb7cfe6 : 0x56ccf2);
+    scene.fog = new THREE.FogExp2(isPhotoreal ? 0xcfddec : 0x7be0ff, isPhotoreal ? 0.0022 : 0.0028);
+    skyDome.visible = !isPhotoreal;
+    photorealSky.visible = isPhotoreal;
+    _syncPostPasses();
+    renderer.shadowMap.needsUpdate = true;
+    return renderStyle;
+  }
+
+  function getRenderStyle() {
+    return renderStyle;
+  }
+
   function setQualityPreset(preset = 'high') {
     const p = preset === 'low' || preset === 'medium' ? preset : 'high';
     qualityPreset = p;
-    bloomPass.enabled = p === 'high';
-    cinematicPass.enabled = p !== 'low';
     renderer.shadowMap.enabled = p !== 'low';
     if (p !== 'low') {
       renderer.shadowMap.needsUpdate = true;
     }
+    _syncPostPasses();
     const maxDpr = p === 'high' ? initDpr : (p === 'medium' ? Math.min(initDpr, 1.0) : Math.min(initDpr, 0.82));
     renderer.setPixelRatio(maxDpr);
     composer.setPixelRatio(maxDpr);
@@ -206,13 +297,19 @@ export function createRendererRig({
     return qualityPreset;
   }
 
-  // Sun-Drenched Splatoon Stylized Sky Dome
+  // Sun-Drenched Splatoon Stylized Sky Dome + Unreal Physical Sky (toggled via setRenderStyle)
   const skyDomeMat = createSkyDomeMaterial();
   const skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyDomeMat);
   skyDome.position.set(neighborhoodCenterX, 0, neighborhoodCenterZ);
   skyDome.userData.noRaycast = true;
   skyDome.frustumCulled = false;
   scene.add(skyDome);
+
+  photorealSky.position.set(neighborhoodCenterX, 0, neighborhoodCenterZ);
+  photorealSky.visible = false;
+  photorealSky.userData.noRaycast = true;
+  photorealSky.frustumCulled = false;
+  scene.add(photorealSky);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(neighborhoodCenterX, 3.8, neighborhoodCenterZ);
@@ -228,13 +325,17 @@ export function createRendererRig({
     renderer,
     composer,
     bloomPass,
+    gtaoPass,
     bloomScale,
     cinematicPass,
     skyDome,
     skyDomeMat,
+    photorealSky,
     controls,
     initDpr,
     setQualityPreset,
-    getQualityPreset
+    getQualityPreset,
+    setRenderStyle,
+    getRenderStyle
   };
 }
