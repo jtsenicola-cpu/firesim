@@ -663,6 +663,9 @@ assetPipeline.loadManifest('/assets/manifest.json', { renderer }).then((res) => 
       applyManifestTownModelOverride(modelKey);
     }
   }
+  if (res.errors && res.errors.length > 0) {
+    console.warn('[AssetPipeline] manifest warnings:', res.errors);
+  }
   if (res.hdri || res.loadedMaterials.length > 0 || res.loadedModels.length > 0) {
     renderer.shadowMap.needsUpdate = true;
   }

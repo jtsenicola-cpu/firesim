@@ -3977,6 +3977,36 @@ test('Melee dashes and airborne knockbacks cannot easily destroy load-bearing wa
   assert.ok(wallBlock.hp >= 0.85, `Melee wall slam should leave wall mostly intact (hp=${wallBlock.hp})`);
 });
 
+test('Melee AI actively brawls visible opponents without hiding in cover behind walls', () => {
+  const match = createDeathmatchState({ anchorX: 10.6, anchorZ: 4.5, separation: 4.2, fighterCount: 3, meleeOnly: true, groundY: -0.18 });
+  const env = {
+    getGroundY: () => -0.18,
+    blocks: [
+      { id: 'wall_cover_test', x: 10.6, y: 1.4, z: 2.0, w: 8.2, h: 2.8, d: 0.35, isLoadBearing: true, hp: 1.0, destroyed: false }
+    ]
+  };
+  // Fighter 0 & 1 are on the south sidewalk in plain sight; Fighter 2 is behind the house wall
+  match.fighters[0].x = 8.8;
+  match.fighters[0].z = 4.4;
+  match.fighters[0].hp = 40; // Even at low HP, melee AI must fight instead of camping in cover
+  match.fighters[1].x = 12.2;
+  match.fighters[1].z = 4.4;
+  match.fighters[2].x = 10.6;
+  match.fighters[2].z = 0.2;
+
+  let enteredCover = false;
+  for (let i = 0; i < 120; i++) {
+    stepDeathmatch(match, 0.04, env);
+    for (const f of match.fighters) {
+      if (f.state === 'seek_cover' || f.state === 'in_cover') enteredCover = true;
+    }
+    if (match.stats.totalFistHits >= 2) break;
+  }
+
+  assert.equal(enteredCover, false, 'Melee mode AI should never hide in gun-cover behind walls');
+  assert.ok(match.stats.totalFistHits >= 1, `Melee AI fighters should actively fight and land fist hits (got ${match.stats.totalFistHits})`);
+});
+
 
 
 

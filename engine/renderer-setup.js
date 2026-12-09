@@ -177,13 +177,14 @@ export function createRendererRig({
         if (uPhotoreal > 0.5) {
           // Unreal Engine Filmic PBR Grading: clean anti-aliased luminance contrast, warm sunlit rolloff, subtle vignette & micro grain
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-          // Subtle cinematic warmth in highlights, grounded cool-neutral shadows
-          vec3 coolShad = col * vec3(0.96, 0.98, 1.03);
-          vec3 warmHi = col * vec3(1.03, 1.01, 0.96);
+          // Subtle cinematic warmth in highlights, grounded cool-neutral shadows + richer UE5 contrast
+          vec3 coolShad = col * vec3(0.92, 0.96, 1.04);
+          vec3 warmHi = col * vec3(1.04, 1.01, 0.95);
           col = mix(coolShad, warmHi, smoothstep(0.15, 0.78, luma));
           // Filmic S-curve contrast without cartoon saturation
-          col = mix(vec3(luma), col, 1.07);
-          col = clamp((col - 0.5) * 1.08 + 0.5, 0.0, 1.0);
+          col = mix(vec3(luma), col, 1.08);
+          col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+          col = clamp((col - 0.5) * 1.10 + 0.5, 0.0, 1.0);
           float dist = length(vUv - 0.5);
           col *= mix(0.88, 1.0, smoothstep(0.95, 0.32, dist));
           float grain = (fract(sin(dot(vUv * uResolution + uTime * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
@@ -256,7 +257,7 @@ export function createRendererRig({
     bloomPass.strength = isPhotoreal ? 0.14 : 0.26;
     cinematicPass.enabled = qualityPreset !== 'low';
     cinematicPass.uniforms.uPhotoreal.value = isPhotoreal ? 1.0 : 0.0;
-    cinematicPass.uniforms.uExposure.value = isPhotoreal ? 0.92 : 1.14;
+    cinematicPass.uniforms.uExposure.value = isPhotoreal ? 0.86 : 1.14;
   }
 
   let customPhotorealEnvTex = null;
@@ -276,7 +277,7 @@ export function createRendererRig({
     const isPhotoreal = s === 'photoreal';
     setStylizedShaderBlend(isPhotoreal ? 0.0 : 1.0);
     scene.environment = isPhotoreal ? (customPhotorealEnvTex || photorealEnvTex) : stylizedEnvTex;
-    scene.environmentIntensity = isPhotoreal ? (customPhotorealEnvTex ? 0.85 : 0.45) : 0.78;
+    scene.environmentIntensity = isPhotoreal ? (customPhotorealEnvTex ? 0.58 : 0.42) : 0.78;
     scene.background = isPhotoreal && customPhotorealBgTex
       ? customPhotorealBgTex
       : new THREE.Color(isPhotoreal ? 0xc2d3e5 : 0x56ccf2);

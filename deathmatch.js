@@ -1393,11 +1393,12 @@ export function findNearbyPlayerInteractable(match, fighter, env = {}, maxDist =
 /**
  * Selects the highest-priority living opponent for a fighter in Free-For-All Deathmatch.
  */
-export function chooseBestOpponent(fighter, match) {
+export function chooseBestOpponent(fighter, match, env = null) {
   if (!match || !Array.isArray(match.fighters)) return null;
   let best = null;
   let bestScore = -Infinity;
   const spec = fighter.weapon ? WEAPON_SPECS[fighter.weapon.type] : null;
+  const canCheckLOS = Boolean(env && ((env.blocks && env.blocks.length > 0) || (env.obstacles && env.obstacles.length > 0)));
 
   for (let i = 0; i < match.fighters.length; i++) {
     const cand = match.fighters[i];
@@ -1408,6 +1409,19 @@ export function chooseBestOpponent(fighter, match) {
     score += (100 - cand.hp) * 0.35;
     // Slight stickiness to current target so fighters don't jitter back and forth
     if (fighter.targetFighterId === cand.id) score += 8;
+    // Strongly prefer visible/reachable targets over enemies behind solid buildings
+    if (canCheckLOS) {
+      const los = hasLineOfSight(
+        fighter.x,
+        (fighter.y ?? 0) + 1.24,
+        fighter.z,
+        cand.x,
+        (cand.y ?? 0) + 1.05,
+        cand.z,
+        env
+      );
+      score += los.clear ? 26 : -20;
+    }
     // Snipers & RPGs prefer targets beyond their minRange
     if (spec && spec.minRange && d < spec.minRange) score -= 18;
     if (cand.spawnProtection > 0.3) score -= 22;
@@ -2276,6 +2290,10 @@ export function shouldSeekCover(fighter, opp, match, env = {}, hasLOS = true) {
 
   const oppArmed = Boolean(opp.weapon && opp.weapon.ammo > 0);
   const selfArmed = Boolean(fighter.weapon && fighter.weapon.ammo > 0);
+  // Pure melee brawls (or two unarmed fighters): never hide behind walls — stay aggressive and fight!
+  if (match?.meleeOnly || (!selfArmed && !oppArmed)) {
+    return { wantCover: false, urgency: 0, reason: 'melee_brawl' };
+  }
   const cautious = fighter.cautiousness ?? 0.98;
 
   // 1. Actively taking damage / under fire while exposed -> urgent cover!
@@ -6324,7 +6342,7 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     stepFighterEnvironmentalForces(match, f, dt, env, events);
     if (f.state === 'ko' || match.matchOver) continue;
 
-    const opp = chooseBestOpponent(f, match);
+    const opp = chooseBestOpponent(f, match, env);
     f.targetFighterId = opp ? opp.id : null;
 
     if (f.isPlayer && match.playerFighterId === f.id) {
@@ -6597,8 +6615,8 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       const spec = armed ? WEAPON_SPECS[f.weapon.type] : null;
       const holdDuration = f.hp < 52 ? 0.85 : (f.underFireTimer > 1.2 ? 0.55 : 0.36);
 
-      if (f.inFire || horizDist < 2.6) {
-        // Enemy closed to melee or fire broke out here -> leave cover immediately
+      if (match.meleeOnly || f.inFire || horizDist < 2.6) {
+        // Enemy closed to melee, pure melee mode, or fire broke out here -> leave cover immediately
         f.inCover = false;
         f.crouching = false;
         f.state = 'approach';
@@ -7363,9 +7381,34 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       // Tactical decision-making in 'approach' / 'circle' / 'idle'
       f.yaw = lerpAngle(f.yaw, yawToOpp, dt * 10);
       f.strafeTimer -= dt;
-      if (f.strafeTimer <= 0) {
+      // Only flip strafe direction when we have clear sightlines; when blocked by a wide building,
+      // stay committed to one side so we cleanly wrap around the corner instead of oscillating!
+      if (f.strafeTimer <= 0 && losToOpp.clear) {
         f.strafeSign = -f.strafeSign;
         f.strafeTimer = 1.0 + ((f.id * 0.47 + match.elapsed * 0.31) % 1.2);
+      }
+
+      // Anti-stuck detector: if AI makes <0.55m progress over 0.75s while trying to move, break away from wall/pole
+      f._unstuckTimer = Math.max(0, (f._unstuckTimer || 0) - dt);
+      f._stuckTimer = (f._stuckTimer || 0) + dt;
+      if (f._stuckX == null) {
+        f._stuckX = f.x;
+        f._stuckZ = f.z;
+      }
+      if (f._stuckTimer >= 0.75) {
+        const movedDist = dist2D(f.x, f.z, f._stuckX, f._stuckZ);
+        if (movedDist < 0.55 && horizDist > 2.2) {
+          f.strafeSign = -(f.strafeSign || 1);
+          const escX = -dirToOppX * 0.45 + (-dirToOppZ * f.strafeSign) * 0.92;
+          const escZ = -dirToOppZ * 0.45 + (dirToOppX * f.strafeSign) * 0.92;
+          const escLen = Math.hypot(escX, escZ) || 1;
+          f._unstuckX = escX / escLen;
+          f._unstuckZ = escZ / escLen;
+          f._unstuckTimer = 1.15;
+        }
+        f._stuckTimer = 0;
+        f._stuckX = f.x;
+        f._stuckZ = f.z;
       }
 
       let decidedAction = false;
@@ -7652,6 +7695,13 @@ export function stepDeathmatch(match, rawDt, env = {}) {
           }
           moveX += escapeX;
           moveZ += escapeZ;
+        }
+
+        // If anti-stuck corner-escape is active, steer briskly away from the wall/pole to round the corner
+        if ((f._unstuckTimer || 0) > 0 && f._unstuckX != null && f._unstuckZ != null) {
+          moveX = f._unstuckX;
+          moveZ = f._unstuckZ;
+          doorNavLabel = '↪️ FLANKING WALL';
         }
 
         const steered = computeObstacleAvoidanceSteering(f, moveX, moveZ, env, match);

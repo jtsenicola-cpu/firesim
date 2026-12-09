@@ -437,14 +437,20 @@ export function applySurfacePhysicsShader(material, options = {}) {
            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.74, 0.96), surfWet * (1.0 - surfChar * 0.55) * 0.32 * uStylizedBlend);
          }
 
-         // Unreal Photoreal Mode: base-of-wall ground grime/moisture & weathered plaster micro-staining
+         // Unreal Photoreal Mode: base-of-wall ground grime/moisture, subtle stucco grain & weathered plaster micro-staining
+         float surfStucco = 0.0;
          if (uStylizedBlend < 0.5) {
            float photoAmt = 1.0 - uStylizedBlend * 2.0;
            float wallVertMask = 1.0 - abs(vWorldNormal.y);
-           float baseGrime = smoothstep(0.95, -0.05, vWorldPos.y) * wallVertMask * (0.55 + 0.45 * surfN);
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.46, 0.44, 0.39), baseGrime * 0.58 * photoAmt);
-           float weatherStain = smoothstep(0.38, 0.82, fbm3D(vWorldPos * 0.85));
-           diffuseColor.rgb *= mix(1.0, 0.84, weatherStain * 0.45 * photoAmt);
+           float baseGrime = smoothstep(1.05, -0.05, vWorldPos.y) * wallVertMask * (0.55 + 0.45 * surfN);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.42, 0.40, 0.35), baseGrime * 0.65 * photoAmt);
+           float weatherStain = smoothstep(0.36, 0.80, fbm3D(vWorldPos * 0.85));
+           // Subtle vertical rain-streak darkening on exterior concrete/stucco walls
+           float rainStreak = smoothstep(0.42, 0.82, fbm3D(vec3(vWorldPos.x * 2.6, vWorldPos.y * 0.35, vWorldPos.z * 2.6)));
+           diffuseColor.rgb *= mix(1.0, 0.82, weatherStain * 0.48 * photoAmt);
+           diffuseColor.rgb *= mix(1.0, 0.88, rainStreak * wallVertMask * 0.42 * photoAmt);
+           surfStucco = noise3D(vWorldPos * 26.0) * 0.65 + noise3D(vWorldPos * 62.0) * 0.35;
+           diffuseColor.rgb *= mix(1.0, 0.94 + surfStucco * 0.12, wallVertMask * photoAmt);
          }
 
          // Progressive structural fracture cracks & plaster/masonry spalling
@@ -473,6 +479,10 @@ export function applySurfacePhysicsShader(material, options = {}) {
            // Wet charred charcoal gleams darkly under moonlight and firelight
            float wetTargetRough = mix(0.075, 0.14, surfChar * 0.7);
            roughnessFactor = mix(roughnessFactor, wetTargetRough, surfWet);
+         } else if (uStylizedBlend < 0.5) {
+           // Subtle masonry/plaster micro-roughness breakup in Photoreal mode so walls never look flat plastic
+           float photoAmtR = 1.0 - uStylizedBlend * 2.0;
+           roughnessFactor = clamp(roughnessFactor + (surfStucco - 0.5) * 0.18 * photoAmtR, 0.45, 0.96);
          }`
       )
       .replace(
@@ -481,6 +491,12 @@ export function applySurfacePhysicsShader(material, options = {}) {
          // Flatten micro-bump under pooled water film for glossy puddle reflections
          if (surfWet > 0.05) {
            normal = normalize(mix(normal, nonPerturbedNormal, surfWet * 0.65));
+         }
+         // Tactile screen-space stucco/concrete micro-grain normal relief in Photoreal mode
+         if (uStylizedBlend < 0.5 && surfWet < 0.25) {
+           float photoAmtN = (1.0 - uStylizedBlend * 2.0) * (1.0 - abs(vWorldNormal.y));
+           vec2 stuccoGrad = clamp(vec2(dFdx(surfStucco), dFdy(surfStucco)), vec2(-0.18), vec2(0.18));
+           normal = normalize(normal + vec3(stuccoGrad, 0.0) * 1.15 * photoAmtN);
          }
          // Tactile screen-space micro-relief for alligator char scales, paint blisters, and recessed char fissures
          vec2 charGrad = clamp(vec2(dFdx(surfCharHeight), dFdy(surfCharHeight)), vec2(-0.35), vec2(0.35));
