@@ -244,7 +244,8 @@ const {
   keyLight,
   rimLight,
   fireLightPool,
-  tornadoStormLight
+  tornadoStormLight,
+  applyEnvironmentRenderStyle
 } = buildNeighborhoodEnvironment(scene, terrainSystem, {
   houseConfigs: HOUSE_CONFIGS,
   centerX: NEIGHBORHOOD_CENTER_X,
@@ -4096,6 +4097,76 @@ function syncDeathmatchHud(force = false) {
   }
 }
 
+const _pbrHslScratch = { h: 0, s: 0, l: 0 };
+
+function applyScenePhotorealMaterials(isPhotoreal) {
+  const roots = [filipinoTown?.group, dmVisuals?.group];
+  const visited = new Set();
+
+  const processMat = (mat) => {
+    if (!mat || visited.has(mat) || !mat.isMeshStandardMaterial || mat.isMeshPhysicalMaterial) return;
+    visited.add(mat);
+    if (!mat.userData) mat.userData = {};
+    if (!mat.userData._origPbr) {
+      mat.userData._origPbr = {
+        hex: mat.color ? mat.color.getHex() : 0xffffff,
+        roughness: mat.roughness ?? 0.5,
+        metalness: mat.metalness ?? 0.0,
+        bumpScale: mat.bumpScale ?? 0.01
+      };
+    }
+    const orig = mat.userData._origPbr;
+    if (isPhotoreal) {
+      if (mat.color) {
+        mat.color.setHex(orig.hex);
+        mat.color.getHSL(_pbrHslScratch);
+        // Grounded UE5 physical albedo range: tame neon saturation & blown-out pastel lightness
+        const s = Math.min(_pbrHslScratch.s * 0.52, 0.44);
+        const l = Math.min(_pbrHslScratch.l * 0.72, 0.58);
+        mat.color.setHSL(_pbrHslScratch.h, s, Math.max(0.06, l));
+      }
+      mat.roughness = orig.metalness > 0.45 ? Math.max(0.28, orig.roughness) : Math.max(0.68, orig.roughness);
+      if (mat.bumpMap) mat.bumpScale = Math.max(orig.bumpScale * 1.8, 0.025);
+    } else {
+      if (mat.color) mat.color.setHex(orig.hex);
+      mat.roughness = orig.roughness;
+      mat.metalness = orig.metalness;
+      if (mat.bumpMap) mat.bumpScale = orig.bumpScale;
+    }
+  };
+
+  for (let r = 0; r < roots.length; r++) {
+    const root = roots[r];
+    if (!root) continue;
+    root.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      if (Array.isArray(obj.material)) obj.material.forEach(processMat);
+      else processMat(obj.material);
+    });
+  }
+  for (let hi = 0; hi < houses.length; hi++) {
+    const h = houses[hi];
+    if (!h?.structuralBlocks) continue;
+    for (let bi = 0; bi < h.structuralBlocks.length; bi++) {
+      const m = h.structuralBlocks[bi]?.mesh;
+      if (!m) continue;
+      m.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        if (Array.isArray(obj.material)) obj.material.forEach(processMat);
+        else processMat(obj.material);
+      });
+    }
+  }
+}
+
+function applyFullRenderStyle(style = 'stylized') {
+  const active = setRenderStyle(style);
+  applyEnvironmentRenderStyle(active);
+  applyScenePhotorealMaterials(active === 'photoreal');
+  renderer.shadowMap.needsUpdate = true;
+  return active;
+}
+
 function setGameMode(nextMode, options = {}) {
   const normalized = normalizeGameMode(nextMode);
   const changed = normalized !== gameMode;
@@ -4117,8 +4188,8 @@ function setGameMode(nextMode, options = {}) {
     btnMelee.setAttribute('aria-selected', String(gameMode === GAME_MODES.MELEE));
   }
 
-  // Melee Mode automatically engages the Unreal-style Photoreal PBR pipeline (Physical Sky + GTAO + Filmic Grading)
-  setRenderStyle(gameMode === GAME_MODES.MELEE ? 'photoreal' : 'stylized');
+  // Melee Mode automatically engages the full Unreal Engine 5 Photoreal PBR pipeline (Golden-Hour Sun, Crisp Shadows, Physical Sky, GTAO, Grounded PBR Materials & Horizon)
+  applyFullRenderStyle(gameMode === GAME_MODES.MELEE ? 'photoreal' : 'stylized');
 
   if (isCombatMatchMode(gameMode)) {
     const isMelee = gameMode === GAME_MODES.MELEE;
@@ -4135,6 +4206,10 @@ function setGameMode(nextMode, options = {}) {
       meleeOnly: isMelee
     });
     dmVisuals.attachMatch(activeDeathmatch);
+    if (isMelee) {
+      applyScenePhotorealMaterials(true);
+      renderer.shadowMap.needsUpdate = true;
+    }
     combatJuice.clear();
     matchEventDirector.reset();
     setDeathmatchFollowCam(options.followCam !== false);
@@ -9484,7 +9559,7 @@ window.__firesim = {
     return active;
   },
   setRenderStyle(style) {
-    const active = setRenderStyle(style);
+    const active = applyFullRenderStyle(style);
     composer.render();
     return active;
   },

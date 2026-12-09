@@ -258,7 +258,7 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   poolInst.instanceMatrix.needsUpdate = true;
   scene.add(poleInst, bulbInst, poolInst);
 
-  // Stylized trees framing the expanded neighborhood & outer woods (2 instanced draw calls)
+  // Multi-cluster organic trees framing the expanded neighborhood & outer woods (2 instanced draw calls)
   const treeSpots = [
     [-6.2, -3.2, 1.15], [-5.8, 1.9, 0.9], [5.3, -4.6, 1.25], [15.9, -4.8, 1.1],
     [26.5, -4.5, 1.2], [37.2, -3.8, 1.15], [37.2, 3.0, 0.95], [10.6, -7.5, 1.35], [21.2, -7.8, 1.3],
@@ -269,38 +269,90 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
     [44.0, -6.5, 1.15], [56.5, -23.5, 1.35], [75.5, -23.5, 1.3], [75.5, -2.5, 1.2],
     [75.5, 13.5, 1.25], [56.0, 27.8, 1.35], [42.5, 16.0, 1.1]
   ];
-  const trunkGeom = new THREE.CylinderGeometry(0.12, 0.18, 1.8, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.82 });
+  const trunkGeom = new THREE.CylinderGeometry(0.11, 0.21, 2.0, 8);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.86 });
   const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, treeSpots.length);
   trunkInst.castShadow = true;
+  trunkInst.receiveShadow = true;
   trunkInst.userData.noRaycast = true;
-  const crownGeom = new THREE.DodecahedronGeometry(1.15, 1);
-  const crownMat = new THREE.MeshStandardMaterial({ color: 0x24d15a, roughness: 0.68, flatShading: true });
-  const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, treeSpots.length);
+
+  // 3 organic overlapping foliage clusters per tree for natural silhouette & internal self-shadowing
+  const crownGeom = new THREE.IcosahedronGeometry(0.95, 1);
+  const crownMat = new THREE.MeshStandardMaterial({ color: 0x24d15a, roughness: 0.72, flatShading: true });
+  const clustersPerTree = 3;
+  const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, treeSpots.length * clustersPerTree);
   crownInst.castShadow = true;
   crownInst.receiveShadow = true;
   crownInst.userData.noRaycast = true;
   const _envPos = new THREE.Vector3();
   const _envQuat = new THREE.Quaternion();
   const _envScale = new THREE.Vector3();
+  const _clusterOffsets = [
+    [0, 2.48, 0, 1.08, 0.92, 1.08],
+    [-0.52, 2.08, 0.36, 0.82, 0.72, 0.82],
+    [0.50, 2.15, -0.34, 0.78, 0.70, 0.78]
+  ];
   for (let i = 0; i < treeSpots.length; i++) {
     const [tx, tz, sc] = treeSpots[i];
     const baseElev = terrainSystem.getBaseElevationAt(tx, tz);
-    _envPos.set(tx, -0.18 + baseElev + 0.9 * sc, tz);
+    _envPos.set(tx, -0.18 + baseElev + 0.98 * sc, tz);
     _envScale.set(sc, sc, sc);
+    _envQuat.setFromAxisAngle(_yAxis, i * 1.17);
     _envMat4.compose(_envPos, _envQuat, _envScale);
     trunkInst.setMatrixAt(i, _envMat4);
-    _envPos.set(tx, -0.18 + baseElev + 2.35 * sc, tz);
-    _envScale.set(sc * 1.05, sc * 1.2, sc * 1.05);
-    _envMat4.compose(_envPos, _envQuat, _envScale);
-    crownInst.setMatrixAt(i, _envMat4);
+    for (let c = 0; c < clustersPerTree; c++) {
+      const [ox, oy, oz, sx, sy, sz] = _clusterOffsets[c];
+      const ang = i * 1.9 + c * 2.1;
+      const rx = ox * Math.cos(ang) - oz * Math.sin(ang);
+      const rz = ox * Math.sin(ang) + oz * Math.cos(ang);
+      _envPos.set(tx + rx * sc, -0.18 + baseElev + oy * sc, tz + rz * sc);
+      _envScale.set(sx * sc, sy * sc, sz * sc);
+      _envQuat.setFromAxisAngle(_yAxis, ang);
+      _envMat4.compose(_envPos, _envQuat, _envScale);
+      crownInst.setMatrixAt(i * clustersPerTree + c, _envMat4);
+    }
   }
   trunkInst.instanceMatrix.needsUpdate = true;
   crownInst.instanceMatrix.needsUpdate = true;
   scene.add(trunkInst, crownInst);
 
-  // Sun-Drenched Daylight Lighting
-  scene.add(new THREE.HemisphereLight(0x8ce8ff, 0x3b4d8a, 0.92));
+  // Distant rolling mountain ridge framing the horizon in Unreal Photoreal mode
+  const horizonGroup = new THREE.Group();
+  horizonGroup.visible = false;
+  horizonGroup.userData.noRaycast = true;
+  const ridgeSegs = 64;
+  const ridgeGeom = new THREE.CylinderGeometry(165, 185, 34, ridgeSegs, 4, true);
+  const rPos = ridgeGeom.attributes.position;
+  for (let i = 0; i < rPos.count; i++) {
+    const vx = rPos.getX(i);
+    const vy = rPos.getY(i);
+    const vz = rPos.getZ(i);
+    if (vy > -10) {
+      const ang = Math.atan2(vz, vx);
+      const peak =
+        Math.sin(ang * 5.0 + 0.4) * 9.5 +
+        Math.cos(ang * 9.0 - 1.1) * 5.2 +
+        Math.sin(ang * 15.0 + 2.0) * 2.8;
+      const t = (vy + 17) / 34;
+      rPos.setY(i, vy + peak * t);
+    }
+  }
+  ridgeGeom.computeVertexNormals();
+  const ridgeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4a3e,
+    roughness: 0.96,
+    metalness: 0.0,
+    side: THREE.BackSide
+  });
+  const ridgeMesh = new THREE.Mesh(ridgeGeom, ridgeMat);
+  ridgeMesh.position.set(centerX, 11.0, centerZ);
+  ridgeMesh.userData.noRaycast = true;
+  horizonGroup.add(ridgeMesh);
+  scene.add(horizonGroup);
+
+  // Sun-Drenched Daylight Lighting (dynamically switched to Golden-Hour UE5 Lighting in Photoreal mode)
+  const hemiLight = new THREE.HemisphereLight(0x8ce8ff, 0x3b4d8a, 0.92);
+  scene.add(hemiLight);
 
   const keyLight = new THREE.DirectionalLight(0xfff9e6, 1.55);
   keyLight.position.set(centerX - 18, 36, 26);
@@ -339,6 +391,184 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   tornadoStormLight.position.set(centerX, 8, 0);
   scene.add(tornadoStormLight);
 
+  // Lazy high-detail procedural Unreal-style PBR ground/asphalt textures
+  let _photorealTextures = null;
+  function getPhotorealEnvTextures() {
+    if (_photorealTextures) return _photorealTextures;
+    if (typeof document === 'undefined') return null;
+
+    const makeTex = (size, drawFn, rx, ry) => {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      drawFn(c.getContext('2d'), size);
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.needsUpdate = true;
+      return t;
+    };
+
+    // Deep natural olive grass blended with earthy soil & dry patches (no neon mint!)
+    const grassMap = makeTex(256, (ctx, s) => {
+      ctx.fillStyle = '#3d5129';
+      ctx.fillRect(0, 0, s, s);
+      // Organic soil & moss blotches
+      for (let i = 0; i < 95; i++) {
+        const x = (Math.sin(i * 12.9898) * 0.5 + 0.5) * s;
+        const y = (Math.cos(i * 78.233) * 0.5 + 0.5) * s;
+        const r = 10 + (i % 24);
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(72, 62, 42, 0.24)' : (i % 2 === 0 ? 'rgba(46, 68, 28, 0.28)' : 'rgba(84, 96, 48, 0.20)');
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Fine grass blade micro-texture
+      for (let i = 0; i < 1400; i++) {
+        const x = ((i * 73) % s);
+        const y = ((i * 137) % s);
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(28, 40, 18, 0.35)' : 'rgba(98, 114, 58, 0.22)';
+        ctx.fillRect(x, y, 2, 4);
+      }
+    }, 36, 26);
+
+    // Dark weathered charcoal asphalt with subtle wheel-track wear & cracks
+    const asphaltMap = makeTex(256, (ctx, s) => {
+      ctx.fillStyle = '#2d3138';
+      ctx.fillRect(0, 0, s, s);
+      // Subtle wheel tracks (slightly darker/smoother)
+      ctx.fillStyle = 'rgba(20, 22, 26, 0.34)';
+      ctx.fillRect(0, s * 0.22, s, s * 0.16);
+      ctx.fillRect(0, s * 0.62, s, s * 0.16);
+      // Fine stone aggregate speckle
+      for (let i = 0; i < 2400; i++) {
+        const x = ((i * 97) % s);
+        const y = ((i * 53) % s);
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(130, 136, 145, 0.16)' : 'rgba(14, 16, 20, 0.24)';
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }, 24, 2);
+
+    _photorealTextures = { grassMap, asphaltMap };
+    return _photorealTextures;
+  }
+
+  function applyEnvironmentRenderStyle(style = 'stylized') {
+    const isPhotoreal = style === 'photoreal';
+    horizonGroup.visible = isPhotoreal;
+
+    if (isPhotoreal) {
+      // Dramatic Unreal Engine 5 Golden-Hour Sun + Low Grounded Ambient Fill (crisp dark shadows!)
+      hemiLight.color.setHex(0x88a8cc);
+      hemiLight.groundColor.setHex(0x3a3228);
+      hemiLight.intensity = 0.28;
+
+      keyLight.color.setHex(0xffe4bc);
+      keyLight.intensity = 3.45;
+      keyLight.position.set(centerX - 44, 22, 34);
+      keyLight.shadow.camera.left = -64;
+      keyLight.shadow.camera.right = 64;
+      keyLight.shadow.camera.top = 38;
+      keyLight.shadow.camera.bottom = -36;
+      keyLight.shadow.bias = -0.00025;
+      keyLight.shadow.normalBias = 0.025;
+      keyLight.shadow.camera.updateProjectionMatrix();
+
+      rimLight.color.setHex(0xa8c2dd);
+      rimLight.intensity = 0.15;
+
+      const pTex = getPhotorealEnvTextures();
+      if (pTex) {
+        stageGround.material.map = pTex.grassMap;
+        stageGround.material.color.setHex(0x8e9b7c);
+        stageGround.material.roughness = 0.94;
+        stageGround.material.bumpScale = 0.045;
+        stageGround.material.needsUpdate = true;
+
+        outerSkirtMat.map = pTex.grassMap;
+        outerSkirtMat.color.setHex(0x7c8a6b);
+        outerSkirtMat.roughness = 0.95;
+        outerSkirtMat.needsUpdate = true;
+
+        road.material.map = pTex.asphaltMap;
+        road.material.color.setHex(0x525760);
+        road.material.roughness = 0.62;
+        road.material.metalness = 0.08;
+        road.material.bumpScale = 0.032;
+        road.material.needsUpdate = true;
+      }
+
+      lotPadMat.color.setHex(0x8e887d);
+      lotPadMat.roughness = 0.92;
+      walkwayMat.color.setHex(0x9a9387);
+      walkwayMat.roughness = 0.90;
+      padBoxMat.color.setHex(0x8e887d);
+      walkBoxMat.color.setHex(0x9a9387);
+      stripeMat.color.setHex(0xc8a43b);
+      poleMat.color.setHex(0x555c66);
+      poleMat.roughness = 0.52;
+      poleMat.metalness = 0.68;
+      trunkMat.color.setHex(0x4a3624);
+      trunkMat.roughness = 0.94;
+      crownMat.color.setHex(0x3a5426);
+      crownMat.roughness = 0.88;
+    } else {
+      // Restore vibrant Inkopolis Stylized Daylight
+      hemiLight.color.setHex(0x8ce8ff);
+      hemiLight.groundColor.setHex(0x3b4d8a);
+      hemiLight.intensity = 0.92;
+
+      keyLight.color.setHex(0xfff9e6);
+      keyLight.intensity = 1.55;
+      keyLight.position.set(centerX - 18, 36, 26);
+      keyLight.shadow.camera.left = -74;
+      keyLight.shadow.camera.right = 74;
+      keyLight.shadow.camera.top = 44;
+      keyLight.shadow.camera.bottom = -42;
+      keyLight.shadow.bias = -0.0004;
+      keyLight.shadow.normalBias = 0.035;
+      keyLight.shadow.camera.updateProjectionMatrix();
+
+      rimLight.color.setHex(0x38e8ff);
+      rimLight.intensity = 0.68;
+
+      stageGround.material.map = grassTex.map;
+      stageGround.material.color.setHex(0xffffff);
+      stageGround.material.roughness = 0.86;
+      stageGround.material.bumpScale = 0.015;
+      stageGround.material.needsUpdate = true;
+
+      outerSkirtMat.map = grassTex.map;
+      outerSkirtMat.color.setHex(0xffffff);
+      outerSkirtMat.roughness = 0.88;
+      outerSkirtMat.needsUpdate = true;
+
+      road.material.map = asphaltTex.map;
+      road.material.color.setHex(0xe6eef8);
+      road.material.roughness = 0.80;
+      road.material.metalness = 0.04;
+      road.material.bumpScale = 0.012;
+      road.material.needsUpdate = true;
+
+      lotPadMat.color.setHex(0xf4f8fc);
+      lotPadMat.roughness = 0.80;
+      walkwayMat.color.setHex(0xffffff);
+      walkwayMat.roughness = 0.78;
+      padBoxMat.color.setHex(0xf4f8fc);
+      walkBoxMat.color.setHex(0xffffff);
+      stripeMat.color.setHex(0xffe600);
+      poleMat.color.setHex(0xe2f0ff);
+      poleMat.roughness = 0.36;
+      poleMat.metalness = 0.35;
+      trunkMat.color.setHex(0x8b5a2b);
+      trunkMat.roughness = 0.82;
+      crownMat.color.setHex(0x24d15a);
+      crownMat.roughness = 0.68;
+    }
+  }
+
   return {
     stageGround,
     sidewalk,
@@ -350,9 +580,11 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
     lampPostSpots,
     treeSpots,
     syncRoadStripesToTerrain,
+    hemiLight,
     keyLight,
     rimLight,
     fireLightPool,
-    tornadoStormLight
+    tornadoStormLight,
+    applyEnvironmentRenderStyle
   };
 }

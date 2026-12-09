@@ -113,11 +113,11 @@ export function createRendererRig({
   const gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
   gtaoPass.output = GTAOPass.OUTPUT.Default;
   gtaoPass.updateGtaoMaterial({
-    radius: 0.45,
-    distanceExponent: 1.8,
-    thickness: 1.0,
-    scale: 1.15,
-    samples: 12
+    radius: 0.68,
+    distanceExponent: 1.6,
+    thickness: 1.15,
+    scale: 1.55,
+    samples: 14
   });
   gtaoPass.enabled = false;
   composer.addPass(gtaoPass);
@@ -253,10 +253,10 @@ export function createRendererRig({
     const isPhotoreal = renderStyle === 'photoreal';
     gtaoPass.enabled = isPhotoreal && qualityPreset === 'high';
     bloomPass.enabled = qualityPreset === 'high';
-    bloomPass.strength = isPhotoreal ? 0.17 : 0.26;
+    bloomPass.strength = isPhotoreal ? 0.14 : 0.26;
     cinematicPass.enabled = qualityPreset !== 'low';
     cinematicPass.uniforms.uPhotoreal.value = isPhotoreal ? 1.0 : 0.0;
-    cinematicPass.uniforms.uExposure.value = isPhotoreal ? 1.06 : 1.14;
+    cinematicPass.uniforms.uExposure.value = isPhotoreal ? 0.92 : 1.14;
   }
 
   function setRenderStyle(style = 'stylized') {
@@ -265,9 +265,9 @@ export function createRendererRig({
     const isPhotoreal = s === 'photoreal';
     setStylizedShaderBlend(isPhotoreal ? 0.0 : 1.0);
     scene.environment = isPhotoreal ? photorealEnvTex : stylizedEnvTex;
-    scene.environmentIntensity = isPhotoreal ? 1.08 : 0.78;
-    scene.background = new THREE.Color(isPhotoreal ? 0xb7cfe6 : 0x56ccf2);
-    scene.fog = new THREE.FogExp2(isPhotoreal ? 0xcfddec : 0x7be0ff, isPhotoreal ? 0.0022 : 0.0028);
+    scene.environmentIntensity = isPhotoreal ? 0.45 : 0.78;
+    scene.background = new THREE.Color(isPhotoreal ? 0xaec4db : 0x56ccf2);
+    scene.fog = new THREE.FogExp2(isPhotoreal ? 0xcad6e3 : 0x7be0ff, isPhotoreal ? 0.0038 : 0.0028);
     skyDome.visible = !isPhotoreal;
     photorealSky.visible = isPhotoreal;
     _syncPostPasses();
