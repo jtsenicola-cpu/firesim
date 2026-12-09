@@ -158,10 +158,10 @@ func _physics_process(delta: float) -> void:
 		if angle > PI:
 			angle -= TAU
 		if axis.is_normalized() and absf(angle) > 0.02:
-			var stiffness := 18.0 * muscle_strength * pb.mass
-			var damping := 2.4 * muscle_strength * pb.mass
-			var torque := axis * (angle * stiffness) - pb.angular_velocity * damping
-			pb.apply_torque(torque.limit_length(55.0 * pb.mass))
+			var stiffness := 16.0 * muscle_strength
+			var damping := 3.2 * muscle_strength
+			var ang_accel := (axis * (angle * stiffness) - pb.angular_velocity * damping).limit_length(32.0)
+			pb.angular_velocity += ang_accel * delta
 			# Subtle reactive arm reach / stagger curl during first 0.45s
 			if _elapsed < 0.45 and (bname == "ForeL_1" or bname == "ForeR_4"):
-				pb.apply_central_force(Vector3.UP * (18.0 * muscle_strength) + hips_basis.z * (-14.0 * _rng_curl * muscle_strength))
+				pb.linear_velocity += (Vector3.UP * (5.5 * muscle_strength) + hips_basis.z * (-4.0 * _rng_curl * muscle_strength)) * delta
