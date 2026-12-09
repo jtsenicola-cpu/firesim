@@ -26,7 +26,9 @@ var spawn_points: Array[Vector3] = [
 var scores: Dictionary = {}
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
 var _persistent_rubble: Array[Node] = []
+var _persistent_slabs: Array[Node] = []
 const MAX_PERSISTENT_RUBBLE: int = 180
+const MAX_PERSISTENT_SLABS: int = 84
 var _nav_region: NavigationRegion3D = null
 var _terrain: Node = null
 var _water_grid: Node = null
@@ -84,6 +86,13 @@ func register_rubble_piece(rb: Node) -> void:
 		if is_instance_valid(oldest):
 			oldest.queue_free()
 
+func register_structural_slab(slab_node: Node) -> void:
+	_persistent_slabs.append(slab_node)
+	while _persistent_slabs.size() > MAX_PERSISTENT_SLABS:
+		var oldest: Node = _persistent_slabs.pop_front()
+		if is_instance_valid(oldest):
+			oldest.queue_free()
+
 func get_persistent_rubble() -> Array[Node]:
 	return _persistent_rubble
 
@@ -91,6 +100,7 @@ func reset_world_tracking() -> void:
 	fighters.clear()
 	house_structures.clear()
 	_persistent_rubble.clear()
+	_persistent_slabs.clear()
 	_nav_region = null
 	_terrain = null
 	_water_grid = null
@@ -211,16 +221,16 @@ func _evaluate_house_load_path(hid: int, fl: int, breach_pos: Vector3) -> void:
 			remaining_span += float(e.get_structural_span())
 
 	var support_ratio := remaining_span / init_span
-	if support_ratio < 0.78 and support_ratio >= 0.56:
+	if support_ratio < 0.76 and support_ratio >= 0.48:
 		# Progressive structural warning sag + lean tilt toward the damaged side!
-		var sag := (0.78 - support_ratio) * 0.75
+		var sag := (0.76 - support_ratio) * 0.82
 		for e in elems:
 			if not is_instance_valid(e) or bool(e.get("is_destroyed")):
 				continue
 			if (bool(e.get("is_slab")) or bool(e.get("is_roof"))) and int(e.get("floor_index")) >= fl:
 				var lean_sign := -1.0 if breach_pos.x < (e as Node3D).global_position.x else 1.0
-				e.apply_sag(sag, lean_sign * sag * 0.28)
-	elif support_ratio < 0.56:
+				e.apply_sag(sag, lean_sign * sag * 0.30)
+	elif support_ratio < 0.48:
 		# Trigger full staged pancake collapse of upper floor, roof & all attached trims/windows!
 		collapsed[fl] = true
 		building_collapsed.emit(hid, fl)

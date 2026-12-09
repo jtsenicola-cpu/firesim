@@ -100,7 +100,13 @@ func apply_structural_damage(raw_amount: float, damage_kind: String, hit_pos: Ve
 		var carved := false
 		if can_carve and damage_kind == "explosive":
 			carved = _try_geomod_hole_punch(breach_pos)
-		_spawn_rubble_chunks(breach_pos, hit_pos, 9 if (is_slab or is_roof) else 7)
+		if is_slab or is_roof:
+			_spawn_collapsed_slab_fragments(breach_pos, Vector3(0.0, -2.5, 0.0))
+			_spawn_rubble_chunks(breach_pos, hit_pos, 5)
+		else:
+			if not carved and floor_index == 0 and is_load_bearing:
+				_spawn_broken_wall_stump()
+			_spawn_rubble_chunks(breach_pos, hit_pos, 6)
 		_spawn_dust_burst(breach_pos)
 		WorldSim.notify_structural_destroyed(self, breach_pos, carved)
 		queue_free()
@@ -109,7 +115,13 @@ func collapse_now(impact_origin: Vector3, extra_vel: Vector3 = Vector3.ZERO) -> 
 	if is_destroyed:
 		return
 	is_destroyed = true
-	_spawn_rubble_chunks(global_position, impact_origin, 10 if (is_slab or is_roof) else 6, extra_vel)
+	if is_slab or is_roof:
+		_spawn_collapsed_slab_fragments(impact_origin, extra_vel)
+		_spawn_rubble_chunks(global_position, impact_origin, 5, extra_vel)
+	else:
+		if floor_index == 0 and is_load_bearing:
+			_spawn_broken_wall_stump()
+		_spawn_rubble_chunks(global_position, impact_origin, 5, extra_vel)
 	_spawn_dust_burst(global_position)
 	# Crush any fighter standing directly underneath a collapsing slab/roof!
 	if is_slab or is_roof:
@@ -196,11 +208,172 @@ func _refresh_damage_tint() -> void:
 		_shader_mat.set_shader_parameter("u_char", char_amount)
 		_shader_mat.set_shader_parameter("u_heat", heat_amount)
 
+func _make_rebar_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.24, 0.16, 0.13)
+	m.metallic = 0.65
+	m.roughness = 0.72
+	return m
+
+func _add_rebar_rods(parent_node: Node3D, count: int, span_x: float, span_z: float, vertical: bool, rebar_mat: StandardMaterial3D) -> void:
+	for i in range(count):
+		var rod := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.024
+		cm.bottom_radius = 0.028
+		cm.height = randf_range(0.55, 1.15)
+		cm.radial_segments = 6
+		rod.mesh = cm
+		rod.material_override = rebar_mat
+		if vertical:
+			rod.position = Vector3(randf_range(-span_x * 0.44, span_x * 0.44), cm.height * 0.42, randf_range(-span_z * 0.44, span_z * 0.44))
+			rod.rotation = Vector3(randf_range(-0.42, 0.42), randf_range(0.0, TAU), randf_range(-0.42, 0.42))
+		else:
+			var edge_sign := -1.0 if (i % 2 == 0) else 1.0
+			rod.position = Vector3(edge_sign * span_x * 0.52, randf_range(-0.04, 0.06), randf_range(-span_z * 0.42, span_z * 0.42))
+			rod.rotation = Vector3(randf_range(-0.22, 0.22), randf_range(-0.35, 0.35), PI * 0.5 + randf_range(-0.28, 0.28))
+		parent_node.add_child(rod)
+
+func _spawn_collapsed_slab_fragments(impact_origin: Vector3, extra_vel: Vector3) -> void:
+	# Fracture a collapsing floor slab or roof into 4 heavy pancaking concrete/roof panels with exposed rebar!
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var rebar_mat := _make_rebar_material()
+	var half_x := _wall_size.x * 0.5
+	var half_z := _wall_size.z * 0.5
+	var quad_offsets := [
+		Vector2(-0.5, -0.5),
+		Vector2(0.5, -0.5),
+		Vector2(-0.5, 0.5),
+		Vector2(0.5, 0.5),
+	]
+	for q_idx in range(quad_offsets.size()):
+		var qv: Vector2 = quad_offsets[q_idx]
+		var frag_w := maxf(1.4, half_x * randf_range(0.82, 0.96))
+		var frag_d := maxf(1.2, half_z * randf_range(0.82, 0.96))
+		var frag_h := maxf(0.18, _wall_size.y * randf_range(0.95, 1.15))
+
+		var rb := RigidBody3D.new()
+		rb.collision_layer = 1 | 4
+		rb.collision_mask = 1 | 4
+		rb.mass = 46.0 if is_slab else 32.0
+		rb.linear_damp = 0.35
+		rb.angular_damp = 0.55
+		rb.set_meta("buoyant_density", 2.3)
+
+		var slab_mat := ShaderMaterial.new()
+		slab_mat.shader = DestructionShader
+		slab_mat.set_shader_parameter("albedo_tint", _base_color.darkened(0.14 if is_roof else 0.18))
+		slab_mat.set_shader_parameter("u_is_concrete", 1.0)
+		slab_mat.set_shader_parameter("u_damage", 0.92)
+		slab_mat.set_shader_parameter("u_stress", 0.85)
+		slab_mat.set_shader_parameter("u_char", clampf(char_amount + 0.25, 0.22, 0.92))
+
+		var m := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(frag_w, frag_h, frag_d)
+		m.mesh = bm
+		m.material_override = slab_mat
+		rb.add_child(m)
+
+		# Add a jagged broken corner prism attached to the slab edge so it doesn't look like a clean rectangle
+		var jag := MeshInstance3D.new()
+		var pm := PrismMesh.new()
+		pm.size = Vector3(frag_w * 0.55, frag_h * 1.12, frag_d * 0.42)
+		pm.left_to_right = randf_range(0.2, 0.8)
+		jag.mesh = pm
+		jag.material_override = slab_mat
+		jag.position = Vector3(-qv.x * frag_w * 0.28, 0.02, -qv.y * frag_d * 0.25)
+		jag.rotation = Vector3(0.0, randf_range(-0.45, 0.45), 0.0)
+		rb.add_child(jag)
+
+		# Exposed bent steel rebar poking from the fractured slab break line
+		_add_rebar_rods(rb, 3, frag_w, frag_d, false, rebar_mat)
+
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(frag_w * 0.94, frag_h, frag_d * 0.94)
+		cs.shape = bs
+		rb.add_child(cs)
+
+		root.add_child(rb)
+		var world_off := Vector3(qv.x * half_x * 0.92, randf_range(-0.08, 0.12), qv.y * half_z * 0.92)
+		rb.global_position = global_position + world_off
+		var out_dir := (rb.global_position - impact_origin)
+		out_dir.y = 0.0
+		out_dir = out_dir.normalized() if out_dir.length_squared() > 0.04 else Vector3(qv.x, 0.0, qv.y).normalized()
+		rb.linear_velocity = extra_vel + out_dir * randf_range(0.6, 2.2) + Vector3(0.0, randf_range(-2.6, -0.8), 0.0)
+		rb.angular_velocity = Vector3(randf_range(-1.4, 1.4), randf_range(-0.6, 0.6), randf_range(-1.4, 1.4))
+		WorldSim.register_structural_slab(rb)
+
+func _spawn_broken_wall_stump() -> void:
+	# Leave a jagged broken concrete wall base + bent exposed rebar along the ground floor foundation!
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var is_x_aligned := _wall_size.x >= _wall_size.z
+	var span := _wall_size.x if is_x_aligned else _wall_size.z
+	var thick := _wall_size.z if is_x_aligned else _wall_size.x
+	if span < 0.85:
+		return
+	var stump_root := StaticBody3D.new()
+	stump_root.collision_layer = 1
+	stump_root.collision_mask = 1 | 2
+	var base_y := global_position.y - _wall_size.y * 0.5
+
+	var stump_mat := ShaderMaterial.new()
+	stump_mat.shader = DestructionShader
+	stump_mat.set_shader_parameter("albedo_tint", _base_color.darkened(0.22))
+	stump_mat.set_shader_parameter("u_is_concrete", 1.0)
+	stump_mat.set_shader_parameter("u_damage", 0.95)
+	stump_mat.set_shader_parameter("u_char", clampf(char_amount + 0.30, 0.25, 0.92))
+	var rebar_mat := _make_rebar_material()
+
+	var segs: int = clampi(int(span / 1.45), 2, 5)
+	var seg_len: float = span / float(segs)
+	for i in range(segs):
+		var sh: float = randf_range(0.24, 0.78)
+		var along: float = -span * 0.5 + (float(i) + 0.5) * seg_len
+		var seg_size := Vector3(seg_len * 0.96, sh, thick * 1.15) if is_x_aligned else Vector3(thick * 1.15, sh, seg_len * 0.96)
+		var seg_pos := Vector3(along, sh * 0.5, 0.0) if is_x_aligned else Vector3(0.0, sh * 0.5, along)
+		var m := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = seg_size
+		m.mesh = bm
+		m.material_override = stump_mat
+		m.position = seg_pos
+		stump_root.add_child(m)
+
+		# Jagged broken concrete tooth on top of the stump segment
+		var tooth := MeshInstance3D.new()
+		var pm := PrismMesh.new()
+		pm.size = Vector3(seg_size.x * 0.88, randf_range(0.18, 0.42), seg_size.z * 0.92)
+		pm.left_to_right = randf_range(0.15, 0.85)
+		tooth.mesh = pm
+		tooth.material_override = stump_mat
+		tooth.position = seg_pos + Vector3(0.0, sh * 0.5 + pm.size.y * 0.42, 0.0)
+		stump_root.add_child(tooth)
+
+	_add_rebar_rods(stump_root, segs + 1, _wall_size.x, _wall_size.z, true, rebar_mat)
+
+	var col := CollisionShape3D.new()
+	var cs := BoxShape3D.new()
+	cs.size = Vector3(span * 0.95, 0.42, thick * 1.1) if is_x_aligned else Vector3(thick * 1.1, 0.42, span * 0.95)
+	col.shape = cs
+	col.position = Vector3(0.0, 0.21, 0.0)
+	stump_root.add_child(col)
+
+	root.add_child(stump_root)
+	stump_root.global_position = Vector3(global_position.x, base_y, global_position.z)
+	WorldSim.register_structural_slab(stump_root)
+
 func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7, extra_vel: Vector3 = Vector3.ZERO) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
 	var rubble_mat := PBRMaterials.make_concrete(_base_color.darkened(0.24 + char_amount * 0.4))
+	var rebar_mat := _make_rebar_material()
 	var timber_mat := StandardMaterial3D.new()
 	timber_mat.albedo_color = Color(0.46, 0.30, 0.16).darkened(char_amount * 0.65)
 	timber_mat.roughness = 0.92
@@ -209,41 +382,54 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 	push_dir = push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
 
 	for i in range(count):
-		var is_timber := (i % 3 == 2)
-		var is_wedge := (i % 3 == 1)
+		var is_timber := (i % 4 == 3)
+		var is_wedge := (i % 4 == 1 or i % 4 == 2)
 		var rb := RigidBody3D.new()
 		rb.collision_layer = 4
-		rb.collision_mask = 1
-		rb.mass = 1.4 if is_timber else (4.8 if (is_slab or is_roof) else 2.4)
+		rb.collision_mask = 1 | 4
+		rb.mass = 1.4 if is_timber else (5.4 if (is_slab or is_roof) else 2.8)
+		rb.linear_damp = 0.25
+		rb.angular_damp = 0.42
 		# Archimedes buoyancy density: wood (0.55) floats on water & drifts; concrete masonry (2.2) sinks with drag
 		rb.set_meta("buoyant_density", 0.55 if is_timber else 2.2)
 		var spread := Vector3(
-			randf_range(-minf(1.6, _wall_size.x * 0.4), minf(1.6, _wall_size.x * 0.4)),
+			randf_range(-minf(1.8, _wall_size.x * 0.42), minf(1.8, _wall_size.x * 0.42)),
 			randf_range(-minf(1.0, _wall_size.y * 0.35), minf(1.0, _wall_size.y * 0.35)),
-			randf_range(-minf(1.6, _wall_size.z * 0.4), minf(1.6, _wall_size.z * 0.4))
+			randf_range(-minf(1.8, _wall_size.z * 0.42), minf(1.8, _wall_size.z * 0.42))
 		)
 		var m := MeshInstance3D.new()
-		var col_size := Vector3(0.35, 0.25, 0.30)
+		var col_size := Vector3(0.42, 0.26, 0.36)
 		if is_timber:
 			# Splintered structural wooden framing plank!
 			var bm := BoxMesh.new()
-			col_size = Vector3(randf_range(0.75, 1.45), 0.07, 0.13)
+			col_size = Vector3(randf_range(0.85, 1.65), 0.07, 0.14)
 			bm.size = col_size
 			m.mesh = bm
 			m.material_override = timber_mat
 		elif is_wedge:
-			# Jagged fractured triangular masonry wedge (breaks up boxy cube silhouette!)
+			# Compound jagged fractured masonry chunk (2 overlapping angled prisms so it never looks like a toy cube!)
 			var pm := PrismMesh.new()
-			var scale_mul := 1.55 if (is_slab or is_roof) else 1.0
-			col_size = Vector3(randf_range(0.32, 0.68) * scale_mul, randf_range(0.22, 0.46) * scale_mul, randf_range(0.18, 0.34) * scale_mul)
+			var scale_mul := 1.45 if (is_slab or is_roof) else 1.15
+			col_size = Vector3(randf_range(0.36, 0.78) * scale_mul, randf_range(0.20, 0.42) * scale_mul, randf_range(0.24, 0.48) * scale_mul)
 			pm.size = col_size
-			pm.left_to_right = randf_range(0.15, 0.85)
+			pm.left_to_right = randf_range(0.12, 0.88)
 			m.mesh = pm
 			m.material_override = rubble_mat
+			var m2 := MeshInstance3D.new()
+			var pm2 := PrismMesh.new()
+			pm2.size = col_size * Vector3(0.75, 0.82, 0.85)
+			pm2.left_to_right = randf_range(0.15, 0.85)
+			m2.mesh = pm2
+			m2.material_override = rubble_mat
+			m2.position = Vector3(col_size.x * 0.22, -col_size.y * 0.12, col_size.z * 0.16)
+			m2.rotation = Vector3(0.25, 0.65, -0.3)
+			rb.add_child(m2)
+			if i == 1:
+				_add_rebar_rods(rb, 1, col_size.x, col_size.z, false, rebar_mat)
 		else:
 			var bm := BoxMesh.new()
-			var scale_mul := 1.65 if (is_slab or is_roof) else 1.0
-			col_size = Vector3(randf_range(0.26, 0.64) * scale_mul, randf_range(0.14, 0.32) * scale_mul, randf_range(0.22, 0.54) * scale_mul)
+			var scale_mul := 1.45 if (is_slab or is_roof) else 1.15
+			col_size = Vector3(randf_range(0.32, 0.72) * scale_mul, randf_range(0.14, 0.30) * scale_mul, randf_range(0.26, 0.58) * scale_mul)
 			bm.size = col_size
 			m.mesh = bm
 			m.material_override = rubble_mat
@@ -258,10 +444,10 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 		root.add_child(rb)
 		rb.global_position = wall_pos + spread
 		if is_slab or is_roof:
-			rb.linear_velocity = extra_vel + Vector3(randf_range(-2.8, 2.8), randf_range(-1.5, 1.8), randf_range(-2.8, 2.8))
+			rb.linear_velocity = extra_vel + Vector3(randf_range(-2.2, 2.2), randf_range(-1.5, 1.4), randf_range(-2.2, 2.2))
 		else:
-			rb.linear_velocity = extra_vel + push_dir * randf_range(5.0, 11.0) + Vector3(randf_range(-2.8, 2.8), randf_range(2.0, 5.8), randf_range(-2.8, 2.8))
-		rb.angular_velocity = Vector3(randf_range(-6.0, 6.0), randf_range(-6.0, 6.0), randf_range(-6.0, 6.0))
+			rb.linear_velocity = extra_vel + push_dir * randf_range(2.8, 7.2) + Vector3(randf_range(-2.2, 2.2), randf_range(1.6, 4.4), randf_range(-2.2, 2.2))
+		rb.angular_velocity = Vector3(randf_range(-5.0, 5.0), randf_range(-5.0, 5.0), randf_range(-5.0, 5.0))
 		# Keep rubble permanently on the ground as real ruins (ring-buffered in WorldSim!)
 		WorldSim.register_rubble_piece(rb)
 

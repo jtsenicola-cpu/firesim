@@ -135,8 +135,8 @@ func _check_cli_screenshot() -> void:
 		# 1) Single C4 on House 3 front wall -> Geo-Mod localized hole-punching!
 		WorldSim.trigger_explosion(Vector3(6.2, 1.4, 1.3), 2.4, 150.0, 0.0, null, "C4")
 		# 2) Heavy demolition on House 2 Ground Floor -> triggers staged Floor 2 & Roof pancake collapse!
-		WorldSim.trigger_explosion(Vector3(-5.5, 1.4, -1.6), 7.2, 220.0, 0.0, null, "Demolition")
-		for _d in range(38):
+		WorldSim.trigger_explosion(Vector3(-5.5, 1.4, -1.6), 7.2, 240.0, 0.0, null, "Demolition")
+		for _d in range(65):
 			await get_tree().process_frame
 	elif test_sandbox:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
@@ -384,15 +384,22 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		sc.shape = ss
 		stair.add_child(sc)
 		house.add_child(stair)
-		if sf > 0:
-			WorldSim.register_house_decor(idx, sf, stair)
+		# Register ALL staircases (including Floor 0!) so they collapse cleanly and never float in mid-air!
+		WorldSim.register_house_decor(idx, sf, stair)
 
-	# Build 3 stories of Geo-Mod destructible textured walls + furnished interior rooms!
+	# Build 3 stories of Geo-Mod destructible textured walls + RC corner columns + furnished interior rooms!
 	var sofa_colors := [Color(0.24, 0.42, 0.66), Color(0.68, 0.28, 0.26), Color(0.22, 0.52, 0.44), Color(0.52, 0.38, 0.64)]
 	var sofa_col: Color = sofa_colors[idx % sofa_colors.size()]
+	var col_tint := wall_col.darkened(0.10)
 	for f in range(3):
 		var by := float(f) * floor_h
 		var wy := by + floor_h * 0.5 + 0.08
+		# 4 Reinforced-concrete corner columns per floor (survive partial breaches & leave rebar stumps!)
+		for cpos in [Vector3(-4.02, wy, -2.92), Vector3(4.02, wy, -2.92), Vector3(-4.02, wy, 2.92), Vector3(4.02, wy, 2.92)]:
+			var pillar := _add_destructible_wall(house, cpos, Vector3(0.36, floor_h, 0.36), col_tint, idx, f)
+			pillar.can_carve = false
+			pillar.max_hp = 145.0
+			pillar.hp = 145.0
 		# Back, left, and right load-bearing walls
 		var back_w := _add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col, idx, f)
 		var left_w := _add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
