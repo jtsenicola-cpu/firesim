@@ -86,6 +86,7 @@ func _setup_soldier_model() -> void:
 		inst.rotation.y = model_yaw_offset
 		_model_root.add_child(inst)
 		_anim_player = _find_animation_player(inst)
+		_strip_horizontal_root_motion(_anim_player)
 		_collect_meshes(inst)
 	else:
 		# Clean fallback capsule if GLB is missing
@@ -135,6 +136,8 @@ func _setup_player_camera() -> void:
 	_spring_arm = SpringArm3D.new()
 	_spring_arm.spring_length = 3.8
 	_spring_arm.margin = 0.25
+	_spring_arm.collision_mask = 1
+	_spring_arm.add_excluded_object(get_rid())
 	_spring_arm.position = Vector3(0.55, 0.15, 0.0)
 	_camera_pivot.add_child(_spring_arm)
 
@@ -155,6 +158,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
 		_aim_yaw -= event.relative.x * 0.0028
 		_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0024, -0.85, 0.65)
+
+func _process(_delta: float) -> void:
+	if _camera_pivot != null:
+		_camera_pivot.rotation.y = _aim_yaw - rotation.y
+		_camera_pivot.rotation.x = _aim_pitch
 
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
@@ -213,9 +221,6 @@ func _sample_local_player_input() -> InputCommand:
 func apply_command(cmd: InputCommand, delta: float) -> void:
 	_aim_yaw = cmd.aim_yaw
 	_aim_pitch = cmd.aim_pitch
-	if _camera_pivot != null:
-		_camera_pivot.rotation.y = _aim_yaw - rotation.y
-		_camera_pivot.rotation.x = _aim_pitch
 
 	# Build horizontal movement vector in camera/aim yaw space
 	var basis_yaw := Basis(Vector3.UP, _aim_yaw)
@@ -330,7 +335,7 @@ func _perform_rifle_shot() -> void:
 		if col is FighterController and not (col as FighterController).is_ko:
 			var target_f := col as FighterController
 			var killed: bool = target_f.hp - RIFLE_DAMAGE <= 0.0
-			target_f.take_damage(RIFLE_DAMAGE, self, dir * 2.6, "Assault Rifle")
+			target_f.take_damage(RIFLE_DAMAGE, self, Vector3.ZERO, "Assault Rifle")
 			hit_confirmed.emit(killed)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
@@ -488,6 +493,34 @@ func _resolve_anim_name(target: String) -> String:
 			return a
 	var all_anims := _anim_player.get_animation_list()
 	return all_anims[0] if all_anims.size() > 0 else ""
+
+func _strip_horizontal_root_motion(ap: AnimationPlayer) -> void:
+	if ap == null:
+		return
+	# Convert baked root-motion mocap clips (e.g. Hips_16 sliding 2.35m in Z) into clean in-place clips
+	# by zeroing horizontal X/Z hip translation while preserving vertical Y stride bob.
+	for lib_name in ap.get_animation_library_list():
+		var lib := ap.get_animation_library(lib_name)
+		if lib == null:
+			continue
+		var new_lib := AnimationLibrary.new()
+		for anim_name in lib.get_animation_list():
+			var src_anim := lib.get_animation(anim_name)
+			if src_anim == null:
+				continue
+			var anim: Animation = src_anim.duplicate()
+			for t in range(anim.get_track_count()):
+				if anim.track_get_type(t) != Animation.TYPE_POSITION_3D:
+					continue
+				var path_str := String(anim.track_get_path(t))
+				if path_str.to_lower().contains("hips"):
+					var key_count := anim.track_get_key_count(t)
+					for k in range(key_count):
+						var pos: Vector3 = anim.track_get_key_value(t, k)
+						anim.track_set_key_value(t, k, Vector3(0.0, pos.y, 0.0))
+			new_lib.add_animation(anim_name, anim)
+		ap.remove_animation_library(lib_name)
+		ap.add_animation_library(lib_name, new_lib)
 
 func _find_animation_player(node: Node) -> AnimationPlayer:
 	if node is AnimationPlayer:
