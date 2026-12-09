@@ -30,6 +30,7 @@ const MAX_PERSISTENT_RUBBLE: int = 180
 var _nav_region: NavigationRegion3D = null
 var _terrain: Node = null
 var _water_grid: Node = null
+var _compartment_thermal: Node = null
 var _rebake_queued: bool = false
 var _puff_tex: ImageTexture = null
 
@@ -44,6 +45,12 @@ func register_water_grid(w: Node) -> void:
 
 func get_water_grid() -> Node:
 	return _water_grid
+
+func register_compartment_thermal(ct: Node) -> void:
+	_compartment_thermal = ct
+
+func get_compartment_thermal() -> Node:
+	return _compartment_thermal
 
 func add_water_at(world_pos: Vector3, volume_m3: float, splash_radius: float = 1.6) -> void:
 	if _water_grid != null and is_instance_valid(_water_grid):
@@ -87,6 +94,7 @@ func reset_world_tracking() -> void:
 	_nav_region = null
 	_terrain = null
 	_water_grid = null
+	_compartment_thermal = null
 	_rebake_queued = false
 
 func register_structural_element(elem: Node) -> void:

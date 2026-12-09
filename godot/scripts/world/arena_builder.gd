@@ -13,6 +13,8 @@ const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 const SandboxControllerScript := preload("res://scripts/world/sandbox_controller.gd")
 const TerrainDeformerScript := preload("res://scripts/world/terrain_deformer.gd")
 const WaterGridScript := preload("res://scripts/sim/water_grid.gd")
+const FurniturePropScript := preload("res://scripts/world/furniture_prop.gd")
+const CompartmentThermalScript := preload("res://scripts/sim/compartment_thermal.gd")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -55,6 +57,7 @@ func _check_cli_screenshot() -> void:
 	var test_destruction := false
 	var test_crater_water := false
 	var test_upper_water := false
+	var test_thermal_furn := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
@@ -68,11 +71,31 @@ func _check_cli_screenshot() -> void:
 			test_crater_water = true
 		elif arg == "--test-upper-water":
 			test_upper_water = true
+		elif arg == "--test-thermal-furniture":
+			test_thermal_furn = true
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_upper_water:
+	if test_thermal_furn:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		_cutaway_enabled = true
+		for n in _front_facade_nodes:
+			if is_instance_valid(n):
+				n.visible = false
+		# Ignite House 2 Floor 1 & 2 (ceiling smoke layer!) and flood House 3 Floor 2 (buoyant furniture!)
+		var f1 := FireHazardScript.new()
+		add_child(f1)
+		f1.setup(Vector3(-5.0, 0.3, -1.6), 1.3, null)
+		var f2 := FireHazardScript.new()
+		add_child(f2)
+		f2.setup(Vector3(-5.0, 3.3, -1.6), 1.3, null)
+		for _w in range(10):
+			WorldSim.add_water_at(Vector3(6.5, 3.5, -1.6), 5.0, 2.2)
+			await get_tree().process_frame
+		for _d in range(42):
+			await get_tree().process_frame
+	elif test_upper_water:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		_cutaway_enabled = true
 		for n in _front_facade_nodes:
@@ -203,6 +226,13 @@ func _setup_nav_region_and_world() -> void:
 	var water_grid := WaterGridScript.new()
 	water_grid.name = "WaterGrid"
 	add_child(water_grid)
+
+	var thermal_sim := CompartmentThermalScript.new()
+	thermal_sim.name = "CompartmentThermal"
+	add_child(thermal_sim)
+	thermal_sim.flashover_triggered.connect(func(hid: int, fl: int) -> void:
+		_on_disaster_status("FLASHOVER in House %d Floor %d! Ventilation reignited the room!" % [hid + 1, fl + 1])
+	)
 
 	# Yellow boulevard center dashes & 3 pedestrian zebra crosswalks
 	for i in range(-10, 11):
@@ -433,31 +463,27 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52), roof_slab)
 
 func _furnish_house_floor(house: Node3D, hid: int, fl: int, fy: float, accent_col: Color) -> void:
-	var wood_col := Color(0.46, 0.30, 0.17)
+	# Spawn real physical buoyant/flammable RigidBody3D furniture props (Gravity Gun & Flood buoyant!)
 	if fl == 0:
-		# Living Room: Fabric Sofa + Oak Coffee Table + Rug
-		var sofa := _add_visual_box(house, Vector3(0.6, fy + 0.36, -1.75), Vector3(2.2, 0.72, 0.88), accent_col, 0.90)
-		var back := _add_visual_box(house, Vector3(0.6, fy + 0.68, -2.10), Vector3(2.2, 0.52, 0.22), accent_col.darkened(0.12), 0.90)
-		var tbl := _add_visual_box(house, Vector3(0.6, fy + 0.24, -0.45), Vector3(1.25, 0.46, 0.68), wood_col, 0.72)
+		_spawn_furniture(house, "sofa", Vector3(0.6, fy + 0.05, -1.75), accent_col, hid, fl)
+		_spawn_furniture(house, "coffee_table", Vector3(0.6, fy + 0.05, -0.45), accent_col, hid, fl)
 		var rug := _add_visual_box(house, Vector3(0.6, fy + 0.02, -0.85), Vector3(2.8, 0.03, 2.2), accent_col.lightened(0.28), 0.96)
-		for n in [sofa, back, tbl, rug]:
-			WorldSim.register_house_decor(hid, fl, n)
+		WorldSim.register_house_decor(hid, fl, rug)
 	elif fl == 1:
-		# Kitchen & Dining: Dining Table + Kitchen Counter + Interior Partition
 		var counter := _add_visual_box(house, Vector3(2.1, fy + 0.45, -2.25), Vector3(2.8, 0.90, 0.75), Color(0.84, 0.84, 0.82), 0.65)
-		var dining := _add_visual_box(house, Vector3(1.4, fy + 0.38, 0.65), Vector3(1.8, 0.74, 1.05), wood_col, 0.70)
+		WorldSim.register_house_decor(hid, fl, counter)
+		_spawn_furniture(house, "dining_table", Vector3(1.4, fy + 0.05, 0.65), accent_col, hid, fl)
 		var part := _add_destructible_wall(house, Vector3(-0.3, fy + 1.42, -0.5), Vector3(0.16, 2.84, 3.2), Color(0.90, 0.88, 0.84), hid, fl)
 		part.is_load_bearing = false
-		for n in [counter, dining]:
-			WorldSim.register_house_decor(hid, fl, n)
 	else:
-		# Top-Floor Bedroom: Double Bed + Mattress + Pillows + Dresser
-		var bed := _add_visual_box(house, Vector3(1.8, fy + 0.28, -1.35), Vector3(2.0, 0.52, 2.2), wood_col, 0.78)
-		var blanket := _add_visual_box(house, Vector3(1.8, fy + 0.46, -1.10), Vector3(1.92, 0.22, 1.65), accent_col, 0.92)
-		var pillow := _add_visual_box(house, Vector3(1.8, fy + 0.60, -2.15), Vector3(1.65, 0.18, 0.45), Color(0.96, 0.96, 0.98), 0.92)
-		var dresser := _add_visual_box(house, Vector3(3.35, fy + 0.55, 1.25), Vector3(0.65, 1.10, 1.45), wood_col.darkened(0.1), 0.75)
-		for n in [bed, blanket, pillow, dresser]:
-			WorldSim.register_house_decor(hid, fl, n)
+		_spawn_furniture(house, "bed", Vector3(1.8, fy + 0.05, -1.35), accent_col, hid, fl)
+		_spawn_furniture(house, "dresser", Vector3(3.35, fy + 0.05, 1.25), accent_col, hid, fl)
+
+func _spawn_furniture(house: Node3D, kind: String, local_pos: Vector3, accent_col: Color, hid: int, fl: int) -> void:
+	var prop: RigidBody3D = FurniturePropScript.new()
+	prop.position = local_pos
+	house.add_child(prop)
+	prop.setup_furniture(kind, accent_col, hid, fl)
 
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
@@ -660,7 +686,7 @@ func _process(_delta: float) -> void:
 			else:
 				var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
 				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-				_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)" % [_player.get_weapon_label(), veh_tag, burn_tag]
+				_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [6] GravGun | [F] Grapple)" % [_player.get_weapon_label(), veh_tag, burn_tag]
 
 func _sync_mode_ui() -> void:
 	var is_sb := WorldSim.is_sandbox()

@@ -15,7 +15,8 @@ var primary_held: bool = false
 var secondary_held: bool = false
 var interact_pressed: bool = false
 var grenade_pressed: bool = false
-var weapon_slot: int = -1 ## -1 = no change, 0 = Fists, 1 = Assault Rifle, 2 = RPG-7
+var grapple_pressed: bool = false
+var weapon_slot: int = -1 ## -1 = no change, 0 = Fists, 1 = Rifle, 2 = RPG, 3 = Water, 4 = Flamer, 5 = Gravity Gun
 
 func to_dict() -> Dictionary:
 	return {

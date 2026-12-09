@@ -22,7 +22,7 @@ const MELEE_DAMAGE: float = 16.0
 const RIFLE_RANGE: float = 48.0
 const RIFLE_DAMAGE: float = 13.0
 
-enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4 }
+enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4, GRAVITY_GUN = 5 }
 
 signal hit_confirmed(was_kill: bool)
 
@@ -39,6 +39,8 @@ var slide_timer: float = 0.0
 var slide_cooldown: float = 0.0
 var _slide_dir: Vector3 = Vector3.ZERO
 var driving_vehicle: Node = null
+var _grav_held_body: RigidBody3D = null
+var grapple_cooldown: float = 0.0
 var weapon_slot: int = WeaponSlot.RIFLE
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
@@ -235,6 +237,7 @@ func _process(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
+	grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
 	if burn_timer > 0.0 and not is_ko:
@@ -287,6 +290,7 @@ func _sample_local_player_input() -> InputCommand:
 	cmd.secondary_held = Input.is_action_pressed("secondary_action")
 	cmd.interact_pressed = Input.is_action_just_pressed("interact")
 	cmd.grenade_pressed = Input.is_action_just_pressed("throw_grenade")
+	cmd.grapple_pressed = Input.is_action_just_pressed("grapple_throw")
 	if Input.is_action_just_pressed("slot_1"):
 		cmd.weapon_slot = WeaponSlot.FISTS
 	elif Input.is_action_just_pressed("slot_2"):
@@ -297,6 +301,8 @@ func _sample_local_player_input() -> InputCommand:
 		cmd.weapon_slot = WeaponSlot.WATERGUN
 	elif Input.is_action_just_pressed("slot_5"):
 		cmd.weapon_slot = WeaponSlot.FLAMETHROWER
+	elif Input.is_action_just_pressed("slot_6"):
+		cmd.weapon_slot = WeaponSlot.GRAVITY_GUN
 	return cmd
 
 func apply_command(cmd: InputCommand, delta: float) -> void:
@@ -396,8 +402,18 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	elif cmd.weapon_slot >= 0:
 		weapon_slot = cmd.weapon_slot
 
+	if cmd.grapple_pressed and grapple_cooldown <= 0.0:
+		_perform_grapple_throw()
+
 	if cmd.grenade_pressed and not WorldSim.is_melee_only() and grenade_cooldown <= 0.0:
 		_throw_frag_grenade()
+
+	# Gravity Gun [6] tractor pull while holding RMB (or release when switching weapon)
+	if weapon_slot == WeaponSlot.GRAVITY_GUN and not WorldSim.is_melee_only():
+		_step_gravity_gun_hold(cmd.secondary_held, delta)
+	elif _grav_held_body != null and is_instance_valid(_grav_held_body):
+		_grav_held_body.freeze = false
+		_grav_held_body = null
 
 	var auto_weapon := (weapon_slot == WeaponSlot.RIFLE or weapon_slot == WeaponSlot.WATERGUN or weapon_slot == WeaponSlot.FLAMETHROWER)
 	var fire_trigger := cmd.primary_held if auto_weapon else cmd.primary_pressed
@@ -413,6 +429,8 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				_fire_watergun_stream()
 			WeaponSlot.FLAMETHROWER:
 				_fire_flamethrower_stream()
+			WeaponSlot.GRAVITY_GUN:
+				_fire_gravity_gun_launch()
 
 	_update_mocap_animation(cmd)
 
@@ -426,6 +444,8 @@ func get_weapon_label() -> String:
 			return "WATERGUN"
 		WeaponSlot.FLAMETHROWER:
 			return "FLAMETHROWER"
+		WeaponSlot.GRAVITY_GUN:
+			return "GRAVITY GUN"
 		_:
 			return "ASSAULT RIFLE"
 
@@ -636,6 +656,9 @@ func _fire_flamethrower_stream() -> void:
 		elif col is ExplosiveProp:
 			col.apply_structural_damage(40.0, "explosive", res.position, self)
 			hit_confirmed.emit(false)
+		elif col != null and col.has_method("ignite"):
+			col.ignite(1.0)
+			hit_confirmed.emit(false)
 		# Spawn a lingering 3D FireHazard patch on the ground/wall (capped at 12 active fires)
 		if get_tree().get_nodes_in_group("fire_hazards").size() < 12 and randf() < 0.28:
 			var root := get_tree().current_scene
@@ -644,6 +667,122 @@ func _fire_flamethrower_stream() -> void:
 				root.add_child(fh)
 				fh.setup(res.position, 0.95, self)
 	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.45, 0.08), 0.07)
+
+func _perform_grapple_throw() -> void:
+	var forward := -global_transform.basis.z
+	var target: FighterController = null
+	var best_dist: float = 2.75
+	for f in WorldSim.fighters:
+		if f == self or not is_instance_valid(f) or f.is_ko:
+			continue
+		var to_f: Vector3 = f.global_position - global_position
+		var dist: float = to_f.length()
+		if dist <= best_dist and to_f.normalized().dot(forward) > 0.2:
+			best_dist = dist
+			target = f
+	if target == null:
+		return
+	grapple_cooldown = 1.8
+	attack_cooldown = 0.42
+	_shake_trauma = minf(1.0, _shake_trauma + 0.26)
+	var throw_dir: Vector3 = (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD).normalized()
+	var kb: Vector3 = throw_dir * 13.5 + Vector3.UP * 5.2
+	var dmg: float = 18.0
+	var killed: bool = target.hp - dmg <= 0.0
+	target.take_damage(dmg, self, kb, "Grapple Throw", target.global_position + Vector3(0.0, 1.15, 0.0), kb * 12.0)
+	hit_confirmed.emit(killed)
+
+func _release_gravity_body() -> void:
+	if _grav_held_body != null and is_instance_valid(_grav_held_body):
+		_grav_held_body.freeze = false
+	_grav_held_body = null
+
+func _step_gravity_gun_hold(holding: bool, delta: float) -> void:
+	if is_ko or weapon_slot != WeaponSlot.GRAVITY_GUN:
+		_release_gravity_body()
+		return
+	if not holding:
+		_release_gravity_body()
+		return
+	var origin: Vector3 = global_position + Vector3(0.0, 1.45, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
+	var aim_pt: Vector3 = _query_camera_aim(16.0)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 16.0)
+	var aim_dir: Vector3 = (aim_pt - origin).normalized()
+	if _grav_held_body == null or not is_instance_valid(_grav_held_body):
+		_grav_held_body = null
+		var best_body: RigidBody3D = null
+		var best_score: float = 999.0
+		var candidates: Array = []
+		candidates.append_array(get_tree().get_nodes_in_group("furniture_props"))
+		candidates.append_array(WorldSim.get_persistent_rubble())
+		for raw_node in candidates:
+			if not is_instance_valid(raw_node) or not (raw_node is RigidBody3D):
+				continue
+			var rb := raw_node as RigidBody3D
+			var to_rb: Vector3 = rb.global_position - origin
+			var d: float = to_rb.length()
+			if d > 14.0 or d < 0.4:
+				continue
+			var align: float = to_rb.normalized().dot(aim_dir)
+			if align < 0.72:
+				continue
+			var score: float = d * (1.35 - align)
+			if score < best_score:
+				best_score = score
+				best_body = rb
+		if best_body != null:
+			_grav_held_body = best_body
+			_grav_held_body.freeze = true
+	if _grav_held_body != null and is_instance_valid(_grav_held_body):
+		var hold_pos: Vector3 = origin + aim_dir * 3.1
+		_grav_held_body.global_position = _grav_held_body.global_position.lerp(hold_pos, minf(1.0, delta * 12.0))
+		_grav_held_body.rotate_y(delta * 1.4)
+		_spawn_stream_beam(origin, _grav_held_body.global_position, Color(0.18, 0.92, 1.0), 0.032)
+
+func _fire_gravity_gun_launch() -> void:
+	attack_cooldown = 0.45
+	_shake_trauma = minf(1.0, _shake_trauma + 0.28)
+	var origin: Vector3 = global_position + Vector3(0.0, 1.45, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
+	var aim_pt: Vector3 = _query_camera_aim(28.0)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 28.0)
+	var dir: Vector3 = (aim_pt - origin).normalized()
+	if _grav_held_body != null and is_instance_valid(_grav_held_body):
+		var rb: RigidBody3D = _grav_held_body
+		_grav_held_body = null
+		var launch_vel: Vector3 = dir * 25.0 + Vector3.UP * 2.4
+		if rb.has_method("launch_from_gravity_gun"):
+			rb.launch_from_gravity_gun(launch_vel, self)
+		else:
+			rb.freeze = false
+			rb.linear_velocity = launch_vel
+			rb.angular_velocity = Vector3(randf_range(-5.0, 5.0), randf_range(-5.0, 5.0), randf_range(-5.0, 5.0))
+		_spawn_stream_beam(origin, rb.global_position + dir * 2.8, Color(0.35, 0.95, 1.0), 0.085)
+		return
+	# Kinetic repulsion pulse when nothing is held: blast nearby furniture, rubble, and enemies!
+	var pulse_end: Vector3 = origin + dir * 8.5
+	_spawn_stream_beam(origin, pulse_end, Color(0.25, 0.88, 1.0), 0.095)
+	var candidates: Array = []
+	candidates.append_array(get_tree().get_nodes_in_group("furniture_props"))
+	candidates.append_array(WorldSim.get_persistent_rubble())
+	for raw_node in candidates:
+		if not is_instance_valid(raw_node) or not (raw_node is RigidBody3D):
+			continue
+		var rb := raw_node as RigidBody3D
+		var to_rb: Vector3 = rb.global_position - origin
+		var d: float = to_rb.length()
+		if d <= 9.0 and to_rb.normalized().dot(dir) > 0.55:
+			var vel: Vector3 = dir * 20.0 + Vector3.UP * 3.5
+			if rb.has_method("launch_from_gravity_gun"):
+				rb.launch_from_gravity_gun(vel, self)
+			else:
+				rb.freeze = false
+				rb.linear_velocity = vel
+	for f in WorldSim.fighters:
+		if f == self or not is_instance_valid(f) or f.is_ko:
+			continue
+		var to_f: Vector3 = (f.global_position + Vector3(0.0, 1.0, 0.0)) - origin
+		if to_f.length() <= 8.5 and to_f.normalized().dot(dir) > 0.65:
+			var kb: Vector3 = dir * 12.0 + Vector3.UP * 4.0
+			f.take_damage(10.0, self, kb, "Gravity Pulse", f.global_position + Vector3(0.0, 1.0, 0.0), kb * 9.0)
+			hit_confirmed.emit(f.hp <= 0.0)
 
 func _spawn_stream_beam(from_pos: Vector3, to_pos: Vector3, color: Color, radius: float) -> void:
 	var root := get_tree().current_scene
