@@ -657,7 +657,11 @@ assetPipeline.loadManifest('/assets/manifest.json', { renderer }).then((res) => 
     }
   }
   for (const modelKey of res.loadedModels) {
-    applyManifestTownModelOverride(modelKey);
+    if (modelKey === 'fighter') {
+      dmVisuals.setFighterModelFactory(() => assetPipeline.instantiateModel('fighter'));
+    } else {
+      applyManifestTownModelOverride(modelKey);
+    }
   }
   if (res.hdri || res.loadedMaterials.length > 0 || res.loadedModels.length > 0) {
     renderer.shadowMap.needsUpdate = true;
@@ -9642,7 +9646,13 @@ window.__firesim = {
   },
   async loadModel(key, url, opts = {}) {
     const entry = await assetPipeline.loadModel(key, url, opts);
-    const swapped = applyManifestTownModelOverride(key);
+    let swapped = 0;
+    if (key === 'fighter') {
+      dmVisuals.setFighterModelFactory(() => assetPipeline.instantiateModel('fighter'));
+      swapped = dmVisuals.rigs.length;
+    } else {
+      swapped = applyManifestTownModelOverride(key);
+    }
     renderer.shadowMap.needsUpdate = true;
     composer.render();
     return { loaded: Boolean(entry), swapped };

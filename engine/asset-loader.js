@@ -291,30 +291,69 @@ export class SkinnedCharacterController {
     return null;
   }
 
-  playState(fighterState, horizSpd = 0, crouching = false, fadeSec = 0.16) {
-    let candidates = ['idle', 'stand'];
+  playState(fighterState, horizSpd = 0, crouching = false, fadeSec = 0.16, opts = {}) {
+    let candidates = ['rifle_idle', 'idle', 'stand'];
+    let loopOnce = false;
+    let timeScale = 1.0;
+
     if (fighterState === 'ko' || fighterState === 'knockdown') {
-      candidates = ['die', 'death', 'fall', 'idle'];
+      candidates = ['death', 'die', 'fall', 'idle'];
+      loopOnce = true;
     } else if (fighterState === 'attack_strike') {
-      candidates = ['punch', 'melee', 'attack', 'hit'];
-    } else if (fighterState === 'sliding') {
-      candidates = ['slide', 'crouch', 'run'];
+      candidates = ['punch', 'melee', 'attack', 'aiming', 'idle'];
+      timeScale = 1.35;
+    } else if (fighterState === 'sliding' || fighterState === 'driving') {
+      candidates = ['slide', 'crouching', 'kneel', 'crouch', 'idle'];
     } else if (fighterState === 'vaulting' || fighterState === 'airborne') {
       candidates = ['jump', 'vault', 'fall'];
     } else if (crouching || fighterState === 'in_cover' || fighterState === 'seek_cover') {
-      candidates = horizSpd > 0.5 ? ['crouch_walk', 'crouch', 'walk'] : ['crouch_idle', 'crouch', 'idle'];
-    } else if (horizSpd > 5.2) {
-      candidates = ['sprint', 'run', 'jog', 'walk'];
-    } else if (horizSpd > 0.4) {
-      candidates = ['walk', 'jog', 'run'];
+      candidates = horizSpd > 0.6
+        ? ['crouch_walk', 'crouching', 'crouch', 'walk', 'run_forward']
+        : ['crouching', 'crouch_idle', 'kneel', 'crouch', 'idle'];
+    } else if (horizSpd > 0.55) {
+      // 8-way directional locomotion when clip set supports directional runs (e.g. soldier.glb)
+      const lf = Number.isFinite(opts.localForward) ? opts.localForward : horizSpd;
+      const lr = Number.isFinite(opts.localRight) ? opts.localRight : 0;
+      const absF = Math.abs(lf);
+      const absR = Math.abs(lr);
+      if (lf >= 0) {
+        if (absR > absF * 1.45) {
+          candidates = lr > 0 ? ['run_right', 'strafe_right', 'run_forward', 'run'] : ['run_left', 'strafe_left', 'run_forward', 'run'];
+        } else if (absR > absF * 0.45) {
+          candidates = lr > 0 ? ['run_forward_right', 'run_forward', 'run'] : ['run_forward_left', 'run_forward', 'run'];
+        } else {
+          candidates = ['run_forward', 'sprint', 'run', 'jog', 'walk'];
+        }
+      } else {
+        if (absR > absF * 1.45) {
+          candidates = lr > 0 ? ['run_right', 'run_backward', 'run'] : ['run_left', 'run_backward', 'run'];
+        } else if (absR > absF * 0.45) {
+          candidates = lr > 0 ? ['run_backward_right', 'run_backward', 'run'] : ['run_backward_left', 'run_backward', 'run'];
+        } else {
+          candidates = ['run_backward', 'run_forward', 'run', 'walk'];
+        }
+      }
+      timeScale = Math.max(0.72, Math.min(1.45, horizSpd / 5.4));
+    } else if (opts.firing || fighterState === 'firing_weapon' || fighterState === 'peek_fire') {
+      candidates = ['idle_aiming', 'aiming', 'rifle_idle', 'idle'];
     }
 
     const found = this._findAction(candidates);
-    if (!found || found.name === this.currentName) return;
+    if (!found) return;
+    found.action.timeScale = timeScale;
+    if (found.name === this.currentName) return;
 
     const prev = this.currentName ? this.actions.get(this.currentName) : null;
     if (prev) prev.fadeOut(fadeSec);
-    found.action.reset().fadeIn(fadeSec).play();
+    found.action.reset();
+    if (loopOnce) {
+      found.action.setLoop(THREE.LoopOnce, 1);
+      found.action.clampWhenFinished = true;
+    } else {
+      found.action.setLoop(THREE.LoopRepeat, Infinity);
+      found.action.clampWhenFinished = false;
+    }
+    found.action.fadeIn(fadeSec).play();
     this.currentName = found.name;
   }
 

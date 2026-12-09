@@ -14,6 +14,7 @@ import {
   solveFootSlopeIK,
   BrassShellPool
 } from './engine/character-rig.js';
+import { SkinnedCharacterController } from './engine/asset-loader.js';
 import { getBarangayElevation } from './game/topography.js';
 
 const WEAPON_RING_COLORS = {
@@ -625,6 +626,45 @@ export function createFighterRig(fighter) {
   return createSculptedFighterRig(fighter);
 }
 
+/**
+ * Mounts an authored skinned `.glb` character instance (e.g. `soldier.glb`) onto a fighter rig,
+ * replacing the procedural mesh while preserving groundRing, weaponAnchor, muzzleFlash, and heldPropAnchor.
+ */
+export function attachSkinnedModelToRig(rig, inst) {
+  if (!rig || !inst || !inst.root) return false;
+  if (rig.skinnedRoot) {
+    rig.root.remove(rig.skinnedRoot);
+  }
+  const skinnedMats = [];
+  inst.root.traverse((obj) => {
+    obj.userData.noRaycast = true;
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    if (obj.material) {
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((m) => {
+          const cl = m.clone();
+          skinnedMats.push(cl);
+          return cl;
+        });
+      } else {
+        obj.material = obj.material.clone();
+        skinnedMats.push(obj.material);
+      }
+    }
+  });
+  rig.bodyPivot.visible = false;
+  rig.root.add(inst.root);
+  // Reparent weapon & prop anchors to root so they stay visible while bodyPivot is hidden
+  rig.root.add(rig.weaponAnchor);
+  rig.root.add(rig.heldPropAnchor);
+  rig.skinnedRoot = inst.root;
+  rig.skinnedMats = skinnedMats;
+  rig.skinnedController = new SkinnedCharacterController(inst.model || inst.root, inst.animations || []);
+  return true;
+}
+
 const _targetAnimQuat = new THREE.Quaternion();
 
 function blendRigJoint(group, prevQuat, alpha) {
@@ -772,6 +812,99 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
   const wType = hasWeapon ? fighter.weapon.type : null;
 
   rig.root.visible = true;
+
+  // Skinned GLB character path (e.g. soldier.glb with 8-way mocap AnimationMixer!)
+  if (rig.skinnedController && rig.skinnedRoot) {
+    // Sync emissive combat feedback (hit-flash, burn, spawn protection) onto cloned GLB materials
+    if (rig.skinnedMats && rig.skinnedMats.length > 0) {
+      for (let mi = 0; mi < rig.skinnedMats.length; mi++) {
+        const sm = rig.skinnedMats[mi];
+        if (!sm || !sm.emissive) continue;
+        if (fighter.hitFlash > 0.05) {
+          sm.emissive.setHex(0xffffff);
+          sm.emissiveIntensity = fighter.hitFlash * 0.85;
+        } else if (fighter.burnTimer > 0) {
+          sm.emissive.setHex(0xff5500);
+          sm.emissiveIntensity = 0.45 + Math.sin(elapsed * 26 + fighter.id * 2) * 0.25;
+        } else if (fighter.spawnProtection > 0) {
+          sm.emissive.setHex(0x38bdf8);
+          sm.emissiveIntensity = 0.28 + Math.sin(elapsed * 20) * 0.2;
+        } else {
+          sm.emissive.setHex(0x000000);
+          sm.emissiveIntensity = 0;
+        }
+      }
+    }
+
+    const fwdX = Math.sin(fighter.yaw || 0);
+    const fwdZ = Math.cos(fighter.yaw || 0);
+    const rightX = Math.cos(fighter.yaw || 0);
+    const rightZ = -Math.sin(fighter.yaw || 0);
+    const localForward = (fighter.vx || 0) * fwdX + (fighter.vz || 0) * fwdZ;
+    const localRight = (fighter.vx || 0) * rightX + (fighter.vz || 0) * rightZ;
+
+    rig.skinnedController.playState(st, horizSpd, Boolean(fighter.crouching), 0.14, {
+      localForward,
+      localRight,
+      firing: Boolean(fighter.firingWeapon)
+    });
+    rig.skinnedController.update(dt);
+
+    // Subtle procedural polish layered on top of mocap (driving seat, slide tilt, turn bank, recoil)
+    rig.skinnedRoot.position.set(0, st === 'driving' ? 0.22 : (st === 'sliding' ? -0.18 : 0), st === 'driving' ? 0.18 : 0);
+    rig.skinnedRoot.rotation.set(
+      st === 'sliding' ? -0.32 : -(as.recoilKick * 0.08),
+      0,
+      st === 'ko' ? 0 : as.bankRoll * 0.65
+    );
+    if (st === 'driving') {
+      rig.groundRing.visible = false;
+    }
+
+    // Position weapon & held-prop anchors in character root space
+    const chestY = fighter.crouching || st === 'sliding' ? 0.98 : 1.28;
+    rig.weaponAnchor.position.set(0.20, chestY, 0.36 - as.recoilKick * 0.11);
+    rig.weaponAnchor.rotation.set(-as.recoilKick * 0.22, 0.06, 0);
+    rig.heldPropAnchor.position.set(0, 2.02, 0.18);
+
+    // Sync held weapon visual (preserve muzzleFlashGroup!)
+    const wantWeaponKey = hasWeapon ? `${fighter.weapon.id}:${fighter.weapon.type}` : null;
+    if (wantWeaponKey !== rig.weaponKey) {
+      for (let i = rig.weaponAnchor.children.length - 1; i >= 0; i--) {
+        const child = rig.weaponAnchor.children[i];
+        if (child !== rig.muzzleFlashGroup) {
+          rig.weaponAnchor.remove(child);
+        }
+      }
+      rig.weaponKey = wantWeaponKey;
+      if (hasWeapon) {
+        rig.weaponAnchor.add(createWeaponMesh(fighter.weapon.type, false));
+        if (rig.muzzleFlashGroup) {
+          const wt = fighter.weapon.type;
+          const barrelZ = wt === 'pistol' ? 0.38 : (wt === 'sniper_rifle' ? 1.08 : (wt === 'rpg' ? 0.96 : 0.84));
+          rig.muzzleFlashGroup.position.set(0, 0.05, barrelZ);
+        }
+      }
+    }
+    rig.weaponAnchor.visible = hasWeapon && st !== 'grappling' && st !== 'carrying_prop' && st !== 'ko' && st !== 'driving';
+
+    const wantKey = fighter.heldProp
+      ? `${fighter.heldProp.propId}:${fighter.heldProp.propKind}:${fighter.heldProp.explosive}:${fighter.heldProp.burning}`
+      : null;
+    if (wantKey !== rig.heldPropKey) {
+      while (rig.heldPropAnchor.children.length > 0) {
+        rig.heldPropAnchor.remove(rig.heldPropAnchor.children[0]);
+      }
+      rig.heldPropKey = wantKey;
+      if (fighter.heldProp) {
+        rig.heldPropAnchor.add(
+          createPropPreviewMesh(fighter.heldProp.propKind, fighter.heldProp.explosive, fighter.heldProp.burning)
+        );
+      }
+    }
+    as.initialized = true;
+    return;
+  }
 
   if (st === 'driving') {
     // Seated driver pose visibly gripping the steering wheel inside the Jeepney/Tricycle cabin
@@ -1463,6 +1596,7 @@ export class DeathmatchVisualManager {
     this.scene.add(this.group);
 
     this.rigs = [];
+    this.fighterModelFactory = null;
     this.streamVisuals = [];
     this.weaponPickups = new Map();
     this.healthPickups = new Map();
@@ -1521,12 +1655,26 @@ export class DeathmatchVisualManager {
     }
   }
 
+  setFighterModelFactory(factoryFn) {
+    this.fighterModelFactory = typeof factoryFn === 'function' ? factoryFn : null;
+    if (this.fighterModelFactory && this.rigs.length > 0) {
+      for (let i = 0; i < this.rigs.length; i++) {
+        const inst = this.fighterModelFactory();
+        if (inst) attachSkinnedModelToRig(this.rigs[i], inst);
+      }
+    }
+  }
+
   attachMatch(match) {
     this.clear();
     if (!match) return;
     this.group.visible = true;
     for (let i = 0; i < match.fighters.length; i++) {
       const rig = createFighterRig(match.fighters[i]);
+      if (this.fighterModelFactory) {
+        const inst = this.fighterModelFactory();
+        if (inst) attachSkinnedModelToRig(rig, inst);
+      }
       this.group.add(rig.root);
       this.rigs.push(rig);
 

@@ -38,7 +38,7 @@
   "models": {
     "jeepney": { "url": null, "targetHeight": 2.25, "yawOffset": 0, "yOffset": 0 },
     "tricycle": { "url": null, "targetHeight": 1.75, "yawOffset": 0, "yOffset": 0 },
-    "fighter": { "url": null, "targetHeight": 1.82, "yawOffset": 0, "yOffset": 0 },
+    "fighter": { "url": "/assets/models/soldier.glb", "targetHeight": 1.82, "yawOffset": 0, "yOffset": 0 },
     "tree": { "url": null, "targetHeight": 5.5, "yawOffset": 0, "yOffset": 0 },
     "sari_sari": { "url": null, "targetHeight": 3.4, "yawOffset": 0, "yOffset": 0 },
     "barangay_hall": { "url": null, "targetHeight": 4.8, "yawOffset": 0, "yOffset": 0 }
