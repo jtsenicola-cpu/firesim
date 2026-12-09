@@ -1,11 +1,11 @@
 class_name DestructibleWall
 extends StaticBody3D
-## Geo-Mod Destructible Wall / Slab / Roof Panel (ported from engine/destruction.js).
-## - Localized hole-punching: blasting a wide wall carves a breach hole around hit_pos, leaving
-##   standing left/right jambs, upper lintel, and lower sill!
-## - Structural load-path registration (house_id, floor_index, is_load_bearing, is_slab, is_roof)
-## - Fire thermal charring & progressive structural weakening
-## - Spawns flying RigidBody3D masonry/concrete chunks + dust cloud and rebakes NavMesh on breach!
+## Geo-Mod Destructible Wall / Slab / Roof Panel (ported from engine/destruction.js + shaders.js).
+## - Real-time Voronoi hairline cracks, concrete spalling, stucco weathering, charring & glowing embers (.gdshader)
+## - Localized hole-punching leaving jambs, upper lintel & lower sill
+## - Multi-material debris (masonry chunks + splintered wooden timber planks) + dust bursts + NavMesh rebake
+
+const DestructionShader := preload("res://shaders/wall_destruction.gdshader")
 
 @export var max_hp: float = 100.0
 var hp: float = 100.0
@@ -17,9 +17,12 @@ var is_slab: bool = false
 var is_roof: bool = false
 var can_carve: bool = true
 var char_amount: float = 0.0
+var heat_amount: float = 0.0
+var stress_amount: float = 0.0
 var sag_offset: float = 0.0
 
 var _mesh: MeshInstance3D = null
+var _shader_mat: ShaderMaterial = null
 var _base_color: Color = Color(0.86, 0.82, 0.72)
 var _wall_size: Vector3 = Vector3(2.0, 3.0, 0.22)
 var _orig_y: float = 0.0
@@ -46,8 +49,11 @@ func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int =
 	var box := BoxMesh.new()
 	box.size = size
 	_mesh.mesh = box
-	var base_mat: StandardMaterial3D = PBRMaterials.make_concrete(color) if (p_slab or p_roof) else PBRMaterials.make_plaster(color)
-	_mesh.material_override = base_mat.duplicate()
+	_shader_mat = ShaderMaterial.new()
+	_shader_mat.shader = DestructionShader
+	_shader_mat.set_shader_parameter("albedo_tint", color)
+	_shader_mat.set_shader_parameter("u_is_concrete", 1.0 if (p_slab or p_roof) else 0.0)
+	_mesh.material_override = _shader_mat
 	add_child(_mesh)
 
 	var col := CollisionShape3D.new()
@@ -64,13 +70,16 @@ func get_structural_span() -> float:
 
 func apply_sag(amount: float) -> void:
 	sag_offset = clampf(amount, 0.0, 0.45)
+	stress_amount = clampf(amount * 2.8, 0.0, 1.0)
 	position.y = _orig_y - sag_offset
+	_refresh_damage_tint()
 
-func apply_thermal_weakening(heat_amount: float) -> void:
+func apply_thermal_weakening(heat_delta: float) -> void:
 	if is_destroyed or not WorldSim.is_authority():
 		return
-	char_amount = clampf(char_amount + heat_amount * 0.012, 0.0, 0.92)
-	hp = maxf(0.0, hp - heat_amount)
+	char_amount = clampf(char_amount + heat_delta * 0.015, 0.0, 0.95)
+	heat_amount = clampf(heat_amount + heat_delta * 0.03, 0.0, 1.0)
+	hp = maxf(0.0, hp - heat_delta)
 	_refresh_damage_tint()
 	if hp <= 0.0:
 		collapse_now(global_position, Vector3(0.0, -2.5, 0.0))
@@ -179,25 +188,31 @@ func _try_geomod_hole_punch(world_hit_pos: Vector3) -> bool:
 	return true
 
 func _refresh_damage_tint() -> void:
-	if _mesh != null and _mesh.material_override is StandardMaterial3D:
-		var dmg_ratio := 1.0 - (hp / maxf(1.0, max_hp))
-		var darken := clampf(dmg_ratio * 0.42 + char_amount * 0.65, 0.0, 0.85)
-		(_mesh.material_override as StandardMaterial3D).albedo_color = _base_color.darkened(darken)
+	if _shader_mat != null:
+		var dmg_ratio := clampf(1.0 - (hp / maxf(1.0, max_hp)), 0.0, 1.0)
+		_shader_mat.set_shader_parameter("u_damage", dmg_ratio)
+		_shader_mat.set_shader_parameter("u_stress", stress_amount)
+		_shader_mat.set_shader_parameter("u_char", char_amount)
+		_shader_mat.set_shader_parameter("u_heat", heat_amount)
 
 func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7, extra_vel: Vector3 = Vector3.ZERO) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
 	var rubble_mat := PBRMaterials.make_concrete(_base_color.darkened(0.24 + char_amount * 0.4))
+	var timber_mat := StandardMaterial3D.new()
+	timber_mat.albedo_color = Color(0.46, 0.30, 0.16).darkened(char_amount * 0.65)
+	timber_mat.roughness = 0.92
 	var push_dir := (wall_pos - blast_pos)
 	push_dir.y = 0.0
 	push_dir = push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
 
-	for _i in range(count):
+	for i in range(count):
+		var is_timber := (i % 3 == 2)
 		var rb := RigidBody3D.new()
 		rb.collision_layer = 4
 		rb.collision_mask = 1
-		rb.mass = 4.5 if (is_slab or is_roof) else 2.2
+		rb.mass = 1.4 if is_timber else (4.5 if (is_slab or is_roof) else 2.2)
 		var spread := Vector3(
 			randf_range(-minf(1.6, _wall_size.x * 0.4), minf(1.6, _wall_size.x * 0.4)),
 			randf_range(-minf(1.0, _wall_size.y * 0.35), minf(1.0, _wall_size.y * 0.35)),
@@ -205,10 +220,15 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 		)
 		var m := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		var scale_mul := 1.65 if (is_slab or is_roof) else 1.0
-		bm.size = Vector3(randf_range(0.24, 0.56) * scale_mul, randf_range(0.16, 0.34) * scale_mul, randf_range(0.20, 0.48) * scale_mul)
+		if is_timber:
+			# Splintered structural wooden framing plank!
+			bm.size = Vector3(randf_range(0.65, 1.25), 0.08, 0.14)
+			m.material_override = timber_mat
+		else:
+			var scale_mul := 1.65 if (is_slab or is_roof) else 1.0
+			bm.size = Vector3(randf_range(0.24, 0.56) * scale_mul, randf_range(0.16, 0.34) * scale_mul, randf_range(0.20, 0.48) * scale_mul)
+			m.material_override = rubble_mat
 		m.mesh = bm
-		m.material_override = rubble_mat
 		rb.add_child(m)
 
 		var cs := CollisionShape3D.new()

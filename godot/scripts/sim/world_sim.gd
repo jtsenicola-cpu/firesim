@@ -40,10 +40,10 @@ func register_structural_element(elem: Node) -> void:
 		return
 	if not house_structures.has(hid):
 		house_structures[hid] = {
-			"initial_span": { 0: 0.0, 1: 0.0 },
+			"initial_span": { 0: 0.0, 1: 0.0, 2: 0.0 },
 			"elements": [],
 			"decor": [],
-			"collapsed": { 0: false, 1: false }
+			"collapsed": { 0: false, 1: false, 2: false }
 		}
 	var entry: Dictionary = house_structures[hid]
 	var elems: Array = entry["elements"]
@@ -59,10 +59,10 @@ func register_house_decor(hid: int, fl: int, node: Node, support_wall: Node = nu
 		return
 	if not house_structures.has(hid):
 		house_structures[hid] = {
-			"initial_span": { 0: 0.0, 1: 0.0 },
+			"initial_span": { 0: 0.0, 1: 0.0, 2: 0.0 },
 			"elements": [],
 			"decor": [],
-			"collapsed": { 0: false, 1: false }
+			"collapsed": { 0: false, 1: false, 2: false }
 		}
 	var entry: Dictionary = house_structures[hid]
 	(entry["decor"] as Array).append({ "node": node, "floor": fl, "wall": support_wall })
@@ -121,11 +121,12 @@ func _evaluate_house_load_path(hid: int, fl: int, breach_pos: Vector3) -> void:
 	var elems: Array = entry["elements"]
 
 	# 1. Per-wall gravity check: any upper wall directly above a missing lower wall collapses immediately!
-	if fl == 0:
+	if fl < 2:
+		var upper_fl := fl + 1
 		for e in elems:
 			if not is_instance_valid(e) or bool(e.get("is_destroyed")):
 				continue
-			if bool(e.get("is_load_bearing")) and int(e.get("floor_index")) == 1:
+			if bool(e.get("is_load_bearing")) and int(e.get("floor_index")) == upper_fl:
 				if not _has_vertical_support_below(hid, e):
 					var orphan_wall: Node = e
 					get_tree().create_timer(0.14).timeout.connect(func() -> void:

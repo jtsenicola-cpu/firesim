@@ -282,28 +282,33 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	var trim_col := Color(0.92, 0.93, 0.95)
 	var floor_h := 3.0
 
-	# Floor 1 foundation + destructible Floor 2 slab (sags & collapses when Floor 1 walls fail!)
+	# Floor 1 foundation + destructible Floor 2 & Floor 3 slabs + walkable stairs connecting all 3 stories!
 	_add_static_box_mat(house, Vector3(0.0, 0.06, 0.0), Vector3(8.4, 0.12, 6.0), concrete_mat)
-	_add_destructible_slab(house, Vector3(1.1, floor_h + 0.08, 0.0), Vector3(6.2, 0.18, 5.8), Color(0.62, 0.60, 0.56), idx, 0, false)
-	# Walkable interior ramp/staircase connecting Floor 1 -> Floor 2 (NavMesh walkable!)
-	var stair := StaticBody3D.new()
-	stair.position = Vector3(-2.9, floor_h * 0.5, 0.2)
-	stair.rotation_degrees.x = 34.0
-	var sm := MeshInstance3D.new()
-	var sb := BoxMesh.new()
-	sb.size = Vector3(1.5, 0.18, 4.9)
-	sm.mesh = sb
-	sm.material_override = PBRMaterials.make_concrete(Color(0.52, 0.44, 0.36))
-	stair.add_child(sm)
-	var sc := CollisionShape3D.new()
-	var ss := BoxShape3D.new()
-	ss.size = sb.size
-	sc.shape = ss
-	stair.add_child(sc)
-	house.add_child(stair)
+	for sf in range(2):
+		var slab_y := float(sf + 1) * floor_h + 0.08
+		_add_destructible_slab(house, Vector3(1.1, slab_y, 0.0), Vector3(6.2, 0.18, 5.8), Color(0.62, 0.60, 0.56), idx, sf, false)
+		var stair := StaticBody3D.new()
+		stair.position = Vector3(-2.9, float(sf) * floor_h + floor_h * 0.5, 0.2)
+		stair.rotation_degrees.x = 34.0
+		var sm := MeshInstance3D.new()
+		var sb := BoxMesh.new()
+		sb.size = Vector3(1.5, 0.18, 4.9)
+		sm.mesh = sb
+		sm.material_override = PBRMaterials.make_concrete(Color(0.52, 0.44, 0.36))
+		stair.add_child(sm)
+		var sc := CollisionShape3D.new()
+		var ss := BoxShape3D.new()
+		ss.size = sb.size
+		sc.shape = ss
+		stair.add_child(sc)
+		house.add_child(stair)
+		if sf > 0:
+			WorldSim.register_house_decor(idx, sf, stair)
 
-	# Build 2 floors of Geo-Mod destructible textured walls registered to (house_id = idx, floor = f)
-	for f in range(2):
+	# Build 3 stories of Geo-Mod destructible textured walls + furnished interior rooms!
+	var sofa_colors := [Color(0.24, 0.42, 0.66), Color(0.68, 0.28, 0.26), Color(0.22, 0.52, 0.44), Color(0.52, 0.38, 0.64)]
+	var sofa_col: Color = sofa_colors[idx % sofa_colors.size()]
+	for f in range(3):
 		var by := float(f) * floor_h
 		var wy := by + floor_h * 0.5 + 0.08
 		# Back, left, and right load-bearing walls
@@ -312,6 +317,9 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		var right_w := _add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
 		var _keep_ref := [back_w, left_w, right_w]
 		var front_anchor_wall: DestructibleWall = null
+
+		# Furnish each floor so blown-out walls reveal rich living rooms, kitchens & bedrooms!
+		_furnish_house_floor(house, idx, f, by + 0.14, sofa_col)
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
@@ -351,12 +359,39 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		# Horizontal floor-line cornice band (bound to front wall so it never floats across a blown-out facade!)
 		WorldSim.register_house_decor(idx, f, _add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68), front_anchor_wall)
 
-	# Destructible overhanging roof slab (collapses into concrete chunks when Floor 1/2 fails!)
-	var top_y := floor_h * 2.0 + 0.18
-	var roof_slab := _add_destructible_slab(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, idx, 1, true)
-	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55), roof_slab)
+	# Destructible overhanging roof slab atop Floor 3 (collapses when lower floors fail!)
+	var top_y := floor_h * 3.0 + 0.18
+	var roof_slab := _add_destructible_slab(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, idx, 2, true)
+	WorldSim.register_house_decor(idx, 2, _add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55), roof_slab)
 	var ac_side := -1.0 if idx % 2 == 0 else 1.0
 	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52), roof_slab)
+
+func _furnish_house_floor(house: Node3D, hid: int, fl: int, fy: float, accent_col: Color) -> void:
+	var wood_col := Color(0.46, 0.30, 0.17)
+	if fl == 0:
+		# Living Room: Fabric Sofa + Oak Coffee Table + Rug
+		var sofa := _add_visual_box(house, Vector3(0.6, fy + 0.36, -1.75), Vector3(2.2, 0.72, 0.88), accent_col, 0.90)
+		var back := _add_visual_box(house, Vector3(0.6, fy + 0.68, -2.10), Vector3(2.2, 0.52, 0.22), accent_col.darkened(0.12), 0.90)
+		var tbl := _add_visual_box(house, Vector3(0.6, fy + 0.24, -0.45), Vector3(1.25, 0.46, 0.68), wood_col, 0.72)
+		var rug := _add_visual_box(house, Vector3(0.6, fy + 0.02, -0.85), Vector3(2.8, 0.03, 2.2), accent_col.lightened(0.28), 0.96)
+		for n in [sofa, back, tbl, rug]:
+			WorldSim.register_house_decor(hid, fl, n)
+	elif fl == 1:
+		# Kitchen & Dining: Dining Table + Kitchen Counter + Interior Partition
+		var counter := _add_visual_box(house, Vector3(2.1, fy + 0.45, -2.25), Vector3(2.8, 0.90, 0.75), Color(0.84, 0.84, 0.82), 0.65)
+		var dining := _add_visual_box(house, Vector3(1.4, fy + 0.38, 0.65), Vector3(1.8, 0.74, 1.05), wood_col, 0.70)
+		var part := _add_destructible_wall(house, Vector3(-0.3, fy + 1.42, -0.5), Vector3(0.16, 2.84, 3.2), Color(0.90, 0.88, 0.84), hid, fl)
+		part.is_load_bearing = false
+		for n in [counter, dining]:
+			WorldSim.register_house_decor(hid, fl, n)
+	else:
+		# Top-Floor Bedroom: Double Bed + Mattress + Pillows + Dresser
+		var bed := _add_visual_box(house, Vector3(1.8, fy + 0.28, -1.35), Vector3(2.0, 0.52, 2.2), wood_col, 0.78)
+		var blanket := _add_visual_box(house, Vector3(1.8, fy + 0.46, -1.10), Vector3(1.92, 0.22, 1.65), accent_col, 0.92)
+		var pillow := _add_visual_box(house, Vector3(1.8, fy + 0.60, -2.15), Vector3(1.65, 0.18, 0.45), Color(0.96, 0.96, 0.98), 0.92)
+		var dresser := _add_visual_box(house, Vector3(3.35, fy + 0.55, 1.25), Vector3(0.65, 1.10, 1.45), wood_col.darkened(0.1), 0.75)
+		for n in [bed, blanket, pillow, dresser]:
+			WorldSim.register_house_decor(hid, fl, n)
 
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
