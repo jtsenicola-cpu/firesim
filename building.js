@@ -422,16 +422,55 @@ export function buildBuilding(scene, options = {}) {
       panel.castShadow = true;
       panel.receiveShadow = true;
 
-      // Interior baseboard trim (merged per panel, no shadow casting for small trims)
+      // Interior baseboard + exterior architectural depth trim (plinth, floor cornice, window sills/lintels, door awning)
+      // All merged per panel into 1 draw call so destruction & shadows stay fast and cohesive!
       const trimInward = wallSide === 'back' ? 0.10 : (wallSide === 'front' ? -0.10 : (wallSide === 'right' ? -0.10 : 0.10));
+      const trimOutward = -trimInward;
       const trimPieces = [];
       const pushTrimPiece = (trimSpan, offsetAlong = 0) => {
         if (isXAligned) {
           trimPieces.push({ x: offsetAlong, y: -FLOOR_HEIGHT / 2 + 0.07, z: trimInward, w: trimSpan, h: 0.14, d: 0.04 });
+          // Ground-floor exterior concrete plinth baseboard
+          if (f === 0) {
+            trimPieces.push({ x: offsetAlong, y: -FLOOR_HEIGHT / 2 + 0.13, z: trimOutward * 1.05, w: trimSpan + 0.02, h: 0.26, d: 0.07 });
+          }
         } else {
           trimPieces.push({ x: trimInward, y: -FLOOR_HEIGHT / 2 + 0.07, z: offsetAlong, w: 0.04, h: 0.14, d: trimSpan });
+          if (f === 0) {
+            trimPieces.push({ x: trimOutward * 1.05, y: -FLOOR_HEIGHT / 2 + 0.13, z: offsetAlong, w: 0.07, h: 0.26, d: trimSpan + 0.02 });
+          }
         }
       };
+
+      // Exterior horizontal floor-line cornice band along the top of every wall panel
+      if (isXAligned) {
+        trimPieces.push({ x: 0, y: FLOOR_HEIGHT / 2 - 0.06, z: trimOutward * 1.1, w: span + 0.04, h: 0.11, d: 0.08 });
+      } else {
+        trimPieces.push({ x: trimOutward * 1.1, y: FLOOR_HEIGHT / 2 - 0.06, z: 0, w: 0.08, h: 0.11, d: span + 0.04 });
+      }
+
+      // Exterior 3D window sills + lintel drip-caps, or protruding entry rain awning over front door
+      if (opening) {
+        const opY = opening.centerY - FLOOR_HEIGHT / 2;
+        if (opening.isDoor) {
+          const awningY = Math.min(FLOOR_HEIGHT / 2 - 0.14, opY + opening.height / 2 + 0.10);
+          if (isXAligned) {
+            trimPieces.push({ x: 0, y: awningY, z: trimOutward * 3.1, w: opening.width + 0.42, h: 0.10, d: 0.56 });
+          } else {
+            trimPieces.push({ x: trimOutward * 3.1, y: awningY, z: 0, w: 0.56, h: 0.10, d: opening.width + 0.42 });
+          }
+        } else {
+          const sillY = opY - opening.height / 2 - 0.045;
+          const lintelY = opY + opening.height / 2 + 0.055;
+          if (isXAligned) {
+            trimPieces.push({ x: 0, y: sillY, z: trimOutward * 1.25, w: opening.width + 0.18, h: 0.08, d: 0.14 });
+            trimPieces.push({ x: 0, y: lintelY, z: trimOutward * 1.2, w: opening.width + 0.22, h: 0.10, d: 0.12 });
+          } else {
+            trimPieces.push({ x: trimOutward * 1.25, y: sillY, z: 0, w: 0.14, h: 0.08, d: opening.width + 0.18 });
+            trimPieces.push({ x: trimOutward * 1.2, y: lintelY, z: 0, w: 0.12, h: 0.10, d: opening.width + 0.22 });
+          }
+        }
+      }
 
       if (opening && opening.centerY - opening.height / 2 <= 0.16) {
         const jambSpan = Math.max(0.08, (span - opening.width) / 2);
@@ -448,6 +487,7 @@ export function buildBuilding(scene, options = {}) {
       if (trimPieces.length === 1) {
         trim.position.set(trimPieces[0].x, trimPieces[0].y, trimPieces[0].z);
       }
+      trim.castShadow = true;
       trim.receiveShadow = true;
       trim.userData.noRaycast = true;
       trim.userData.isTrim = true;
@@ -661,18 +701,46 @@ export function buildBuilding(scene, options = {}) {
     surfaceType: 2
   });
   floorSurfaces.push({ houseIndex, floor: NUM_FLOORS - 1, uniforms: roofUniforms, isFloorSlab: false, isRoof: true });
-  // Merge roof slab + perimeter parapet coping into 1 draw call
+  // Merge roof slab + overhanging cornice eave + perimeter parapet coping into 1 draw call
   const roofGeom = mergeBoxPieces([
-    { x: 0, y: 0, z: 0, w: 8.35, h: 0.22, d: 5.95 },
-    { x: 0, y: 0.16, z: -2.92, w: 8.42, h: 0.14, d: 0.16 },
-    { x: 0, y: 0.16, z: 2.92, w: 8.42, h: 0.14, d: 0.16 },
-    { x: -4.13, y: 0.16, z: 0, w: 0.16, h: 0.14, d: 5.72 },
-    { x: 4.13, y: 0.16, z: 0, w: 0.16, h: 0.14, d: 5.72 }
+    { x: 0, y: 0, z: 0, w: 8.66, h: 0.22, d: 6.26 },
+    { x: 0, y: -0.14, z: 0, w: 8.46, h: 0.09, d: 6.06 },
+    { x: 0, y: 0.16, z: -3.02, w: 8.70, h: 0.16, d: 0.18 },
+    { x: 0, y: 0.16, z: 3.02, w: 8.70, h: 0.16, d: 0.18 },
+    { x: -4.24, y: 0.16, z: 0, w: 0.18, h: 0.16, d: 5.88 },
+    { x: 4.24, y: 0.16, z: 0, w: 0.18, h: 0.16, d: 5.88 }
   ]);
   const roof = new THREE.Mesh(roofGeom, roofMat);
   roof.position.set(wx(0), NUM_FLOORS * FLOOR_HEIGHT + 0.11, wz(0));
   roof.castShadow = true;
   roof.receiveShadow = true;
+
+  // Exterior wall-mounted AC condenser unit + corner rain downspout (1 merged metal mesh per house)
+  const extDetailMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    map: metalTex,
+    roughness: 0.56,
+    metalness: 0.42
+  });
+  const totalH = NUM_FLOORS * FLOOR_HEIGHT;
+  const acSide = houseIndex % 2 === 0 ? -1 : 1;
+  const extDetailGeom = mergeBoxPieces([
+    // Vertical rain downspout pipe along front-left corner
+    { x: -4.16, y: -totalH * 0.5 - 0.10, z: 2.94, w: 0.10, h: totalH - 0.1, d: 0.10 },
+    // Pipe mounting brackets
+    { x: -4.12, y: -totalH * 0.22, z: 2.91, w: 0.14, h: 0.05, d: 0.14 },
+    { x: -4.12, y: -totalH * 0.58, z: 2.91, w: 0.14, h: 0.05, d: 0.14 },
+    { x: -4.12, y: -totalH * 0.86, z: 2.91, w: 0.14, h: 0.05, d: 0.14 },
+    // Wall-mounted AC condenser unit on 2nd-floor exterior + steel L-brackets
+    { x: acSide * 4.32, y: -FLOOR_HEIGHT * 1.48, z: 1.05, w: 0.36, h: 0.54, d: 0.74 },
+    { x: acSide * 4.24, y: -FLOOR_HEIGHT * 1.48 - 0.30, z: 0.78, w: 0.34, h: 0.05, d: 0.05 },
+    { x: acSide * 4.24, y: -FLOOR_HEIGHT * 1.48 - 0.30, z: 1.32, w: 0.34, h: 0.05, d: 0.05 }
+  ]);
+  const extDetailMesh = new THREE.Mesh(extDetailGeom, extDetailMat);
+  extDetailMesh.castShadow = true;
+  extDetailMesh.receiveShadow = true;
+  extDetailMesh.userData.noRaycast = true;
+  roof.add(extDetailMesh);
 
   if (theme.roofFeature === 'chimney') {
     const chimneyMat = new THREE.MeshStandardMaterial({ color: 0x6b3a2e, roughness: 0.92 });

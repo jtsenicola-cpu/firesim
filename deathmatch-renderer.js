@@ -778,6 +778,16 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
   }
 
   rig.groundRing.visible = fighter.grounded && fighter.state !== 'ko';
+  if (rig.contactShadow && rig.contactShadowMat) {
+    const inVeh = fighter.vehicleId != null || fighter.state === 'driving';
+    rig.contactShadow.visible = !inVeh && fighter.state !== 'ko';
+    if (rig.contactShadow.visible) {
+      const airLift = fighter.grounded ? 0 : Math.min(1.0, Math.abs(fighter.vy || 0) * 0.08 + 0.25);
+      const s = 1.0 + airLift * 0.35;
+      rig.contactShadow.scale.set(s, 1, s);
+      rig.contactShadowMat.opacity = fighter.grounded ? 0.68 : Math.max(0.18, 0.55 - airLift * 0.35);
+    }
+  }
   if (rig.ringMat) {
     if (fighter.isPlayer) {
       const pulse = 1.18 + Math.sin(elapsed * 6.5) * 0.08;
@@ -859,6 +869,7 @@ export function updateFighterRig(rig, fighter, elapsed, shellPool = null) {
     );
     if (st === 'driving') {
       rig.groundRing.visible = false;
+      if (rig.contactShadow) rig.contactShadow.visible = false;
     }
 
     // Position weapon & held-prop anchors in character root space

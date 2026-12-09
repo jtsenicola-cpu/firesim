@@ -503,6 +503,115 @@ export function buildNeighborhoodEnvironment(scene, terrainSystem, {
   puddleInst.instanceMatrix.needsUpdate = true;
   scene.add(puddleInst);
 
+  // Street Decals: 3 Zebra Crosswalks, Cast-Iron Manhole/Storm Grates, and Weathered Tire/Oil Patches (3 instanced draw calls)
+  const cwBarGeom = new THREE.PlaneGeometry(1.75, 0.42);
+  cwBarGeom.rotateX(-Math.PI / 2);
+  const cwBarMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    roughness: 0.90,
+    metalness: 0.0,
+    transparent: true,
+    opacity: 0.82,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1
+  });
+  const crosswalkXs = [centerX - 18.5, centerX + 5.3, centerX + 29.0];
+  const barsPerCw = 6;
+  const cwInst = new THREE.InstancedMesh(cwBarGeom, cwBarMat, crosswalkXs.length * barsPerCw);
+  cwInst.receiveShadow = true;
+  cwInst.userData.noRaycast = true;
+  let cwIdx = 0;
+  for (let cwi = 0; cwi < crosswalkXs.length; cwi++) {
+    const cx = crosswalkXs[cwi];
+    const cz = getRoadCenterZ(cx);
+    const slopeZ = getRoadCenterZ(cx + 0.5) - getRoadCenterZ(cx - 0.5);
+    const yaw = -Math.atan2(slopeZ, 1.0);
+    for (let bi = 0; bi < barsPerCw; bi++) {
+      const zOff = (bi - (barsPerCw - 1) * 0.5) * 1.05;
+      const py = -0.155 + terrainSystem.getBaseElevationAt(cx, cz + zOff);
+      _envPos.set(cx, py, cz + zOff);
+      _envQuat.setFromAxisAngle(_yAxis, yaw);
+      _envScale.set(1, 1, 1);
+      _envMat4.compose(_envPos, _envQuat, _envScale);
+      cwInst.setMatrixAt(cwIdx++, _envMat4);
+    }
+  }
+  cwInst.instanceMatrix.needsUpdate = true;
+  scene.add(cwInst);
+
+  // Cast-iron manhole covers & curb storm drains along the boulevard
+  const manholeGeom = new THREE.CylinderGeometry(0.42, 0.44, 0.025, 16);
+  const manholeMat = new THREE.MeshStandardMaterial({
+    color: 0x2c333d,
+    roughness: 0.58,
+    metalness: 0.72
+  });
+  const manholeCount = 14;
+  const manholeInst = new THREE.InstancedMesh(manholeGeom, manholeMat, manholeCount);
+  manholeInst.receiveShadow = true;
+  manholeInst.userData.noRaycast = true;
+  for (let i = 0; i < manholeCount; i++) {
+    const mx = centerX - 48 + i * 7.6;
+    const isCurbGrate = i % 2 === 1;
+    const zOff = isCurbGrate ? (i % 4 === 1 ? -3.18 : 3.18) : (i % 4 === 0 ? -0.85 : 0.95);
+    const mz = getRoadCenterZ(mx) + zOff;
+    const my = -0.157 + terrainSystem.getBaseElevationAt(mx, mz);
+    _envPos.set(mx, my, mz);
+    _envQuat.setFromAxisAngle(_yAxis, i * 0.7);
+    _envScale.set(isCurbGrate ? 1.15 : 1.0, 1, isCurbGrate ? 0.65 : 1.0);
+    _envMat4.compose(_envPos, _envQuat, _envScale);
+    manholeInst.setMatrixAt(i, _envMat4);
+  }
+  manholeInst.instanceMatrix.needsUpdate = true;
+  scene.add(manholeInst);
+
+  // Worn asphalt tire skidmarks & dark oil/grime lane patches
+  const wearCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  let wearTex = null;
+  if (wearCanvas) {
+    wearCanvas.width = 64;
+    wearCanvas.height = 64;
+    const wctx = wearCanvas.getContext('2d');
+    const wg = wctx.createRadialGradient(32, 32, 3, 32, 32, 31);
+    wg.addColorStop(0.0, 'rgba(10, 12, 16, 0.48)');
+    wg.addColorStop(0.55, 'rgba(14, 16, 20, 0.24)');
+    wg.addColorStop(1.0, 'rgba(14, 16, 20, 0.0)');
+    wctx.fillStyle = wg;
+    wctx.fillRect(0, 0, 64, 64);
+    wearTex = new THREE.CanvasTexture(wearCanvas);
+  }
+  const wearGeom = new THREE.PlaneGeometry(1.0, 1.0);
+  wearGeom.rotateX(-Math.PI / 2);
+  const wearMat = new THREE.MeshBasicMaterial({
+    map: wearTex,
+    color: 0x0b0e13,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1
+  });
+  const wearCount = 18;
+  const wearInst = new THREE.InstancedMesh(wearGeom, wearMat, wearCount);
+  wearInst.userData.noRaycast = true;
+  for (let i = 0; i < wearCount; i++) {
+    const wx = centerX - 54 + i * 6.4 + Math.cos(i * 1.9) * 1.2;
+    const laneZ = (i % 2 === 0 ? -1.75 : 1.75) + Math.sin(i * 2.7) * 0.45;
+    const wz = getRoadCenterZ(wx) + laneZ;
+    const slopeZ = getRoadCenterZ(wx + 0.5) - getRoadCenterZ(wx - 0.5);
+    const yaw = -Math.atan2(slopeZ, 1.0);
+    const wy = -0.156 + terrainSystem.getBaseElevationAt(wx, wz);
+    const isSkid = i % 3 !== 0;
+    _envPos.set(wx, wy, wz);
+    _envQuat.setFromAxisAngle(_yAxis, yaw + (isSkid ? 0 : i * 0.8));
+    _envScale.set(isSkid ? (3.2 + (i % 3) * 1.1) : (1.4 + (i % 2) * 0.6), 1, isSkid ? 0.34 : 1.15);
+    _envMat4.compose(_envPos, _envQuat, _envScale);
+    wearInst.setMatrixAt(i, _envMat4);
+  }
+  wearInst.instanceMatrix.needsUpdate = true;
+  scene.add(wearInst);
+
   // Distant rolling mountain ridge framing the horizon in Unreal Photoreal mode
   const horizonGroup = new THREE.Group();
   horizonGroup.visible = false;

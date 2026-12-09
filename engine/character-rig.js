@@ -14,6 +14,25 @@ import * as THREE from 'three';
 import { applySplatoonStyleToObject } from './shaders.js';
 
 let _sharedAssets = null;
+let _sharedContactShadowTex = null;
+
+function getSharedContactShadowTexture() {
+  if (_sharedContactShadowTex) return _sharedContactShadowTex;
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+  grad.addColorStop(0.0, 'rgba(8, 12, 20, 0.72)');
+  grad.addColorStop(0.48, 'rgba(8, 12, 20, 0.42)');
+  grad.addColorStop(0.82, 'rgba(8, 12, 20, 0.12)');
+  grad.addColorStop(1.0, 'rgba(8, 12, 20, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  _sharedContactShadowTex = new THREE.CanvasTexture(c);
+  return _sharedContactShadowTex;
+}
 
 function createCanvasTexture(size, drawFn, repeatX = 1, repeatY = 1) {
   if (typeof document === 'undefined') {
@@ -337,6 +356,24 @@ export function createSculptedFighterRig(fighter) {
   });
 
   // Ground indicator ring (crisp team aura under feet)
+  // Ground team/accent ring + grounded soft contact shadow blob (anchors boots cleanly to asphalt/grass)
+  const contactShadowGeom = new THREE.CircleGeometry(0.62, 18);
+  contactShadowGeom.rotateX(-Math.PI / 2);
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    map: getSharedContactShadowTexture(),
+    color: 0x05080f,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1
+  });
+  const contactShadow = new THREE.Mesh(contactShadowGeom, contactShadowMat);
+  contactShadow.position.y = 0.024;
+  contactShadow.userData.noRaycast = true;
+  root.add(contactShadow);
+
   const ringGeom = new THREE.RingGeometry(0.44, 0.60, 28);
   ringGeom.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
@@ -592,7 +629,7 @@ export function createSculptedFighterRig(fighter) {
   muzzleFlashGroup.position.set(0, 0.04, 0.78);
   weaponAnchor.add(muzzleFlashGroup);
 
-  const noShadowSet = new Set([groundRing, flashA, flashB, visor, brow, chestCore, buckle, antennaMesh]);
+  const noShadowSet = new Set([groundRing, contactShadow, flashA, flashB, visor, brow, chestCore, buckle, antennaMesh]);
   root.traverse((c) => {
     if (c.isMesh && !noShadowSet.has(c)) {
       c.castShadow = true;
@@ -621,6 +658,8 @@ export function createSculptedFighterRig(fighter) {
     weaponKey: null,
     groundRing,
     ringMat,
+    contactShadow,
+    contactShadowMat,
     baseAccentHex: fighter.accentHex,
     primaryMat,
     accentMat,
