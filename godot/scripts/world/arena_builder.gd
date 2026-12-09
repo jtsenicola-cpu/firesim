@@ -30,14 +30,27 @@ func _ready() -> void:
 
 func _check_cli_screenshot() -> void:
 	var out_path := ""
+	var test_ragdoll := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
-			break
+		elif arg == "--test-ragdoll":
+			test_ragdoll = true
 	if out_path == "":
 		return
-	for _i in range(18):
+	for _i in range(10):
 		await get_tree().process_frame
+	if test_ragdoll and WorldSim.fighters.size() >= 2:
+		var victim: FighterController = WorldSim.fighters[1] as FighterController
+		if victim != null:
+			victim.global_position = Vector3(1.2, 0.15, 7.2)
+			victim.spawn_protection = 0.0
+			victim.take_damage(200.0, _player, Vector3.ZERO, "Assault Rifle", victim.global_position + Vector3(0.0, 1.35, 0.0), Vector3(0.0, 12.0, -68.0))
+		for _j in range(36):
+			await get_tree().process_frame
+	else:
+		for _i in range(8):
+			await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	if img != null:

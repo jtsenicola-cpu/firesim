@@ -1,22 +1,24 @@
 class_name EuphoriaRagdoll
 extends Node
-## Euphoria-style Active Ragdoll for soldier.glb using Godot 4's PhysicalBoneSimulator3D.
-## Combines 12 anatomically constrained PhysicalBone3D limbs with decaying PD muscle-spring torques
-## (reactive protective curl/brace during the first 0.95s, then natural limp relaxation over terrain).
+## Stable Euphoria-style Active Ragdoll for soldier.glb using Godot 4's PhysicalBoneSimulator3D.
+## - Unbroken anatomical bone chain (including Neck_7) aligned to true bone rest segments (zero mesh stretching)
+## - World-only collision mask (zero self-collision explosions)
+## - Mass-proportional impact impulses + high angular damping + gentle decaying Euphoria brace curl
 
 const BONE_SPECS := [
-	{ "name": "Hips_16",   "radius": 0.14, "height": 0.28, "mass": 14.0, "joint": "none" },
-	{ "name": "Spine_9",   "radius": 0.13, "height": 0.24, "mass": 10.0, "joint": "cone", "swing": 32.0, "twist": 24.0 },
-	{ "name": "Chest_8",   "radius": 0.15, "height": 0.30, "mass": 14.0, "joint": "cone", "swing": 30.0, "twist": 26.0 },
-	{ "name": "Head_6",    "radius": 0.11, "height": 0.24, "mass": 4.8,  "joint": "cone", "swing": 42.0, "twist": 40.0 },
-	{ "name": "ArmL_2",    "radius": 0.065, "height": 0.28, "mass": 3.2, "joint": "cone", "swing": 72.0, "twist": 45.0 },
-	{ "name": "ForeL_1",   "radius": 0.055, "height": 0.26, "mass": 2.2, "joint": "cone", "swing": 65.0, "twist": 20.0 },
-	{ "name": "ArmR_5",    "radius": 0.065, "height": 0.28, "mass": 3.2, "joint": "cone", "swing": 72.0, "twist": 45.0 },
-	{ "name": "ForeR_4",   "radius": 0.055, "height": 0.26, "mass": 2.2, "joint": "cone", "swing": 65.0, "twist": 20.0 },
-	{ "name": "ThighL_12", "radius": 0.085, "height": 0.40, "mass": 7.5, "joint": "cone", "swing": 65.0, "twist": 25.0 },
-	{ "name": "ShinL_11",  "radius": 0.068, "height": 0.38, "mass": 4.5, "joint": "cone", "swing": 62.0, "twist": 14.0 },
-	{ "name": "ThighR_15", "radius": 0.085, "height": 0.40, "mass": 7.5, "joint": "cone", "swing": 65.0, "twist": 25.0 },
-	{ "name": "ShinR_14",  "radius": 0.068, "height": 0.38, "mass": 4.5, "joint": "cone", "swing": 62.0, "twist": 14.0 },
+	{ "name": "Hips_16",   "child": "Spine_9",   "radius": 0.13, "len": 0.22, "mass": 16.0, "joint": "none" },
+	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.12, "len": 0.22, "mass": 12.0, "joint": "pin" },
+	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.14, "len": 0.28, "mass": 16.0, "joint": "pin" },
+	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.06, "len": 0.12, "mass": 2.5,  "joint": "pin" },
+	{ "name": "Head_6",    "child": "",          "radius": 0.10, "len": 0.20, "mass": 4.8,  "joint": "pin" },
+	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.055,"len": 0.26, "mass": 3.2,  "joint": "pin" },
+	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.048,"len": 0.24, "mass": 2.2,  "joint": "pin" },
+	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.055,"len": 0.26, "mass": 3.2,  "joint": "pin" },
+	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.048,"len": 0.24, "mass": 2.2,  "joint": "pin" },
+	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.075,"len": 0.38, "mass": 8.0,  "joint": "pin" },
+	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.060,"len": 0.36, "mass": 4.8,  "joint": "pin" },
+	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.075,"len": 0.38, "mass": 8.0,  "joint": "pin" },
+	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.060,"len": 0.36, "mass": 4.8,  "joint": "pin" },
 ]
 
 var is_active: bool = false
@@ -24,9 +26,7 @@ var muscle_strength: float = 0.0
 var _skeleton: Skeleton3D = null
 var _simulator: PhysicalBoneSimulator3D = null
 var _phys_bones: Dictionary = {} ## bone_name -> PhysicalBone3D
-var _target_local_rot: Dictionary = {} ## bone_name -> Quaternion (protective Euphoria curl pose)
 var _elapsed: float = 0.0
-var _rng_curl: float = 1.0
 
 func setup(skeleton: Skeleton3D) -> bool:
 	if skeleton == null:
@@ -41,54 +41,55 @@ func setup(skeleton: Skeleton3D) -> bool:
 		var bone_idx := _skeleton.find_bone(bname)
 		if bone_idx < 0:
 			continue
+
 		var pb := PhysicalBone3D.new()
 		pb.name = "Phys_" + bname
 		pb.bone_name = bname
 		pb.mass = float(spec["mass"])
-		pb.friction = 0.78
-		pb.bounce = 0.08
-		pb.linear_damp = 0.65
-		pb.angular_damp = 1.85
+		pb.friction = 0.85
+		pb.bounce = 0.04
+		pb.linear_damp = 1.35
+		pb.angular_damp = 4.8
 		pb.collision_layer = 8
-		pb.collision_mask = 1 # Collides cleanly with ground, sidewalks, stairs & walls
+		pb.collision_mask = 1 # World only — never self-collide between limbs!
 
-		# Position capsule along the bone toward its first child (or default length)
+		# Align body_offset along the bone's actual rest segment toward its child bone
+		var seg_len: float = float(spec["len"])
+		var child_name: String = spec["child"]
+		var bone_rest := _skeleton.get_bone_global_rest(bone_idx)
+		var local_dir := Vector3.UP
+		if child_name != "":
+			var cidx := _skeleton.find_bone(child_name)
+			if cidx >= 0:
+				var child_rest := _skeleton.get_bone_global_rest(cidx)
+				var delta_local := bone_rest.affine_inverse() * child_rest.origin
+				if delta_local.length() > 0.04:
+					seg_len = clampf(delta_local.length(), 0.12, 0.44)
+					local_dir = delta_local.normalized()
+
+		# CapsuleMesh/Shape extends along local Y; orient Y along local_dir and center at mid-segment
+		var rot_q := Quaternion(Vector3.UP, local_dir)
+		pb.body_offset = Transform3D(Basis(rot_q), local_dir * (seg_len * 0.5))
+		pb.joint_offset = Transform3D.IDENTITY
+
 		var col := CollisionShape3D.new()
 		var cap := CapsuleShape3D.new()
 		cap.radius = float(spec["radius"])
-		cap.height = float(spec["height"])
+		cap.height = maxf(seg_len, float(spec["radius"]) * 2.1)
 		col.shape = cap
 		pb.add_child(col)
 
-		var jtype: String = spec["joint"]
-		if jtype == "cone":
-			pb.joint_type = PhysicalBone3D.JOINT_TYPE_CONE
-			pb.set("joint_constraints/swing_span", float(spec["swing"]))
-			pb.set("joint_constraints/twist_span", float(spec["twist"]))
-			pb.set("joint_constraints/bias", 0.35)
-			pb.set("joint_constraints/softness", 0.75)
-			pb.set("joint_constraints/relaxation", 0.85)
+		if String(spec["joint"]) == "pin":
+			pb.joint_type = PhysicalBone3D.JOINT_TYPE_PIN
+			pb.set("joint_constraints/bias", 0.3)
+			pb.set("joint_constraints/damping", 1.2)
+			pb.set("joint_constraints/impulse_clamp", 12.0)
 
 		_simulator.add_child(pb)
 		_phys_bones[bname] = pb
 
-	_build_protective_pose_targets()
 	_simulator.active = false
 	return _phys_bones.size() > 0
-
-func _build_protective_pose_targets() -> void:
-	# Subtle reactive brace pose: arms tuck inward toward chest/face, torso curls slightly, knees flex
-	_target_local_rot["Spine_9"] = Quaternion.from_euler(Vector3(0.28, 0.0, 0.0))
-	_target_local_rot["Chest_8"] = Quaternion.from_euler(Vector3(0.32, 0.0, 0.0))
-	_target_local_rot["Head_6"] = Quaternion.from_euler(Vector3(0.35, 0.0, 0.0))
-	_target_local_rot["ArmL_2"] = Quaternion.from_euler(Vector3(0.55, 0.35, -0.45))
-	_target_local_rot["ForeL_1"] = Quaternion.from_euler(Vector3(0.85, 0.0, 0.0))
-	_target_local_rot["ArmR_5"] = Quaternion.from_euler(Vector3(0.55, -0.35, 0.45))
-	_target_local_rot["ForeR_4"] = Quaternion.from_euler(Vector3(0.85, 0.0, 0.0))
-	_target_local_rot["ThighL_12"] = Quaternion.from_euler(Vector3(-0.32, 0.0, 0.08))
-	_target_local_rot["ShinL_11"] = Quaternion.from_euler(Vector3(0.55, 0.0, 0.0))
-	_target_local_rot["ThighR_15"] = Quaternion.from_euler(Vector3(-0.28, 0.0, -0.08))
-	_target_local_rot["ShinR_14"] = Quaternion.from_euler(Vector3(0.48, 0.0, 0.0))
 
 func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3) -> void:
 	if _simulator == null or _phys_bones.is_empty():
@@ -96,31 +97,37 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 	is_active = true
 	_elapsed = 0.0
 	muscle_strength = 1.0
-	_rng_curl = -1.0 if randf() < 0.5 else 1.0
 
 	_simulator.active = true
 	_simulator.physical_bones_start_simulation()
 
-	# Find the bone closest to the impact point for localized Euphoria hit reaction!
+	# Find the closest bone for subtle localized hit reaction
 	var closest_pb: PhysicalBone3D = null
 	var closest_dist: float = 999.0
+	var base_vel := initial_vel.limit_length(7.5)
 	for pb in _phys_bones.values():
 		var p: PhysicalBone3D = pb
-		p.linear_velocity = initial_vel * 0.75
-		p.angular_velocity = Vector3(randf_range(-1.8, 1.8), randf_range(-2.2, 2.2), randf_range(-1.8, 1.8))
+		p.linear_velocity = base_vel * 0.65
+		p.angular_velocity = Vector3.ZERO
 		var d: float = p.global_position.distance_to(hit_world_pos)
 		if d < closest_dist:
 			closest_dist = d
 			closest_pb = p
 
-	# Apply strong localized impulse to the struck limb/torso + broader momentum to chest & hips
-	var clamped_imp := hit_impulse.limit_length(160.0)
+	# Convert raw impulse into a realistic, mass-scaled velocity kick (never tears limbs apart!)
+	var kick_dir := hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.2, 1.0)
+	var kick_speed := clampf(hit_impulse.length() * 0.085, 2.2, 8.5)
+	var whole_kick := kick_dir * (kick_speed * 0.55) + Vector3.UP * clampf(kick_speed * 0.22, 0.6, 2.2)
+
+	for pb in _phys_bones.values():
+		var p: PhysicalBone3D = pb
+		p.linear_velocity += whole_kick
+
+	# Extra localized stagger on struck bone & chest so head/torso folds naturally around the shot
 	if closest_pb != null:
-		closest_pb.apply_central_impulse(clamped_imp * 0.85)
+		closest_pb.linear_velocity += kick_dir * (kick_speed * 0.45)
 	if _phys_bones.has("Chest_8"):
-		(_phys_bones["Chest_8"] as PhysicalBone3D).apply_central_impulse(clamped_imp * 0.45 + Vector3.UP * 14.0)
-	if _phys_bones.has("Hips_16"):
-		(_phys_bones["Hips_16"] as PhysicalBone3D).apply_central_impulse(clamped_imp * 0.35)
+		(_phys_bones["Chest_8"] as PhysicalBone3D).linear_velocity += kick_dir * (kick_speed * 0.25)
 
 func deactivate() -> void:
 	if _simulator == null:
@@ -134,34 +141,15 @@ func _physics_process(delta: float) -> void:
 	if not is_active or _skeleton == null or _phys_bones.is_empty():
 		return
 	_elapsed += delta
-	# Euphoria muscle stiffness decays smoothly from active bracing (1.0) -> limp ragdoll (0.0) over 0.95s
-	muscle_strength = maxf(0.0, 1.0 - (_elapsed / 0.95))
-	if muscle_strength <= 0.01:
-		return
+	muscle_strength = maxf(0.0, 1.0 - (_elapsed / 0.65))
 
-	# Apply gentle PD reactive muscle torques so arms/head/torso curl & brace realistically during the fall
-	var hips_pb: PhysicalBone3D = _phys_bones.get("Hips_16", null)
-	if hips_pb == null:
-		return
-	var hips_basis := hips_pb.global_transform.basis.orthonormalized()
-
-	for bname in _target_local_rot.keys():
-		var pb: PhysicalBone3D = _phys_bones.get(bname, null)
-		if pb == null:
-			continue
-		var target_q: Quaternion = _target_local_rot[bname]
-		var desired_basis := hips_basis * Basis(target_q)
-		var cur_basis := pb.global_transform.basis.orthonormalized()
-		var rot_diff := (desired_basis * cur_basis.inverse()).get_rotation_quaternion()
-		var axis := rot_diff.get_axis()
-		var angle := rot_diff.get_angle()
-		if angle > PI:
-			angle -= TAU
-		if axis.is_normalized() and absf(angle) > 0.02:
-			var stiffness := 16.0 * muscle_strength
-			var damping := 3.2 * muscle_strength
-			var ang_accel := (axis * (angle * stiffness) - pb.angular_velocity * damping).limit_length(32.0)
-			pb.angular_velocity += ang_accel * delta
-			# Subtle reactive arm reach / stagger curl during first 0.45s
-			if _elapsed < 0.45 and (bname == "ForeL_1" or bname == "ForeR_4"):
-				pb.linear_velocity += (Vector3.UP * (5.5 * muscle_strength) + hips_basis.z * (-4.0 * _rng_curl * muscle_strength)) * delta
+	# Hard velocity clamps + gentle Euphoria settling damping so limbs NEVER flail or stretch
+	for pb in _phys_bones.values():
+		var p: PhysicalBone3D = pb
+		if p.angular_velocity.length_squared() > 36.0:
+			p.angular_velocity = p.angular_velocity.limit_length(6.0)
+		if p.linear_velocity.length_squared() > 169.0:
+			p.linear_velocity = p.linear_velocity.limit_length(13.0)
+		# Gentle reactive arm/head damping during the initial 0.65s collapse
+		if muscle_strength > 0.02:
+			p.angular_velocity *= exp(-3.5 * muscle_strength * delta)
