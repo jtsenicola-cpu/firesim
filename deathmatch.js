@@ -108,6 +108,32 @@ export function isInsideHouseFootprint(x, z, pad = 0.75) {
   return false;
 }
 
+export function getHouseIndexAt(x, z, pad = 0.08) {
+  for (let i = 0; i < HOUSE_FOOTPRINTS.length; i++) {
+    const b = HOUSE_FOOTPRINTS[i];
+    if (x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad) {
+      return HOUSE_CONFIGS[i].index;
+    }
+  }
+  return null;
+}
+
+export function getHouseDoorWaypoint(houseIndex, side = 'outside') {
+  const h = HOUSE_CONFIGS.find((cfg) => cfg.index === houseIndex);
+  if (!h) return null;
+  const b = computeHouseBounds(h.offsetX, h.offsetZ);
+  const doorX = h.offsetX + 3.075;
+  const doorZ = b.maxZ;
+  return {
+    houseIndex: h.index,
+    houseName: h.name,
+    doorX,
+    doorZ,
+    x: doorX,
+    z: side === 'inside' ? b.maxZ - 0.95 : b.maxZ + 1.05
+  };
+}
+
 // Scattered open-ground weapon spawn locations across all quadrants of the 4x Filipino town map
 // (all kept cleanly outside core houses, town buildings, and solid street vehicles/walls)
 export const WEAPON_SPAWN_POINTS = Object.freeze([
@@ -2306,8 +2332,9 @@ export function computeObstacleAvoidanceSteering(fighter, dirX, dirZ, env = {}, 
     return false;
   };
 
-  const lookNear = 1.15;
-  const lookFar = 2.25;
+  const insideRoom = fighter.insideHouseIndex != null;
+  const lookNear = insideRoom ? 0.56 : 1.15;
+  const lookFar = insideRoom ? 1.16 : 2.25;
   const blockedAhead =
     isProbeBlocked(fighter.x + ux * lookNear, fighter.z + uz * lookNear) ||
     isProbeBlocked(fighter.x + ux * lookFar, fighter.z + uz * lookFar);
@@ -2317,7 +2344,9 @@ export function computeObstacleAvoidanceSteering(fighter, dirX, dirZ, env = {}, 
   }
 
   // Test left & right angled steering rays to find the clearest corner path
-  const angles = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.1, -2.1];
+  const angles = insideRoom
+    ? [0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.85, -1.85, 2.4, -2.4, Math.PI]
+    : [0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.1, -2.1];
   const baseAng = Math.atan2(ux, uz);
   // Prefer fighter's strafeSign side first for consistent non-oscillating corner navigation
   const ordered = fighter.strafeSign >= 0
@@ -2333,6 +2362,18 @@ export function computeObstacleAvoidanceSteering(fighter, dirX, dirZ, env = {}, 
       !isProbeBlocked(fighter.x + cx * lookFar, fighter.z + cz * lookFar)
     ) {
       return { x: cx, z: cz, deflected: true };
+    }
+  }
+
+  // Tight interior fallback: accept any ray clear at near distance before sliding
+  if (insideRoom) {
+    for (let i = 0; i < ordered.length; i++) {
+      const ang = baseAng + ordered[i];
+      const cx = Math.sin(ang);
+      const cz = Math.cos(ang);
+      if (!isProbeBlocked(fighter.x + cx * lookNear, fighter.z + cz * lookNear)) {
+        return { x: cx, z: cz, deflected: true };
+      }
     }
   }
 
@@ -3563,7 +3604,8 @@ function launchWeaponProjectile(match, fighter, opp, w, spec, nx, ny, nz, sdx, s
 
 function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, events) {
   const speed = Math.hypot(fighter.vx, fighter.vy, fighter.vz);
-  const isHighSpeed = fighter.state === 'airborne' || (!fighter.isPlayer && fighter.state === 'dash' && speed > 6.5);
+  // Only genuinely launched airborne bodies can slam into walls/windows; melee dashes never batter through masonry
+  const isHighSpeed = fighter.state === 'airborne';
   const attacker = fighter.launchedById != null ? match.fighters[fighter.launchedById] : fallbackOpp;
 
   // 1. Glass window collisions
@@ -3621,15 +3663,21 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     if (Math.abs(dx) >= halfW || Math.abs(dz) >= halfD) continue;
 
     if (isHighSpeed && speed > 5.8 && fighter.wallImpactCooldown <= 0) {
-      fighter.wallImpactCooldown = 0.28;
-      const wallDmg = clamp(0.42 + (speed - 5.8) * 0.095, 0.45, 1.35);
+      fighter.wallImpactCooldown = 0.32;
+      const wallDmg = match.meleeOnly
+        ? clamp(0.04 + (speed - 5.8) * 0.012, 0.04, 0.12)
+        : clamp(0.08 + (speed - 5.8) * 0.020, 0.08, 0.22);
       const willBreach = wallDmg >= (b.hp ?? 1.0);
       const inv = 1 / (speed || 1);
-      match.stats.totalWallSmashes++;
+      if (willBreach) {
+        match.stats.totalWallSmashes++;
+        if (attacker && attacker.id !== fighter.id) {
+          attacker.wallsSmashed++;
+        }
+      }
       match.stats.totalEnvHits++;
       if (attacker && attacker.id !== fighter.id) {
         attacker.envHitsLanded++;
-        attacker.wallsSmashed++;
       }
       events.push({
         type: 'wall_smash',
@@ -3642,7 +3690,8 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
         dirY: fighter.vy * inv,
         dirZ: fighter.vz * inv,
         speed,
-        damage: wallDmg
+        damage: wallDmg,
+        subtle: !willBreach && wallDmg < 0.25
       });
       applyDamage(match, fighter, attacker, clamp(7 + speed * 0.72, 8, 19), events, 'Wall Smash');
       setCommentary(
@@ -3711,10 +3760,15 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     const penX = halfW - Math.abs(dx);
     const penZ = halfD - Math.abs(dz);
     if (isHighSpeed && speed > 5.8 && fighter.wallImpactCooldown <= 0) {
-      fighter.wallImpactCooldown = 0.3;
+      fighter.wallImpactCooldown = 0.32;
       match.stats.totalEnvHits++;
       if (attacker && attacker.id !== fighter.id) attacker.envHitsLanded++;
-      const slamDmg = clamp(0.42 + (speed - 5.8) * 0.11, 0.45, 1.35);
+      const isLightPropCover = (ob.maxHp ?? ob.hp ?? 1.0) <= 1.25 || ob.kind === 'prop' || /cart|stall|kiosk|stand|booth|bench|table/i.test(ob.name || '');
+      const slamDmg = isLightPropCover
+        ? clamp(0.65 + (speed - 5.8) * 0.10, 0.65, 1.35)
+        : (match.meleeOnly
+          ? clamp(0.04 + (speed - 5.8) * 0.012, 0.04, 0.12)
+          : clamp(0.08 + (speed - 5.8) * 0.020, 0.08, 0.20));
       let broke = false;
       if (ob.destructible !== false) {
         if (!Object.isFrozen(ob)) {
@@ -4219,7 +4273,8 @@ function stepProjectiles(match, dt, env, events) {
             dirY: proj.vy * inv,
             dirZ: proj.vz * inv,
             speed: spd,
-            damage: proj.explosive ? 1.0 : 0.45
+            damage: proj.explosive ? 1.0 : 0.10,
+            subtle: !proj.explosive
           });
           break;
         }
@@ -4242,7 +4297,7 @@ function stepProjectiles(match, dt, env, events) {
         ) {
           impacted = true;
           if (ob.destructible !== false) {
-            const dmg = proj.explosive ? 1.15 : 0.48;
+            const dmg = proj.explosive ? 1.15 : 0.12;
             let broke = false;
             if (!Object.isFrozen(ob)) {
               const curHp = ob.hp ?? ob.maxHp ?? 1.0;
@@ -6259,6 +6314,9 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     f.slideCooldown = Math.max(0, (f.slideCooldown || 0) - dt);
     f.vaultCooldown = Math.max(0, (f.vaultCooldown || 0) - dt);
     f.doorCooldown = Math.max(0, (f.doorCooldown || 0) - dt);
+    if (f.state !== 'door_traverse') {
+      f.insideHouseIndex = (f.y ?? 0) <= 2.3 ? getHouseIndexAt(f.x, f.z, 0.12) : null;
+    }
     f.inCover = false;
     f.crouching = f.state === 'sliding';
     f.stamina = Math.min(f.maxStamina, f.stamina + 14.5 * dt);
@@ -6283,22 +6341,25 @@ export function stepDeathmatch(match, rawDt, env = {}) {
     } else {
       // AI House Door Interaction: open & enter houses for cover/chasing, or exit when target is outside / house is burning!
       if (f.grounded && f.doorCooldown <= 0 && !f.heldProp && !f.gravityHeld && !f.firingWeapon && f.vehicleId == null && f.state !== 'ko' && f.state !== 'grabbed' && f.state !== 'grappling') {
-        const aiDoor = findNearbyHouseDoor(f, 1.9);
-        if (aiDoor && aiDoor.dist <= 1.9) {
-          const wantEnter = aiDoor.kind === 'house_enter' && (
-            (opp && opp.insideHouseIndex === aiDoor.houseIndex) ||
-            f.underFireTimer > 0.25 ||
-            f.hp < 70 ||
-            f.state === 'seek_cover'
-          );
-          const wantExit = aiDoor.kind === 'house_exit' && (
-            f.inFire ||
-            f.burnTimer > 0.25 ||
-            (opp && opp.insideHouseIndex !== aiDoor.houseIndex)
-          );
-          if (wantEnter || wantExit) {
-            startHouseDoorTraverse(f, aiDoor, env, events);
-            continue;
+        const aiDoor = findNearbyHouseDoor(f, 2.2);
+        if (aiDoor) {
+          const maxDoorTriggerDist = aiDoor.kind === 'house_exit' ? 2.5 : 1.9;
+          if (aiDoor.dist <= maxDoorTriggerDist) {
+            const oppDistNow = opp ? dist2D(f.x, f.z, opp.x, opp.z) : 99;
+            const wantEnter = aiDoor.kind === 'house_enter' && !f.inFire && (
+              (opp && opp.insideHouseIndex === aiDoor.houseIndex) ||
+              (f.underFireTimer > 0.4 && f.hp < 60 && oppDistNow > 6.5 && (!opp || opp.insideHouseIndex == null))
+            );
+            const wantExit = aiDoor.kind === 'house_exit' && (
+              f.inFire ||
+              f.burnTimer > 0.25 ||
+              (opp && opp.insideHouseIndex !== aiDoor.houseIndex)
+            );
+            if (wantEnter || wantExit) {
+              startHouseDoorTraverse(f, aiDoor, env, events);
+              if (wantExit) f.doorCooldown = 2.1;
+              continue;
+            }
           }
         }
       }
@@ -6472,7 +6533,10 @@ export function stepDeathmatch(match, rawDt, env = {}) {
       }
     } else if (f.state === 'seek_cover') {
       const cs = f.coverSpot;
-      if (!cs || f.inFire || horizDist < 2.3 || f.stateTimer > 3.6) {
+      const crossHouseCover = Boolean(
+        cs && f.insideHouseIndex != null && getHouseIndexAt(cs.x, cs.z, 0.2) !== f.insideHouseIndex
+      );
+      if (!cs || crossHouseCover || f.inFire || horizDist < 2.3 || f.stateTimer > 3.6) {
         f.state = 'approach';
         f.stateTimer = 0;
         f.repositionCooldown = 1.4;
@@ -7539,6 +7603,34 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         const desiredSpeed = horizDist > 12.0 ? 7.4 : (horizDist > 5.0 ? 6.1 : 5.0);
         let moveX = dirToOppX * closeFactor + perpX * strafeFactor;
         let moveZ = dirToOppZ * closeFactor + perpZ * strafeFactor;
+        let doorNavLabel = null;
+
+        // Doorway routing: when separated from opponent by a house wall (or burning indoors), navigate directly to the house's front door!
+        if (f.insideHouseIndex != null && (f.inFire || f.burnTimer > 0.25 || opp.insideHouseIndex !== f.insideHouseIndex)) {
+          const exitWp = getHouseDoorWaypoint(f.insideHouseIndex, 'inside');
+          if (exitWp) {
+            const ex = exitWp.x - f.x;
+            const ez = exitWp.z - f.z;
+            const ed = Math.hypot(ex, ez);
+            if (ed > 0.25) {
+              moveX = ex / ed;
+              moveZ = ez / ed;
+              doorNavLabel = '🚪 EXITING HOUSE';
+            }
+          }
+        } else if (f.insideHouseIndex == null && opp.insideHouseIndex != null && !losToOpp.clear) {
+          const enterWp = getHouseDoorWaypoint(opp.insideHouseIndex, 'outside');
+          if (enterWp) {
+            const ex = enterWp.x - f.x;
+            const ez = enterWp.z - f.z;
+            const ed = Math.hypot(ex, ez);
+            if (ed > 0.35) {
+              moveX = ex / ed;
+              moveZ = ez / ed;
+              doorNavLabel = '🚪 BREACHING DOOR';
+            }
+          }
+        }
 
         // If standing inside an active fire, steer urgently out of the flames!
         if (f.inFire) {
@@ -7567,7 +7659,9 @@ export function stepDeathmatch(match, rawDt, env = {}) {
         f.vz += (steered.z * desiredSpeed - f.vz) * clamp(dt * 8.5, 0, 1);
         f.animPhase += dt * (Math.hypot(f.vx, f.vz) * 2.1);
         if (f.actionLabel !== 'SEEKING WATER') {
-          if (f.inFire) {
+          if (doorNavLabel) {
+            f.actionLabel = doorNavLabel;
+          } else if (f.inFire) {
             f.actionLabel = '🔥 BURNING!';
           } else if (!losToOpp.clear) {
             f.actionLabel = armed && spec ? `${spec.icon} FLANKING` : '🛡️ FLANKING';

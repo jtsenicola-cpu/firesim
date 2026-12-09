@@ -3890,6 +3890,93 @@ test('AssetPipeline & SkinnedCharacterController initialize cleanly and public/a
   assert.equal(typeof SkinnedCharacterController, 'function');
 });
 
+test('Indoor AI routes to the house front door to exit instead of getting stuck against walls', () => {
+  const match = createDeathmatchState({ fighterCount: 2, groundY: -0.18, meleeOnly: true });
+  const h0 = HOUSE_CONFIGS[0];
+  const b0 = computeHouseBounds(h0.offsetX, h0.offsetZ);
+  const ai = match.fighters[0];
+  const opp = match.fighters[1];
+
+  // Place AI deep inside House 1 (far from front door) while opponent stands outside behind the north wall
+  ai.x = h0.offsetX - 2.0;
+  ai.y = 0.08;
+  ai.z = b0.minZ + 1.2;
+  ai.state = 'approach';
+  ai.doorCooldown = 0;
+
+  opp.x = h0.offsetX - 2.0;
+  opp.y = -0.18;
+  opp.z = b0.minZ - 6.0;
+  opp.state = 'idle';
+  opp.isPlayer = true;
+  match.playerFighterId = opp.id;
+
+  const doorEvs = [];
+  for (let i = 0; i < 90; i++) {
+    const evs = stepDeathmatch(match, 0.05, { getGroundY: () => -0.18 });
+    for (const ev of evs) {
+      if (ev.type === 'house_door' && ev.fighterId === ai.id && ev.action === 'exit') {
+        doorEvs.push(ev);
+      }
+    }
+    if (doorEvs.length > 0 && ai.state !== 'door_traverse') break;
+  }
+
+  assert.ok(doorEvs.length > 0, 'Indoor AI should navigate to the front door and exit when opponent is outside');
+  assert.equal(ai.insideHouseIndex, null, 'AI should be outside the house after exiting through the door');
+});
+
+test('Melee dashes and airborne knockbacks cannot easily destroy load-bearing walls', () => {
+  const match = createDeathmatchState({ fighterCount: 2, groundY: -0.18, meleeOnly: true });
+  const f0 = match.fighters[0];
+  const f1 = match.fighters[1];
+
+  const wallBlock = {
+    id: 'test_wall_1',
+    x: 0,
+    y: 1.4,
+    z: 0,
+    w: 2.0,
+    h: 2.8,
+    d: 0.35,
+    hp: 1.0,
+    isLoadBearing: true,
+    destroyed: false
+  };
+
+  // 1. AI Shoulder Ram dash straight into wall should NOT damage or breach the masonry wall
+  f0.x = 0;
+  f0.y = 0;
+  f0.z = -0.55;
+  f0.vx = 0;
+  f0.vy = 0;
+  f0.vz = 11.2;
+  f0.state = 'dash';
+  f0.wallImpactCooldown = 0;
+
+  f1.x = 20;
+  f1.z = 20;
+
+  stepDeathmatch(match, 0.05, { blocks: [wallBlock], getGroundY: () => 0 });
+  assert.equal(wallBlock.destroyed, false, 'AI Shoulder Ram dash must not destroy a load-bearing wall');
+  assert.equal(wallBlock.hp, 1.0, 'AI Shoulder Ram dash must not chip a load-bearing wall');
+
+  // 2. High-speed airborne knockback into wall in Melee mode deals only minor wear (cannot 1-2 hit breach)
+  f0.x = 0;
+  f0.y = 0.5;
+  f0.z = -0.4;
+  f0.vx = 0;
+  f0.vy = 0;
+  f0.vz = 11.5;
+  f0.state = 'airborne';
+  f0.launchedById = f1.id;
+  f0.wallImpactCooldown = 0;
+
+  stepDeathmatch(match, 0.05, { blocks: [wallBlock], getGroundY: () => 0 });
+  assert.equal(wallBlock.destroyed, false, 'Single melee knockback into wall must not breach it');
+  assert.ok(wallBlock.hp >= 0.85, `Melee wall slam should leave wall mostly intact (hp=${wallBlock.hp})`);
+});
+
 
 
 
