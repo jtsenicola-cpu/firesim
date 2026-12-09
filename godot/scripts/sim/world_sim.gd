@@ -8,6 +8,7 @@ enum GameMode { DEATHMATCH, MELEE, SANDBOX }
 signal mode_changed(new_mode: int)
 signal kill_recorded(killer_name: String, victim_name: String, weapon: String)
 signal wall_breached(world_pos: Vector3)
+signal explosion_occurred(world_pos: Vector3, radius: float)
 
 var mode: int = GameMode.MELEE
 var kill_limit: int = 20
@@ -104,6 +105,81 @@ func notify_wall_breached(world_pos: Vector3) -> void:
 	if _nav_region != null and not _rebake_queued:
 		_rebake_queued = true
 		call_deferred("_rebake_navmesh")
+
+func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fighter_damage: float, attacker: Node = null, weapon_label: String = "Explosion") -> void:
+	if not is_authority():
+		return
+	explosion_occurred.emit(center, radius)
+	_spawn_explosion_vfx(center, radius)
+
+	# 1. Damage & launch fighters inside blast radius
+	for f in fighters:
+		if not is_instance_valid(f) or f.is_ko:
+			continue
+		var diff: Vector3 = (f.global_position + Vector3(0.0, 0.9, 0.0)) - center
+		var dist := diff.length()
+		if dist <= radius:
+			var falloff := clampf(1.0 - (dist / radius) * 0.72, 0.25, 1.0)
+			var dir := diff.normalized() if dist > 0.05 else Vector3.UP
+			var kb := dir * (13.5 * falloff) + Vector3.UP * (6.0 * falloff)
+			f.take_damage(fighter_damage * falloff, attacker, kb, weapon_label)
+
+	# 2. Breach destructible walls, shatter windows, and chain-detonate nearby LPG tanks!
+	var root := get_tree().current_scene
+	if root != null:
+		for wall in get_tree().get_nodes_in_group("destructible_walls"):
+			if not is_instance_valid(wall):
+				continue
+			var d := wall.global_position.distance_to(center)
+			if d <= radius + 1.6:
+				var falloff := clampf(1.0 - (d / (radius + 1.6)) * 0.65, 0.35, 1.0)
+				wall.apply_structural_damage(wall_damage * falloff, "explosive", center)
+
+		for win in get_tree().get_nodes_in_group("shatterable_windows"):
+			if not is_instance_valid(win):
+				continue
+			if win.global_position.distance_to(center) <= radius + 1.8:
+				win.apply_structural_damage(100.0, "explosive", center)
+
+		for prop in get_tree().get_nodes_in_group("explosive_props"):
+			if not is_instance_valid(prop) or prop.detonated:
+				continue
+			if prop.global_position.distance_to(center) <= radius * 0.95:
+				prop.call_deferred("apply_structural_damage", 100.0, "explosive", center, attacker)
+
+func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	# Expanding fiery blast sphere + bright transient OmniLight3D
+	var fx := Node3D.new()
+	fx.global_position = center
+	root.add_child(fx)
+
+	var orb := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.6
+	sm.height = 1.2
+	orb.mesh = sm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1.0, 0.56, 0.14, 0.90)
+	orb.material_override = mat
+	fx.add_child(orb)
+
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.58, 0.18)
+	light.light_energy = 7.5
+	light.omni_range = radius * 2.2
+	fx.add_child(light)
+
+	var tw := fx.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(orb, "scale", Vector3.ONE * (radius * 0.85), 0.32).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.36)
+	tw.tween_property(light, "light_energy", 0.0, 0.36)
+	tw.chain().tween_callback(fx.queue_free)
 
 func _rebake_navmesh() -> void:
 	_rebake_queued = false

@@ -11,8 +11,11 @@ var sprint: bool = false
 var crouch: bool = false
 var jump_pressed: bool = false
 var primary_pressed: bool = false
+var primary_held: bool = false
 var secondary_held: bool = false
 var interact_pressed: bool = false
+var grenade_pressed: bool = false
+var weapon_slot: int = -1 ## -1 = no change, 0 = Fists, 1 = Assault Rifle, 2 = RPG-7
 
 func to_dict() -> Dictionary:
 	return {

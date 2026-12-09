@@ -1,20 +1,30 @@
 extends Node3D
-## Builds the UE5-style Forward+ Barangay Arena, HDRI + SDFGI lighting, 2 enterable destructible houses,
-## baked 3D NavMesh, 1 playable player fighter + 3 NavMesh AI fighters, and glassmorphic HUD.
+## Builds the full Barangay San Isidro arena in Godot 4 Forward+:
+## - Procedural PBR grass, cracked asphalt, sidewalks, crosswalks, basketball court, trees, streetlamps
+## - 4 distinct 2-story destructible Barangay houses (shatterable windows, stairs, awnings, AC units, downspouts)
+## - Shootable explosive Red LPG tanks + CHB street cover
+## - Baked 3D NavMesh + 1 playable player fighter + 3 NavMesh AI fighters + crosshair/hitmarker HUD
 
 var _nav_region: NavigationRegion3D = null
 var _player: FighterController = null
 var _hud_hp: Label = null
 var _hud_mode: Label = null
+var _hud_weapon: Label = null
 var _hud_feed: Label = null
+var _crosshair: ColorRect = null
+var _hitmarker_timer: float = 0.0
 
 func _ready() -> void:
+	# Default to Deathmatch so player can test Rifle, RPG-7 wall breaches, Grenades & LPG tanks right away ([M] toggles Melee)
+	WorldSim.set_mode(WorldSim.GameMode.DEATHMATCH)
 	_setup_environment_and_sun()
 	_setup_nav_region_and_world()
 	_spawn_fighters()
 	_setup_hud()
 	WorldSim.mode_changed.connect(_on_mode_changed)
 	WorldSim.kill_recorded.connect(_on_kill_recorded)
+	if _player != null:
+		_player.hit_confirmed.connect(_on_player_hit)
 
 func _setup_environment_and_sun() -> void:
 	var env := Environment.new()
@@ -24,41 +34,44 @@ func _setup_environment_and_sun() -> void:
 	var hdr_tex: Texture2D = load("res://assets/hdri/sky_2k.hdr")
 	if hdr_tex != null:
 		sky_mat.panorama = hdr_tex
+	sky_mat.energy_multiplier = 0.32
 	sky.sky_material = sky_mat
 	env.sky = sky
 
-	# UE5-grade Forward+ Post-Processing & Global Illumination
+	# Fast, crisp Forward+ Filmic Lighting (60+ FPS; clean sky IBL + medium SSAO)
+	env.background_energy_multiplier = 0.85
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.92
+	env.tonemap_exposure = 0.90
+	env.tonemap_white = 6.0
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.62
-	env.sdfgi_enabled = true
-	env.sdfgi_use_occlusion = true
-	env.sdfgi_bounce_feedback = 0.45
+	env.ambient_light_sky_contribution = 0.55
+	env.ambient_light_energy = 0.55
+	env.sdfgi_enabled = false
 	env.ssao_enabled = true
-	env.ssao_intensity = 1.65
-	env.ssil_enabled = true
-	env.ssr_enabled = true
+	env.ssao_intensity = 1.25
+	env.ssil_enabled = false
+	env.ssr_enabled = false
 	env.glow_enabled = true
-	env.glow_intensity = 0.32
-	env.glow_bloom = 0.14
-	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.008
-	env.volumetric_fog_albedo = Color(0.86, 0.90, 0.96)
+	env.glow_intensity = 0.12
+	env.glow_bloom = 0.015
+	env.glow_hdr_threshold = 1.5
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.68, 0.78, 0.90)
+	env.fog_density = 0.0020
+	env.fog_sky_affect = 0.20
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
 
-	# Golden-hour key sun with crisp 4-split PSSM cascaded shadows
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
 	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 2.4
+	sun.light_energy = 1.2
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 120.0
+	sun.directional_shadow_max_distance = 110.0
 	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
 	add_child(sun)
 
@@ -68,55 +81,216 @@ func _setup_nav_region_and_world() -> void:
 	var nav_mesh := NavigationMesh.new()
 	nav_mesh.agent_radius = 0.42
 	nav_mesh.agent_height = 1.8
-	nav_mesh.agent_max_climb = 0.35
+	nav_mesh.agent_max_climb = 0.40
+	nav_mesh.agent_max_slope = 48.0
 	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
 	_nav_region.navigation_mesh = nav_mesh
 	add_child(_nav_region)
 	WorldSim.register_nav_region(_nav_region)
 
-	# Ground terrain & asphalt boulevard
-	_add_static_box(_nav_region, Vector3(0.0, -0.25, 0.0), Vector3(90.0, 0.5, 90.0), Color(0.24, 0.34, 0.18), 0.94)
-	_add_static_box(_nav_region, Vector3(0.0, 0.01, 7.5), Vector3(90.0, 0.06, 8.2), Color(0.16, 0.17, 0.19), 0.84)
-	_add_static_box(_nav_region, Vector3(0.0, 0.05, 3.0), Vector3(90.0, 0.10, 1.8), Color(0.56, 0.57, 0.56), 0.90)
-	_add_static_box(_nav_region, Vector3(0.0, 0.05, 12.0), Vector3(90.0, 0.10, 1.8), Color(0.56, 0.57, 0.56), 0.90)
+	# Textured Barangay ground, asphalt boulevard, and concrete sidewalks
+	_add_static_box_mat(_nav_region, Vector3(0.0, -0.25, 0.0), Vector3(110.0, 0.5, 110.0), PBRMaterials.make_grass())
+	_add_static_box_mat(_nav_region, Vector3(0.0, 0.01, 7.5), Vector3(110.0, 0.06, 8.2), PBRMaterials.make_asphalt())
+	_add_static_box_mat(_nav_region, Vector3(0.0, 0.05, 3.0), Vector3(110.0, 0.10, 1.8), PBRMaterials.make_concrete(Color(0.64, 0.64, 0.62)))
+	_add_static_box_mat(_nav_region, Vector3(0.0, 0.05, 12.0), Vector3(110.0, 0.10, 1.8), PBRMaterials.make_concrete(Color(0.64, 0.64, 0.62)))
 
-	# Zebra crosswalk bars on the boulevard
-	for bi in range(6):
-		_add_visual_box(_nav_region, Vector3(0.0, 0.055, 4.9 + bi * 1.05), Vector3(2.2, 0.01, 0.42), Color(0.88, 0.90, 0.92), 0.88)
+	# Yellow boulevard center dashes & 3 pedestrian zebra crosswalks
+	for i in range(-10, 11):
+		_add_visual_box(_nav_region, Vector3(float(i) * 4.4, 0.048, 7.5), Vector3(2.1, 0.01, 0.15), Color(0.95, 0.80, 0.12), 0.78)
+	for cx in [-16.0, 0.0, 16.0]:
+		for bi in range(6):
+			_add_visual_box(_nav_region, Vector3(cx, 0.052, 4.9 + bi * 1.05), Vector3(2.1, 0.01, 0.42), Color(0.88, 0.90, 0.92), 0.88)
 
-	# Two enterable destructible Barangay houses with real open doorways & architectural trim
-	_build_barangay_house(Vector3(-6.0, 0.0, -1.6), Color(0.84, 0.79, 0.66), Color(0.18, 0.30, 0.52))
-	_build_barangay_house(Vector3(6.0, 0.0, -1.6), Color(0.76, 0.84, 0.78), Color(0.52, 0.24, 0.20))
+	# 4 distinct 2-story destructible Barangay houses along the north side of the boulevard
+	var house_specs := [
+		{ "pos": Vector3(-16.5, 0.0, -1.6), "wall": Color(0.86, 0.80, 0.66), "roof": Color(0.18, 0.30, 0.52) },
+		{ "pos": Vector3(-5.5, 0.0, -1.6), "wall": Color(0.88, 0.76, 0.68), "roof": Color(0.54, 0.22, 0.18) },
+		{ "pos": Vector3(5.5, 0.0, -1.6), "wall": Color(0.74, 0.84, 0.78), "roof": Color(0.16, 0.42, 0.38) },
+		{ "pos": Vector3(16.5, 0.0, -1.6), "wall": Color(0.82, 0.78, 0.72), "roof": Color(0.32, 0.28, 0.44) },
+	]
+	for idx in range(house_specs.size()):
+		var hs: Dictionary = house_specs[idx]
+		_build_barangay_house(hs.pos, hs.wall, hs.roof, idx)
 
-	# Bake 3D NavMesh so AI smoothly paths around houses and right through open doorways!
+	# Barangay Basketball Court on the south side of the boulevard
+	_build_basketball_court(Vector3(0.0, 0.0, 19.5))
+
+	# Streetlamps, tropical trees, CHB tactical cover barriers, and shootable Red LPG tanks
+	for lx in [-22.0, -11.0, 0.0, 11.0, 22.0]:
+		_build_streetlamp(Vector3(lx, 0.10, 3.55))
+	for tpos in [
+		Vector3(-25.0, 0.0, 1.0), Vector3(-24.0, 0.0, 15.0),
+		Vector3(25.0, 0.0, 1.0), Vector3(24.0, 0.0, 15.0),
+		Vector3(-12.5, 0.0, 16.5), Vector3(12.5, 0.0, 16.5),
+		Vector3(-10.0, 0.0, -9.5), Vector3(10.0, 0.0, -9.5),
+	]:
+		_build_tropical_tree(tpos)
+
+	# Destructible CHB street cover walls along the boulevard
+	for chb_x in [-11.5, 11.5]:
+		_add_destructible_wall(_nav_region, Vector3(chb_x, 0.65, 10.6), Vector3(2.8, 1.3, 0.26), Color(0.56, 0.56, 0.54))
+
+	# 6 Shootable Explosive Red LPG Tanks near houses, alleys & court!
+	for lpg_pos in [
+		Vector3(-12.2, 0.10, 2.3),
+		Vector3(-1.2, 0.10, 2.3),
+		Vector3(9.8, 0.10, 2.3),
+		Vector3(20.8, 0.10, 2.3),
+		Vector3(-8.5, 0.10, 12.2),
+		Vector3(8.5, 0.10, 12.2),
+	]:
+		var lpg := ExplosiveProp.new()
+		lpg.position = lpg_pos
+		add_child(lpg)
+
+	# Update spawn points across the expanded 4-house neighborhood
+	WorldSim.spawn_points = [
+		Vector3(0.0, 0.2, 11.2),
+		Vector3(-16.5, 0.2, 10.5),
+		Vector3(16.5, 0.2, 10.5),
+		Vector3(-11.0, 0.2, -7.8),
+		Vector3(11.0, 0.2, -7.8),
+		Vector3(0.0, 0.2, 18.0),
+	]
+
 	_nav_region.bake_navigation_mesh(true)
 
-func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color) -> void:
+func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
 	var house := Node3D.new()
 	house.position = origin
 	_nav_region.add_child(house)
 
-	# Concrete floor slab
-	_add_static_box(house, Vector3(0.0, 0.06, 0.0), Vector3(8.4, 0.12, 6.0), Color(0.62, 0.60, 0.56), 0.88)
+	var concrete_mat := PBRMaterials.make_concrete(Color(0.62, 0.60, 0.56))
+	var trim_col := Color(0.92, 0.93, 0.95)
+	var floor_h := 3.0
 
-	# Back, left, and right destructible load-bearing masonry walls
-	_add_destructible_wall(house, Vector3(0.0, 1.55, -2.9), Vector3(8.2, 3.0, 0.22), wall_col)
-	_add_destructible_wall(house, Vector3(-4.0, 1.55, 0.0), Vector3(0.22, 3.0, 5.8), wall_col)
-	_add_destructible_wall(house, Vector3(4.0, 1.55, 0.0), Vector3(0.22, 3.0, 5.8), wall_col)
+	# Floor 1 & Floor 2 concrete slabs (Floor 2 leaves stairwell opening on left side)
+	_add_static_box_mat(house, Vector3(0.0, 0.06, 0.0), Vector3(8.4, 0.12, 6.0), concrete_mat)
+	_add_static_box_mat(house, Vector3(1.1, floor_h + 0.08, 0.0), Vector3(6.2, 0.16, 5.8), concrete_mat)
+	# Walkable interior ramp/staircase connecting Floor 1 -> Floor 2 (NavMesh walkable!)
+	var stair := StaticBody3D.new()
+	stair.position = Vector3(-2.9, floor_h * 0.5, 0.2)
+	stair.rotation_degrees.x = 34.0
+	var sm := MeshInstance3D.new()
+	var sb := BoxMesh.new()
+	sb.size = Vector3(1.5, 0.18, 4.9)
+	sm.mesh = sb
+	sm.material_override = PBRMaterials.make_concrete(Color(0.52, 0.44, 0.36))
+	stair.add_child(sm)
+	var sc := CollisionShape3D.new()
+	var ss := BoxShape3D.new()
+	ss.size = sb.size
+	sc.shape = ss
+	stair.add_child(sc)
+	house.add_child(stair)
 
-	# Front wall with 1.3m doorway cutout at local X = +2.4
-	_add_destructible_wall(house, Vector3(-1.1, 1.55, 2.9), Vector3(5.6, 3.0, 0.22), wall_col)
-	_add_destructible_wall(house, Vector3(3.55, 1.55, 2.9), Vector3(1.0, 3.0, 0.22), wall_col)
-	_add_destructible_wall(house, Vector3(2.38, 2.68, 2.9), Vector3(1.36, 0.74, 0.22), wall_col)
+	# Build 2 floors of destructible textured walls with shatterable front windows
+	for f in range(2):
+		var by := float(f) * floor_h
+		var wy := by + floor_h * 0.5 + 0.08
+		# Back, left, and right load-bearing walls
+		_add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col)
+		_add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col)
+		_add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col)
 
-	# Hinged door + entry rain awning + overhanging roof eave + cornice trim
-	var door := HouseDoor.new()
-	door.position = Vector3(2.38, 0.12, 2.9)
-	house.add_child(door)
+		if f == 0:
+			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
+			_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col)
+			_add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
+			_add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65)
+			_add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65)
 
-	_add_visual_box(house, Vector3(2.38, 2.48, 3.22), Vector3(1.75, 0.10, 0.56), Color(0.92, 0.93, 0.95), 0.65)
-	_add_static_box(house, Vector3(0.0, 3.16, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, 0.82)
-	_add_visual_box(house, Vector3(0.0, 3.0, 0.0), Vector3(8.5, 0.12, 6.1), Color(0.90, 0.90, 0.92), 0.70)
+			_add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col)
+
+			var door := HouseDoor.new()
+			door.position = Vector3(2.38, 0.12, 2.9)
+			house.add_child(door)
+			# Entry rain awning + concrete ground plinth
+			_add_visual_box(house, Vector3(2.38, 2.48, 3.24), Vector3(1.78, 0.10, 0.58), trim_col, 0.65)
+			_add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88)
+		else:
+			# Front 2nd Floor: Two wide shatterable windows with sills & lintels
+			_add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col)
+			for wx in [-1.85, 1.85]:
+				_add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col)
+				_add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col)
+				_add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
+				_add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65)
+				_add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65)
+
+		# Horizontal floor-line cornice band
+		_add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68)
+
+	# Overhanging roof eave + parapet coping + corner downspout + 2nd-floor AC unit
+	var top_y := floor_h * 2.0 + 0.18
+	_add_static_box_mat(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), PBRMaterials.make_concrete(roof_col))
+	_add_visual_box(house, Vector3(0.0, top_y - 0.14, 0.0), Vector3(8.5, 0.10, 6.1), trim_col, 0.72)
+	_add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55)
+	var ac_side := -1.0 if idx % 2 == 0 else 1.0
+	_add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52)
+
+func _build_basketball_court(origin: Vector3) -> void:
+	var court := Node3D.new()
+	court.position = origin
+	_nav_region.add_child(court)
+	_add_static_box_mat(court, Vector3(0.0, 0.04, 0.0), Vector3(14.5, 0.08, 9.2), PBRMaterials.make_concrete(Color(0.22, 0.44, 0.66)))
+	_add_visual_box(court, Vector3(-4.6, 0.088, 0.0), Vector3(3.4, 0.01, 3.2), Color(0.76, 0.24, 0.22), 0.82)
+	_add_visual_box(court, Vector3(4.6, 0.088, 0.0), Vector3(3.4, 0.01, 3.2), Color(0.76, 0.24, 0.22), 0.82)
+	_add_visual_box(court, Vector3(0.0, 0.088, 0.0), Vector3(0.12, 0.01, 9.0), Color(0.95, 0.95, 0.95), 0.82)
+	for sx in [-6.8, 6.8]:
+		_add_static_box_mat(court, Vector3(sx, 1.85, 0.0), Vector3(0.18, 3.7, 0.18), PBRMaterials.make_concrete(Color(0.28, 0.30, 0.34)))
+		_add_visual_box(court, Vector3(sx - signf(sx) * 0.32, 3.25, 0.0), Vector3(0.10, 1.05, 1.65), Color(0.94, 0.95, 0.97), 0.42)
+
+func _build_streetlamp(pos: Vector3) -> void:
+	var lamp := Node3D.new()
+	lamp.position = pos
+	_nav_region.add_child(lamp)
+	_add_static_box_mat(lamp, Vector3(0.0, 2.6, 0.0), Vector3(0.16, 5.2, 0.16), PBRMaterials.make_concrete(Color(0.45, 0.47, 0.50)))
+	_add_visual_box(lamp, Vector3(0.0, 5.15, 0.55), Vector3(0.12, 0.10, 1.2), Color(0.38, 0.40, 0.44), 0.50)
+
+func _build_tropical_tree(pos: Vector3) -> void:
+	var tree := Node3D.new()
+	tree.position = pos
+	_nav_region.add_child(tree)
+	var trunk := StaticBody3D.new()
+	trunk.position = Vector3(0.0, 2.0, 0.0)
+	var tm := MeshInstance3D.new()
+	var tc := CylinderMesh.new()
+	tc.top_radius = 0.16
+	tc.bottom_radius = 0.24
+	tc.height = 4.0
+	tm.mesh = tc
+	var tmat := StandardMaterial3D.new()
+	tmat.albedo_color = Color(0.36, 0.26, 0.18)
+	tmat.roughness = 0.92
+	tm.material_override = tmat
+	trunk.add_child(tm)
+	var col := CollisionShape3D.new()
+	var cs := CylinderShape3D.new()
+	cs.radius = 0.26
+	cs.height = 4.0
+	col.shape = cs
+	trunk.add_child(col)
+	tree.add_child(trunk)
+
+	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat.albedo_color = Color(0.20, 0.44, 0.20)
+	leaf_mat.roughness = 0.85
+	for offset in [Vector3(0, 4.3, 0), Vector3(0.9, 3.9, 0.5), Vector3(-0.85, 3.85, -0.4), Vector3(0.2, 3.95, -0.85)]:
+		var crown := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 1.45
+		sm.height = 2.2
+		crown.mesh = sm
+		crown.position = offset
+		crown.material_override = leaf_mat
+		tree.add_child(crown)
 
 func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color) -> void:
 	var wall := DestructibleWall.new()
@@ -124,7 +298,13 @@ func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: 
 	parent.add_child(wall)
 	wall.setup_box(size, color)
 
-func _add_static_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, roughness: float) -> void:
+func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> void:
+	var win := ShatterableWindow.new()
+	win.position = pos
+	parent.add_child(win)
+	win.setup_window(size)
+
+func _add_static_box_mat(parent: Node3D, pos: Vector3, size: Vector3, mat: Material) -> void:
 	var body := StaticBody3D.new()
 	body.position = pos
 	body.collision_layer = 1
@@ -133,9 +313,6 @@ func _add_static_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 	var box := BoxMesh.new()
 	box.size = size
 	mesh.mesh = box
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = roughness
 	mesh.material_override = mat
 	body.add_child(mesh)
 	var col := CollisionShape3D.new()
@@ -159,10 +336,10 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 
 func _spawn_fighters() -> void:
 	var configs := [
-		{ "name": "Vanguard (You)", "player": true, "pos": Vector3(0.0, 0.2, 10.5), "col": Color(0.98, 0.80, 0.08) },
-		{ "name": "Apex", "player": false, "pos": Vector3(-6.0, 0.2, 0.2), "col": Color(0.13, 0.83, 0.93) },
-		{ "name": "Viper", "player": false, "pos": Vector3(6.0, 0.2, 0.2), "col": Color(0.96, 0.25, 0.37) },
-		{ "name": "Nova", "player": false, "pos": Vector3(0.0, 0.2, -7.5), "col": Color(0.20, 0.83, 0.60) },
+		{ "name": "Vanguard (You)", "player": true, "pos": Vector3(0.0, 0.2, 11.2), "col": Color(0.98, 0.80, 0.08) },
+		{ "name": "Apex", "player": false, "pos": Vector3(-16.5, 0.2, 0.2), "col": Color(0.13, 0.83, 0.93) },
+		{ "name": "Viper", "player": false, "pos": Vector3(5.5, 0.2, 0.2), "col": Color(0.96, 0.25, 0.37) },
+		{ "name": "Nova", "player": false, "pos": Vector3(16.5, 0.2, 10.5), "col": Color(0.20, 0.83, 0.60) },
 	]
 	for cfg in configs:
 		var f := FighterController.new()
@@ -178,10 +355,18 @@ func _setup_hud() -> void:
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 
+	# Centered crosshair dot (flashes red/gold on hit confirm)
+	_crosshair = ColorRect.new()
+	_crosshair.size = Vector2(6, 6)
+	_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
+	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	_crosshair.position = Vector2(-3, -3)
+	canvas.add_child(_crosshair)
+
 	var panel := PanelContainer.new()
 	panel.position = Vector2(20, 20)
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.07, 0.11, 0.72)
+	style.bg_color = Color(0.05, 0.07, 0.11, 0.76)
 	style.corner_radius_top_left = 10
 	style.corner_radius_top_right = 10
 	style.corner_radius_bottom_left = 10
@@ -197,34 +382,57 @@ func _setup_hud() -> void:
 	panel.add_child(vbox)
 
 	_hud_mode = Label.new()
-	_hud_mode.text = "MODE: %s  (Press [M] to toggle)" % WorldSim.get_mode_label()
+	_hud_mode.text = "MODE: %s  ([M] Toggle)" % WorldSim.get_mode_label()
 	vbox.add_child(_hud_mode)
 
 	_hud_hp = Label.new()
-	_hud_hp.text = "HP: 100 / 100"
+	_hud_hp.text = "HP: 100 / 100  |  Kills: 0  |  FPS: 60"
 	vbox.add_child(_hud_hp)
 
+	_hud_weapon = Label.new()
+	_hud_weapon.text = "WEAPON: ASSAULT RIFLE   ([1] Fists | [2] Rifle | [3] RPG-7 | [G] Grenade)"
+	_hud_weapon.modulate = Color(0.55, 0.90, 1.0)
+	vbox.add_child(_hud_weapon)
+
 	var controls := Label.new()
-	controls.text = "Click to Aim | WASD Move | Shift Sprint | C Crouch | Space Jump | LMB Attack | E Door | Esc Cursor"
-	controls.modulate = Color(0.78, 0.84, 0.92)
+	controls.text = "Click to Aim | WASD Move | Shift Sprint | C Crouch | Space Jump | LMB Fire | E Door | Esc Cursor"
+	controls.modulate = Color(0.76, 0.82, 0.90)
 	vbox.add_child(controls)
 
 	_hud_feed = Label.new()
-	_hud_feed.text = "NavMesh AI active inside & outside Barangay houses!"
+	_hud_feed.text = "Shoot Red LPG Tanks or fire RPG-7 [3] to breach house walls!"
 	_hud_feed.modulate = Color(0.98, 0.82, 0.32)
 	vbox.add_child(_hud_feed)
 
-func _process(_delta: float) -> void:
-	if _player != null and is_instance_valid(_player) and _hud_hp != null:
-		_hud_hp.text = "HP: %d / %d  |  Kills: %d" % [
-			int(round(_player.hp)),
-			int(round(_player.max_hp)),
-			int(WorldSim.scores.get(_player.fighter_name, 0))
-		]
+func _process(delta: float) -> void:
+	if _hitmarker_timer > 0.0:
+		_hitmarker_timer = maxf(0.0, _hitmarker_timer - delta)
+		if _hitmarker_timer <= 0.0 and _crosshair != null:
+			_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
+			_crosshair.size = Vector2(6, 6)
+			_crosshair.position = Vector2(-3, -3)
+
+	if _player != null and is_instance_valid(_player):
+		if _hud_hp != null:
+			_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
+				int(round(_player.hp)),
+				int(round(_player.max_hp)),
+				int(WorldSim.scores.get(_player.fighter_name, 0)),
+				Engine.get_frames_per_second()
+			]
+		if _hud_weapon != null:
+			_hud_weapon.text = "WEAPON: %s   ([1] Fists | [2] Rifle | [3] RPG-7 | [G] Grenade)" % _player.get_weapon_label()
+
+func _on_player_hit(was_kill: bool) -> void:
+	_hitmarker_timer = 0.16
+	if _crosshair != null:
+		_crosshair.color = Color(1.0, 0.25, 0.20, 1.0) if was_kill else Color(1.0, 0.85, 0.18, 1.0)
+		_crosshair.size = Vector2(10, 10)
+		_crosshair.position = Vector2(-5, -5)
 
 func _on_mode_changed(_new_mode: int) -> void:
 	if _hud_mode != null:
-		_hud_mode.text = "MODE: %s  (Press [M] to toggle)" % WorldSim.get_mode_label()
+		_hud_mode.text = "MODE: %s  ([M] Toggle)" % WorldSim.get_mode_label()
 
 func _on_kill_recorded(killer_name: String, victim_name: String, weapon: String) -> void:
 	if _hud_feed != null:

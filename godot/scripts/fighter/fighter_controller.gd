@@ -16,14 +16,21 @@ extends CharacterBody3D
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
 const MELEE_DAMAGE: float = 16.0
-const RIFLE_RANGE: float = 42.0
-const RIFLE_DAMAGE: float = 14.0
+const RIFLE_RANGE: float = 48.0
+const RIFLE_DAMAGE: float = 13.0
+
+enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2 }
+
+signal hit_confirmed(was_kill: bool)
 
 var hp: float = 100.0
 var is_ko: bool = false
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
+var grenade_cooldown: float = 0.0
 var hit_flash_timer: float = 0.0
+var weapon_slot: int = WeaponSlot.RIFLE
+var _shake_trauma: float = 0.0
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
@@ -34,21 +41,28 @@ var _spring_arm: SpringArm3D = null
 var _camera: Camera3D = null
 var _ai_brain: Node = null
 var _meshes: Array[MeshInstance3D] = []
+var _hit_flash_mat: StandardMaterial3D = null
 
 func _ready() -> void:
 	hp = max_hp
 	collision_layer = 2
 	collision_mask = 1 | 2
+	_hit_flash_mat = StandardMaterial3D.new()
+	_hit_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_hit_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_hit_flash_mat.albedo_color = Color(1.0, 0.22, 0.16, 0.36)
 	_setup_collider()
 	_setup_soldier_model()
 	_setup_contact_shadow()
 	if is_player:
 		_setup_player_camera()
+		WorldSim.explosion_occurred.connect(_on_world_explosion)
 	else:
 		var ai_script: Script = load("res://scripts/fighter/fighter_ai.gd")
 		_ai_brain = ai_script.new()
 		_ai_brain.name = "AIBrain"
 		add_child(_ai_brain)
+	weapon_slot = WeaponSlot.FISTS if WorldSim.is_melee_only() else WeaponSlot.RIFLE
 	WorldSim.register_fighter(self)
 
 func _setup_collider() -> void:
@@ -143,9 +157,19 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
+	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
 	if hit_flash_timer > 0.0:
 		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
 		_update_hit_flash()
+	if _camera != null:
+		if _shake_trauma > 0.001:
+			_shake_trauma = maxf(0.0, _shake_trauma - delta * 2.4)
+			var s := _shake_trauma * _shake_trauma * 0.28
+			_camera.h_offset = randf_range(-s, s)
+			_camera.v_offset = randf_range(-s, s)
+		else:
+			_camera.h_offset = 0.0
+			_camera.v_offset = 0.0
 
 	if is_ko:
 		respawn_timer -= delta
@@ -172,8 +196,16 @@ func _sample_local_player_input() -> InputCommand:
 	cmd.crouch = Input.is_action_pressed("crouch")
 	cmd.jump_pressed = Input.is_action_just_pressed("jump")
 	cmd.primary_pressed = Input.is_action_just_pressed("primary_action")
+	cmd.primary_held = Input.is_action_pressed("primary_action")
 	cmd.secondary_held = Input.is_action_pressed("secondary_action")
 	cmd.interact_pressed = Input.is_action_just_pressed("interact")
+	cmd.grenade_pressed = Input.is_action_just_pressed("throw_grenade")
+	if Input.is_action_just_pressed("slot_1"):
+		cmd.weapon_slot = WeaponSlot.FISTS
+	elif Input.is_action_just_pressed("slot_2"):
+		cmd.weapon_slot = WeaponSlot.RIFLE
+	elif Input.is_action_just_pressed("slot_3"):
+		cmd.weapon_slot = WeaponSlot.RPG
 	return cmd
 
 func apply_command(cmd: InputCommand, delta: float) -> void:
@@ -211,13 +243,38 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	if cmd.interact_pressed:
 		_try_interact_door()
 
-	if cmd.primary_pressed and attack_cooldown <= 0.0:
-		if WorldSim.is_melee_only():
-			_perform_melee_attack()
-		else:
-			_perform_rifle_shot()
+	if WorldSim.is_melee_only():
+		weapon_slot = WeaponSlot.FISTS
+	elif cmd.weapon_slot >= 0:
+		weapon_slot = cmd.weapon_slot
+
+	if cmd.grenade_pressed and not WorldSim.is_melee_only() and grenade_cooldown <= 0.0:
+		_throw_frag_grenade()
+
+	var fire_trigger := cmd.primary_held if weapon_slot == WeaponSlot.RIFLE else cmd.primary_pressed
+	if fire_trigger and attack_cooldown <= 0.0:
+		match weapon_slot:
+			WeaponSlot.FISTS:
+				_perform_melee_attack()
+			WeaponSlot.RIFLE:
+				_perform_rifle_shot()
+			WeaponSlot.RPG:
+				_fire_rpg_rocket()
 
 	_update_mocap_animation(cmd)
+
+func get_weapon_label() -> String:
+	if WorldSim.is_melee_only() or weapon_slot == WeaponSlot.FISTS:
+		return "FISTS"
+	elif weapon_slot == WeaponSlot.RPG:
+		return "RPG-7"
+	return "ASSAULT RIFLE"
+
+func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
+	var d := global_position.distance_to(world_pos)
+	if d < radius * 4.5:
+		var strength := clampf(1.0 - d / (radius * 4.5), 0.15, 1.0)
+		_shake_trauma = minf(1.0, _shake_trauma + strength * 0.85)
 
 func _try_interact_door() -> void:
 	for door in get_tree().get_nodes_in_group("house_doors"):
@@ -242,7 +299,9 @@ func _perform_melee_attack() -> void:
 
 	if hit_target != null:
 		var kb := (hit_target.global_position - global_position).normalized() * 7.5 + Vector3.UP * 2.5
+		var killed := hit_target.hp - MELEE_DAMAGE <= 0.0
 		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists")
+		hit_confirmed.emit(killed)
 	else:
 		# Check if punching a wall — WorldSim enforces hardened masonry rules!
 		var space := get_world_3d().direct_space_state
@@ -254,20 +313,87 @@ func _perform_melee_attack() -> void:
 			res.collider.apply_structural_damage(MELEE_DAMAGE, "melee", res.position)
 
 func _perform_rifle_shot() -> void:
-	attack_cooldown = 0.16
-	var origin := global_position + Vector3(0.0, 1.42, 0.0)
+	attack_cooldown = 0.115
+	_shake_trauma = minf(1.0, _shake_trauma + 0.14)
+	var origin := global_position + Vector3(0.0, 1.44, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var end_pos := origin + dir * RIFLE_RANGE
 	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * RIFLE_RANGE)
+	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
 	q.exclude = [self]
 	var res := space.intersect_ray(q)
-	if not res:
+	if res:
+		end_pos = res.position
+		var col: Object = res.collider
+		if col is FighterController and not col.is_ko:
+			var killed := col.hp - RIFLE_DAMAGE <= 0.0
+			col.take_damage(RIFLE_DAMAGE, self, dir * 2.6, "Assault Rifle")
+			hit_confirmed.emit(killed)
+		elif col != null and col.has_method("apply_structural_damage"):
+			if col is ExplosiveProp:
+				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position, self)
+			else:
+				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
+	_spawn_tracer_and_muzzle(origin, end_pos)
+
+func _fire_rpg_rocket() -> void:
+	attack_cooldown = 1.65
+	_shake_trauma = minf(1.0, _shake_trauma + 0.45)
+	var root := get_tree().current_scene
+	if root == null:
 		return
-	var col: Object = res.collider
-	if col is FighterController and not col.is_ko:
-		col.take_damage(RIFLE_DAMAGE, self, dir * 3.0, "Rifle")
-	elif col != null and col.has_method("apply_structural_damage"):
-		col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
+	var origin := global_position + Vector3(0.0, 1.45, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.26, 0.0, -0.65))
+	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var proj := ExplosiveProjectile.new()
+	root.add_child(proj)
+	proj.launch(origin, dir * 28.0, self, false)
+
+func _throw_frag_grenade() -> void:
+	grenade_cooldown = 2.4
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var origin := global_position + Vector3(0.0, 1.52, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.24, 0.0, -0.45))
+	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var proj := ExplosiveProjectile.new()
+	root.add_child(proj)
+	proj.launch(origin, dir * 15.5 + Vector3.UP * 4.8, self, true)
+
+func _spawn_tracer_and_muzzle(from_pos: Vector3, to_pos: Vector3) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var fx := Node3D.new()
+	root.add_child(fx)
+
+	# Brief golden bullet tracer beam
+	var diff := to_pos - from_pos
+	var dist := diff.length()
+	if dist > 0.2:
+		var beam := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.014
+		cm.bottom_radius = 0.014
+		cm.height = dist
+		beam.mesh = cm
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = Color(1.0, 0.88, 0.42)
+		beam.material_override = mat
+		beam.global_position = from_pos.lerp(to_pos, 0.5)
+		beam.look_at(to_pos, Vector3.UP)
+		beam.rotate_object_local(Vector3.RIGHT, PI * 0.5)
+		fx.add_child(beam)
+
+	# Muzzle flash point light
+	var flash := OmniLight3D.new()
+	flash.global_position = from_pos
+	flash.light_color = Color(1.0, 0.72, 0.25)
+	flash.light_energy = 3.2
+	flash.omni_range = 4.5
+	fx.add_child(flash)
+
+	get_tree().create_timer(0.055).timeout.connect(fx.queue_free)
 
 func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists") -> void:
 	if is_ko or not WorldSim.is_authority():
@@ -370,21 +496,23 @@ func _find_animation_player(node: Node) -> AnimationPlayer:
 
 func _collect_meshes(node: Node) -> void:
 	if node is MeshInstance3D:
-		_meshes.append(node)
+		var mi := node as MeshInstance3D
+		_meshes.append(mi)
+		# Fix GLB KHR_materials_specular chrome look: clamp to realistic matte tactical fabric & skin
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var base_mat := mi.get_active_material(s)
+				if base_mat is StandardMaterial3D:
+					var m: StandardMaterial3D = base_mat.duplicate()
+					m.metallic = minf(m.metallic, 0.12)
+					m.roughness = maxf(m.roughness, 0.74)
+					mi.set_surface_override_material(s, m)
 	for child in node.get_children():
 		_collect_meshes(child)
 
 func _update_hit_flash() -> void:
-	var flash := hit_flash_timer > 0.0
+	var flash := hit_flash_timer > 0.0 and not is_ko
 	for m in _meshes:
 		if not is_instance_valid(m):
 			continue
-		if flash:
-			var mat := StandardMaterial3D.new()
-			mat.albedo_color = Color(1.0, 0.32, 0.25)
-			mat.emission_enabled = true
-			mat.emission = Color(1.0, 0.2, 0.1)
-			mat.emission_energy_multiplier = 1.6
-			m.material_overlay = mat
-		else:
-			m.material_overlay = null
+		m.material_overlay = _hit_flash_mat if flash else null

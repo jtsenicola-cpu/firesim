@@ -57,16 +57,26 @@ func compute_command(delta: float) -> InputCommand:
 		cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
 		cmd.secondary_held = not melee_only
 
-	# Engage target when in range & clear sightline
+	# Engage target when in range & clear sightline (or lob grenade / RPG at enemies behind cover!)
 	if melee_only:
+		cmd.weapon_slot = FighterController.WeaponSlot.FISTS
 		if dist <= FighterController.MELEE_RANGE and has_los:
 			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
 			cmd.primary_pressed = true
 	else:
-		if has_los and dist <= FighterController.RIFLE_RANGE * 0.75:
+		if has_los and dist <= FighterController.RIFLE_RANGE * 0.72:
+			cmd.weapon_slot = FighterController.WeaponSlot.RIFLE
 			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
+			cmd.aim_pitch = clampf(atan2(to_target.y, maxf(0.1, Vector2(to_target.x, to_target.z).length())), -0.45, 0.45)
 			cmd.secondary_held = true
 			cmd.primary_pressed = true
+			cmd.primary_held = true
+			# Occasionally lob a Frag Grenade at medium range
+			if dist > 7.5 and dist < 17.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.015:
+				cmd.grenade_pressed = true
+		elif not has_los and dist > 6.0 and dist < 14.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.012:
+			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
+			cmd.grenade_pressed = true
 
 	return cmd
 
