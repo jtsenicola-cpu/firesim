@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createRendererRig } from './engine/renderer-setup.js';
+import { AssetPipeline } from './engine/asset-loader.js';
 import { createHoseAndWaterfallFx } from './engine/hose-fx.js';
 import { createFractureAssets, MAX_RUBBLE, MAX_TIMBER } from './engine/fracture-geoms.js';
 import { DeformableTerrainSystem } from './engine/terrain-mesh.js';
@@ -136,7 +137,8 @@ const {
   setQualityPreset,
   getQualityPreset,
   setRenderStyle,
-  getRenderStyle
+  getRenderStyle,
+  setCustomPhotorealHDRI
 } = createRendererRig({
   container,
   neighborhoodCenterX: NEIGHBORHOOD_CENTER_X,
@@ -607,6 +609,61 @@ applySurfacePhysicsShader(stageGround.material, outdoorWetOpts);
 applySurfacePhysicsShader(lotPadMat, outdoorWetOpts);
 applySurfacePhysicsShader(walkwayMat, outdoorWetOpts);
 applySurfacePhysicsShader(road.material, outdoorWetOpts);
+// Reusable GLTF/GLB + HDRI + 4-Map PBR Asset Pipeline (drop assets into public/assets/manifest.json)
+const assetPipeline = new AssetPipeline({
+  maxAnisotropy: renderer.capabilities.getMaxAnisotropy()
+});
+
+function applyManifestTownModelOverride(kindKey) {
+  if (!assetPipeline.models.has(kindKey) || !filipinoTownState?.objects || !filipinoTown?.visualsById) return 0;
+  let swapped = 0;
+  for (let i = 0; i < filipinoTownState.objects.length; i++) {
+    const obj = filipinoTownState.objects[i];
+    if (!obj || obj.kind !== kindKey) continue;
+    const vis = filipinoTown.visualsById.get(obj.id);
+    if (!vis || !vis.rootGroup) continue;
+    const inst = assetPipeline.instantiateModel(kindKey);
+    if (!inst) continue;
+    // Hide procedural children and mount the authored .glb model onto the live transform rootGroup
+    for (let c = 0; c < vis.rootGroup.children.length; c++) {
+      vis.rootGroup.children[c].visible = false;
+    }
+    vis.rootGroup.add(inst.root);
+    swapped++;
+  }
+  return swapped;
+}
+
+assetPipeline.loadManifest('/assets/manifest.json', { renderer }).then((res) => {
+  if (res.hdri) {
+    setCustomPhotorealHDRI(res.hdri.envMap, res.hdri.backgroundMap);
+  }
+  if (res.loadedMaterials.includes('grass')) {
+    const gm = assetPipeline.materials.get('grass');
+    if (gm) {
+      stageGround.material.map = gm.map || stageGround.material.map;
+      stageGround.material.normalMap = gm.normalMap || null;
+      stageGround.material.roughnessMap = gm.roughnessMap || null;
+      stageGround.material.needsUpdate = true;
+    }
+  }
+  if (res.loadedMaterials.includes('asphalt')) {
+    const am = assetPipeline.materials.get('asphalt');
+    if (am) {
+      road.material.map = am.map || road.material.map;
+      road.material.normalMap = am.normalMap || null;
+      road.material.roughnessMap = am.roughnessMap || null;
+      road.material.needsUpdate = true;
+    }
+  }
+  for (const modelKey of res.loadedModels) {
+    applyManifestTownModelOverride(modelKey);
+  }
+  if (res.hdri || res.loadedMaterials.length > 0 || res.loadedModels.length > 0) {
+    renderer.shadowMap.needsUpdate = true;
+  }
+});
+
 const audio = new FireAudioEngine();
 
 const particleSystem = new ParticleSystem(scene, { maxActive: isMobileDevice ? 650 : 850 });
@@ -9572,6 +9629,23 @@ window.__firesim = {
   },
   getRenderStyle() {
     return getRenderStyle();
+  },
+  assets: assetPipeline,
+  async loadHDRI(url, opts = {}) {
+    const res = await assetPipeline.loadHDRI(url, renderer, { keepBackground: true, ...opts });
+    if (res) {
+      setCustomPhotorealHDRI(res.envMap, res.backgroundMap);
+      applyFullRenderStyle('photoreal');
+      composer.render();
+    }
+    return Boolean(res);
+  },
+  async loadModel(key, url, opts = {}) {
+    const entry = await assetPipeline.loadModel(key, url, opts);
+    const swapped = applyManifestTownModelOverride(key);
+    renderer.shadowMap.needsUpdate = true;
+    composer.render();
+    return { loaded: Boolean(entry), swapped };
   },
   spawnMeteor(x = 0, z = 0, y = null, options = {}) {
     const m = spawnMeteorAt(x, z, y, options);

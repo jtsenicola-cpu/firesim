@@ -259,17 +259,30 @@ export function createRendererRig({
     cinematicPass.uniforms.uExposure.value = isPhotoreal ? 0.92 : 1.14;
   }
 
+  let customPhotorealEnvTex = null;
+  let customPhotorealBgTex = null;
+
+  function setCustomPhotorealHDRI(envMap, backgroundMap = null) {
+    customPhotorealEnvTex = envMap || null;
+    customPhotorealBgTex = backgroundMap || null;
+    if (renderStyle === 'photoreal') {
+      setRenderStyle('photoreal');
+    }
+  }
+
   function setRenderStyle(style = 'stylized') {
     const s = style === 'photoreal' ? 'photoreal' : 'stylized';
     renderStyle = s;
     const isPhotoreal = s === 'photoreal';
     setStylizedShaderBlend(isPhotoreal ? 0.0 : 1.0);
-    scene.environment = isPhotoreal ? photorealEnvTex : stylizedEnvTex;
-    scene.environmentIntensity = isPhotoreal ? 0.45 : 0.78;
-    scene.background = new THREE.Color(isPhotoreal ? 0xc2d3e5 : 0x56ccf2);
+    scene.environment = isPhotoreal ? (customPhotorealEnvTex || photorealEnvTex) : stylizedEnvTex;
+    scene.environmentIntensity = isPhotoreal ? (customPhotorealEnvTex ? 0.85 : 0.45) : 0.78;
+    scene.background = isPhotoreal && customPhotorealBgTex
+      ? customPhotorealBgTex
+      : new THREE.Color(isPhotoreal ? 0xc2d3e5 : 0x56ccf2);
     scene.fog = new THREE.FogExp2(isPhotoreal ? 0xd2dce8 : 0x7be0ff, isPhotoreal ? 0.0042 : 0.0028);
     skyDome.visible = !isPhotoreal;
-    photorealSky.visible = isPhotoreal;
+    photorealSky.visible = isPhotoreal && !customPhotorealBgTex;
     _syncPostPasses();
     renderer.shadowMap.needsUpdate = true;
     return renderStyle;
@@ -336,6 +349,7 @@ export function createRendererRig({
     setQualityPreset,
     getQualityPreset,
     setRenderStyle,
-    getRenderStyle
+    getRenderStyle,
+    setCustomPhotorealHDRI
   };
 }

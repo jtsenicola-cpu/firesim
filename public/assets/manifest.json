@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "description": "Drop real .hdr skies, 2K PBR texture maps, and Draco-compressed .glb models into public/assets/ and set their paths below. Any null slot automatically falls back to the procedural mesh/material.",
+  "hdri": {
+    "url": null,
+    "keepBackground": true,
+    "environmentIntensity": 0.9
+  },
+  "materials": {
+    "grass": {
+      "map": null,
+      "normalMap": null,
+      "roughnessMap": null,
+      "aoMap": null,
+      "repeatX": 36,
+      "repeatY": 26,
+      "normalScale": 1.2
+    },
+    "asphalt": {
+      "map": null,
+      "normalMap": null,
+      "roughnessMap": null,
+      "aoMap": null,
+      "repeatX": 24,
+      "repeatY": 2,
+      "normalScale": 1.1
+    },
+    "concrete": {
+      "map": null,
+      "normalMap": null,
+      "roughnessMap": null,
+      "aoMap": null,
+      "repeatX": 6,
+      "repeatY": 2,
+      "normalScale": 1.0
+    }
+  },
+  "models": {
+    "jeepney": { "url": null, "targetHeight": 2.25, "yawOffset": 0, "yOffset": 0 },
+    "tricycle": { "url": null, "targetHeight": 1.75, "yawOffset": 0, "yOffset": 0 },
+    "fighter": { "url": null, "targetHeight": 1.82, "yawOffset": 0, "yOffset": 0 },
+    "tree": { "url": null, "targetHeight": 5.5, "yawOffset": 0, "yOffset": 0 },
+    "sari_sari": { "url": null, "targetHeight": 3.4, "yawOffset": 0, "yOffset": 0 },
+    "barangay_hall": { "url": null, "targetHeight": 4.8, "yawOffset": 0, "yOffset": 0 }
+  }
+}

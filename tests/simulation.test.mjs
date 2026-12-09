@@ -119,6 +119,7 @@ import {
   isInsideAnyStructure
 } from '../filipino-town.js';
 import { SpatialHashGrid } from '../engine/spatial-hash.js';
+import { AssetPipeline, SkinnedCharacterController } from '../engine/asset-loader.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -3874,6 +3875,19 @@ test('Melee mode separates pure fists/grapples brawl from Deathmatch with zero f
 
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="btn-mode-melee"'), 'index.html should contain separate Melee mode tab button');
+});
+
+test('AssetPipeline & SkinnedCharacterController initialize cleanly and public/assets/manifest.json is valid', () => {
+  const manifestRaw = fs.readFileSync(new URL('../public/assets/manifest.json', import.meta.url), 'utf8');
+  const manifest = JSON.parse(manifestRaw);
+  assert.equal(manifest.version, 1);
+  assert.ok(manifest.hdri && manifest.materials && manifest.models, 'manifest.json should declare hdri, materials, and models');
+  assert.ok(manifest.models.jeepney && manifest.models.fighter, 'manifest.json should include jeepney and fighter drop-in slots');
+
+  const pipeline = new AssetPipeline();
+  assert.equal(pipeline.instantiateModel('nonexistent'), null);
+  pipeline.dispose();
+  assert.equal(typeof SkinnedCharacterController, 'function');
 });
 
 

@@ -6,6 +6,7 @@
 
 // World, Loop, Entities & Map Loader
 export * from './world.js';
+export * from './asset-loader.js';
 
 // Renderer, FX & Scene Systems
 export * from './renderer-setup.js';
