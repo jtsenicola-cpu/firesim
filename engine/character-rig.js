@@ -586,8 +586,9 @@ export function createSculptedFighterRig(fighter) {
   muzzleFlashGroup.position.set(0, 0.04, 0.78);
   weaponAnchor.add(muzzleFlashGroup);
 
+  const noShadowSet = new Set([groundRing, flashA, flashB, visor, brow, chestCore, buckle, antennaMesh]);
   root.traverse((c) => {
-    if (c.isMesh && c !== groundRing && c !== flashA && c !== flashB) {
+    if (c.isMesh && !noShadowSet.has(c)) {
       c.castShadow = true;
       c.receiveShadow = true;
     }

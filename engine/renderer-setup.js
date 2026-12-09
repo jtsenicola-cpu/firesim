@@ -4,7 +4,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { setMaxTextureAnisotropy } from './textures.js';
 import { createSkyDomeMaterial } from './shaders.js';
 
@@ -92,14 +91,13 @@ export function createRendererRig({
     1.15
   );
   composer.addPass(bloomPass);
-  composer.addPass(new OutputPass());
 
-  // Splatoon Stylized Post-Process: crisp graphic ink-edge contours, subtle Ben-Day shadow halftone,
-  // vibrant pop-art saturation boost, and sunny cool-cobalt shadow / warm-cream highlight grading
+  // Consolidated Stylized Post-Process + ACES Filmic Tone Mapping + sRGB Output (eliminates separate OutputPass blit!)
   const cinematicPass = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
       uTime: { value: 0 },
+      uExposure: { value: 1.14 },
       uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
     },
     vertexShader: `
@@ -112,11 +110,22 @@ export function createRendererRig({
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform float uTime;
+      uniform float uExposure;
       uniform vec2 uResolution;
       varying vec2 vUv;
 
+      vec3 acesToneMap(vec3 x) {
+        const float a = 2.51;
+        const float b = 0.03;
+        const float c = 2.43;
+        const float d = 0.59;
+        const float e = 0.14;
+        return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+      }
+
       vec3 splatSample(vec2 uv) {
-        return texture2D(tDiffuse, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+        vec3 hdr = texture2D(tDiffuse, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+        return pow(acesToneMap(hdr * uExposure), vec3(1.0 / 2.2));
       }
 
       void main() {
@@ -166,6 +175,37 @@ export function createRendererRig({
   });
   composer.addPass(cinematicPass);
 
+  // Graphics Quality Preset controller ('high' | 'medium' | 'low')
+  // In 'low' mode, composer.render() bypasses EffectComposer and renders directly for maximum FPS!
+  let qualityPreset = 'high';
+  const _origComposerRender = composer.render.bind(composer);
+  composer.render = (deltaTime) => {
+    if (qualityPreset === 'low') {
+      renderer.render(scene, camera);
+    } else {
+      _origComposerRender(deltaTime);
+    }
+  };
+
+  function setQualityPreset(preset = 'high') {
+    const p = preset === 'low' || preset === 'medium' ? preset : 'high';
+    qualityPreset = p;
+    bloomPass.enabled = p === 'high';
+    cinematicPass.enabled = p !== 'low';
+    renderer.shadowMap.enabled = p !== 'low';
+    if (p !== 'low') {
+      renderer.shadowMap.needsUpdate = true;
+    }
+    const maxDpr = p === 'high' ? initDpr : (p === 'medium' ? Math.min(initDpr, 1.0) : Math.min(initDpr, 0.82));
+    renderer.setPixelRatio(maxDpr);
+    composer.setPixelRatio(maxDpr);
+    return qualityPreset;
+  }
+
+  function getQualityPreset() {
+    return qualityPreset;
+  }
+
   // Sun-Drenched Splatoon Stylized Sky Dome
   const skyDomeMat = createSkyDomeMaterial();
   const skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyDomeMat);
@@ -193,6 +233,8 @@ export function createRendererRig({
     skyDome,
     skyDomeMat,
     controls,
-    initDpr
+    initDpr,
+    setQualityPreset,
+    getQualityPreset
   };
 }

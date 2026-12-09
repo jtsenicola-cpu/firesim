@@ -16,6 +16,7 @@ export * from './hose-fx.js';
 
 // Core Physics, Terrain, Ragdoll, Vehicles & Impact
 export * from './physics.js';
+export * from './spatial-hash.js';
 export * from './terrain.js';
 export * from './ragdoll.js';
 export * from './character-rig.js';

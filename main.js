@@ -131,7 +131,9 @@ const {
   cinematicPass,
   skyDome,
   skyDomeMat,
-  controls
+  controls,
+  setQualityPreset,
+  getQualityPreset
 } = createRendererRig({
   container,
   neighborhoodCenterX: NEIGHBORHOOD_CENTER_X,
@@ -3473,6 +3475,32 @@ function setNaturalDisastersEnabled(enabled) {
 const disastersToggleBtn = document.getElementById('btn-disasters-toggle');
 if (disastersToggleBtn) {
   disastersToggleBtn.onclick = () => setNaturalDisastersEnabled(!naturalDisastersEnabled);
+}
+
+function applyQualityPresetUI(preset) {
+  const active = setQualityPreset(preset);
+  const btn = document.getElementById('btn-quality');
+  if (btn) {
+    btn.classList.toggle('active', active === 'high');
+    const lbl = btn.querySelector('.btn-label');
+    if (lbl) lbl.textContent = active === 'high' ? 'GFX: High' : (active === 'medium' ? 'GFX: Med' : 'GFX: Low');
+  }
+  showDisasterHint(
+    active === 'high'
+      ? '⚡ Graphics: HIGH (Bloom + Shadows + Post-FX)'
+      : (active === 'medium' ? '⚡ Graphics: MEDIUM (No Bloom — Faster FPS)' : '⚡ Graphics: LOW (Direct Render — Max FPS)'),
+    1800
+  );
+  return active;
+}
+
+const qualityBtn = document.getElementById('btn-quality');
+if (qualityBtn) {
+  qualityBtn.onclick = () => {
+    const cur = getQualityPreset();
+    const next = cur === 'high' ? 'medium' : (cur === 'medium' ? 'low' : 'high');
+    applyQualityPresetUI(next);
+  };
 }
 function focusHouse(indexOrNull = null) {
   focusedHouseIndex = indexOrNull == null ? null : Math.max(0, Math.min(houses.length - 1, Number(indexOrNull)));
@@ -9411,6 +9439,11 @@ window.__firesim = {
     setNaturalDisastersEnabled(enabled);
     composer.render();
     return naturalDisastersEnabled;
+  },
+  setQualityPreset(preset) {
+    const active = applyQualityPresetUI(preset);
+    composer.render();
+    return active;
   },
   spawnMeteor(x = 0, z = 0, y = null, options = {}) {
     const m = spawnMeteorAt(x, z, y, options);

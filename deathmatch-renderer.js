@@ -1475,6 +1475,46 @@ export class DeathmatchVisualManager {
 
     // Pooled ejecting brass shell casings for ballistic weapons
     this.shellPool = new BrassShellPool(this.group, 48);
+
+    // Pre-allocated zero-GC Shockwave Ring pool (16 slots, 1 shared unit geometry)
+    this._shockwaveGeom = new THREE.RingGeometry(0.18, 0.42, 24);
+    this._shockwaveGeom.rotateX(-Math.PI / 2);
+    this._shockwaveCursor = 0;
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfb923c,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(this._shockwaveGeom, mat);
+      mesh.visible = false;
+      mesh.userData.noRaycast = true;
+      this.group.add(mesh);
+      this.shockwaves.push({ mesh, mat, active: false, age: 0, duration: 0.44, maxRadius: 2.8 });
+    }
+
+    // Pre-allocated zero-GC Bullet Tracer pool (32 slots, 1 shared unit cylinder geometry)
+    this._tracerGeom = new THREE.CylinderGeometry(1.0, 0.55, 1.0, 6, 1, true);
+    this._tracerGeom.rotateX(Math.PI * 0.5);
+    this._tracerGeom.translate(0, 0, 0.5);
+    this._tracerCursor = 0;
+    for (let i = 0; i < 32; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(this._tracerGeom, mat);
+      mesh.visible = false;
+      mesh.userData.noRaycast = true;
+      this.group.add(mesh);
+      this.tracers.push({ mesh, mat, active: false, age: 0, duration: 0.14 });
+    }
   }
 
   attachMatch(match) {
@@ -1494,21 +1534,17 @@ export class DeathmatchVisualManager {
   }
 
   spawnShockwave(x, y, z, colorHex = 0xfb923c, maxRadius = 2.8) {
-    const geom = new THREE.RingGeometry(0.18, 0.42, 24);
-    geom.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    });
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.position.set(x, y + 0.08, z);
-    mesh.userData.noRaycast = true;
-    this.group.add(mesh);
-    this.shockwaves.push({ mesh, age: 0, duration: 0.44, maxRadius });
+    const sw = this.shockwaves[this._shockwaveCursor];
+    this._shockwaveCursor = (this._shockwaveCursor + 1) % this.shockwaves.length;
+    sw.active = true;
+    sw.age = 0;
+    sw.duration = 0.44;
+    sw.maxRadius = maxRadius;
+    sw.mat.color.setHex(colorHex);
+    sw.mat.opacity = 0.88;
+    sw.mesh.position.set(x, y + 0.08, z);
+    sw.mesh.scale.set(0.5, 0.5, 0.5);
+    sw.mesh.visible = true;
   }
 
   spawnTracer(x1, y1, z1, x2, y2, z2, colorHex = 0xfde047, thickness = 0.032, duration = 0.14) {
@@ -1516,22 +1552,17 @@ export class DeathmatchVisualManager {
     const dy = y2 - y1;
     const dz = z2 - z1;
     const len = Math.max(0.2, Math.hypot(dx, dy, dz));
-    const geom = new THREE.CylinderGeometry(thickness, thickness * 0.55, len, 6, 1, true);
-    geom.rotateX(Math.PI * 0.5);
-    geom.translate(0, 0, len * 0.5);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    });
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.position.set(x1, y1, z1);
-    mesh.lookAt(x2, y2, z2);
-    mesh.userData.noRaycast = true;
-    this.group.add(mesh);
-    this.tracers.push({ mesh, age: 0, duration });
+    const tr = this.tracers[this._tracerCursor];
+    this._tracerCursor = (this._tracerCursor + 1) % this.tracers.length;
+    tr.active = true;
+    tr.age = 0;
+    tr.duration = duration;
+    tr.mat.color.setHex(colorHex);
+    tr.mat.opacity = 0.92;
+    tr.mesh.position.set(x1, y1, z1);
+    tr.mesh.scale.set(thickness, thickness, len);
+    tr.mesh.lookAt(x2, y2, z2);
+    tr.mesh.visible = true;
   }
 
   sync(match, elapsed, dt = 0.016) {
@@ -1789,17 +1820,16 @@ export class DeathmatchVisualManager {
       }
     }
 
-    // Step fading bullet tracers
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
+    // Step fading pooled bullet tracers (zero allocations / zero .dispose())
+    for (let i = 0; i < this.tracers.length; i++) {
       const tr = this.tracers[i];
+      if (!tr.active) continue;
       tr.age += dt;
       const t = Math.min(1, tr.age / tr.duration);
-      tr.mesh.material.opacity = (1 - t) * 0.92;
+      tr.mat.opacity = (1 - t) * 0.92;
       if (tr.age >= tr.duration) {
-        this.group.remove(tr.mesh);
-        tr.mesh.geometry.dispose();
-        tr.mesh.material.dispose();
-        this.tracers.splice(i, 1);
+        tr.active = false;
+        tr.mesh.visible = false;
       }
     }
 
@@ -1807,19 +1837,18 @@ export class DeathmatchVisualManager {
       this.shellPool.update(dt);
     }
 
-    // Step expanding shockwaves
-    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+    // Step expanding pooled shockwaves (zero allocations / zero .dispose())
+    for (let i = 0; i < this.shockwaves.length; i++) {
       const sw = this.shockwaves[i];
+      if (!sw.active) continue;
       sw.age += dt;
       const t = Math.min(1, sw.age / sw.duration);
       const sc = 0.5 + t * sw.maxRadius;
       sw.mesh.scale.set(sc, sc, sc);
-      sw.mesh.material.opacity = (1 - t) * 0.85;
+      sw.mat.opacity = (1 - t) * 0.85;
       if (sw.age >= sw.duration) {
-        this.group.remove(sw.mesh);
-        sw.mesh.geometry.dispose();
-        sw.mesh.material.dispose();
-        this.shockwaves.splice(i, 1);
+        sw.active = false;
+        sw.mesh.visible = false;
       }
     }
   }
@@ -1853,18 +1882,14 @@ export class DeathmatchVisualManager {
       this.group.remove(mesh);
     }
     this.projectileMeshes.clear();
-    for (const tr of this.tracers) {
-      this.group.remove(tr.mesh);
-      tr.mesh.geometry.dispose();
-      tr.mesh.material.dispose();
+    for (let i = 0; i < this.tracers.length; i++) {
+      this.tracers[i].active = false;
+      this.tracers[i].mesh.visible = false;
     }
-    this.tracers.length = 0;
-    for (const sw of this.shockwaves) {
-      this.group.remove(sw.mesh);
-      sw.mesh.geometry.dispose();
-      sw.mesh.material.dispose();
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      this.shockwaves[i].active = false;
+      this.shockwaves[i].mesh.visible = false;
     }
-    this.shockwaves.length = 0;
     this.group.visible = false;
   }
 }

@@ -9,6 +9,7 @@ import { computeTornadoBodyForce } from './engine/tornado.js';
 import { computeFloodBodyForce, computeFloodSurfaceAt } from './engine/disasters.js';
 import { ArticulatedRagdoll, RAGDOLL_NODES } from './engine/ragdoll.js';
 import { createVehicleState, stepVehicle } from './engine/vehicle.js';
+import { SpatialHashGrid } from './engine/spatial-hash.js';
 import { HOUSE_CONFIGS, computeHouseBounds } from './neighborhood.js';
 import { isInsideTownObstacle, isInsideAnyStructure, WATCHTOWER_PERCH, FILIPINO_PROPS } from './filipino-town.js';
 import { getBarangayElevation } from './game/topography.js';
@@ -1781,6 +1782,49 @@ function intersectRayAABB(nx, ny, nz, dirX, dirY, dirZ, maxDist, minX, maxX, min
   return tmin;
 }
 
+const _envSpatialCache = new WeakMap();
+const _rayBlocksScratch = [];
+const _rayObstaclesScratch = [];
+const _colBlocksScratch = [];
+const _colObstaclesScratch = [];
+
+function getEnvSpatialGrids(env) {
+  if (!env || typeof env !== 'object') return null;
+  let cached = _envSpatialCache.get(env);
+  const blocks = env.blocks;
+  const obstacles = env.obstacles;
+  const bLen = Array.isArray(blocks) ? blocks.length : 0;
+  const oLen = Array.isArray(obstacles) ? obstacles.length : 0;
+  if (cached && cached.bLen === bLen && cached.oLen === oLen) {
+    return cached;
+  }
+  const blockGrid = bLen >= 16 ? new SpatialHashGrid(8.0) : null;
+  if (blockGrid) {
+    for (let i = 0; i < bLen; i++) {
+      const b = blocks[i];
+      if (!b || b.destroyed || !b.isLoadBearing) continue;
+      const hw = (b.w ?? 1.0) * 0.5;
+      const hd = (b.d ?? 0.3) * 0.5;
+      blockGrid.insertAABB(b, b.x - hw, b.x + hw, b.z - hd, b.z + hd);
+    }
+  }
+  const obstacleGrid = oLen >= 16 ? new SpatialHashGrid(8.0) : null;
+  if (obstacleGrid) {
+    for (let i = 0; i < oLen; i++) {
+      const ob = obstacles[i];
+      if (!ob || ob.destroyed) continue;
+      const minX = ob.minX ?? (ob.x - (ob.w ?? 1.0) * 0.5);
+      const maxX = ob.maxX ?? (ob.x + (ob.w ?? 1.0) * 0.5);
+      const minZ = ob.minZ ?? (ob.z - (ob.d ?? 1.0) * 0.5);
+      const maxZ = ob.maxZ ?? (ob.z + (ob.d ?? 1.0) * 0.5);
+      obstacleGrid.insertAABB(ob, minX, maxX, minZ, maxZ);
+    }
+  }
+  cached = { blockGrid, obstacleGrid, bLen, oLen };
+  _envSpatialCache.set(env, cached);
+  return cached;
+}
+
 function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
   let bestDist = maxRange;
   let hitWall = false;
@@ -1789,7 +1833,13 @@ function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
   let blockRef = null;
   let obstacleRef = null;
 
-  const blocks = env?.blocks || [];
+  const grids = getEnvSpatialGrids(env);
+  const endX = nx + dirX * maxRange;
+  const endZ = nz + dirZ * maxRange;
+
+  const blocks = grids?.blockGrid
+    ? grids.blockGrid.querySegment(nx, nz, endX, endZ, _rayBlocksScratch)
+    : (env?.blocks || []);
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b || b.destroyed || !b.isLoadBearing) continue;
@@ -1811,7 +1861,9 @@ function computeWeaponRayEnd(nx, ny, nz, dirX, dirY, dirZ, maxRange, env) {
     }
   }
 
-  const obstacles = env?.obstacles || [];
+  const obstacles = grids?.obstacleGrid
+    ? grids.obstacleGrid.querySegment(nx, nz, nx + dirX * bestDist, nz + dirZ * bestDist, _rayObstaclesScratch)
+    : (env?.obstacles || []);
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
     if (!ob || ob.destroyed) continue;
@@ -3518,8 +3570,12 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     }
   }
 
-  // 2. Structural wall block collisions
-  const blocks = env.blocks || [];
+  // 2. Structural wall block collisions (accelerated via O(1) SpatialHashGrid broadphase)
+  const grids = getEnvSpatialGrids(env);
+  const qPad = FIGHTER_RADIUS + 0.35;
+  const blocks = grids?.blockGrid
+    ? grids.blockGrid.queryAABB(fighter.x - qPad, fighter.x + qPad, fighter.z - qPad, fighter.z + qPad, _colBlocksScratch)
+    : (env.blocks || []);
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b || b.destroyed || !b.isLoadBearing) continue;
@@ -3605,8 +3661,10 @@ function resolveFighterWallAndEnvCollisions(match, fighter, fallbackOpp, env, ev
     }
   }
 
-  // 2b. Solid destructible Filipino town buildings & street cover objects (jeepneys, tricycles, CHB walls, market stalls, waiting sheds)
-  const obstacles = env.obstacles || [];
+  // 2b. Solid destructible Filipino town buildings & street cover objects (accelerated via O(1) SpatialHashGrid)
+  const obstacles = grids?.obstacleGrid
+    ? grids.obstacleGrid.queryAABB(fighter.x - qPad, fighter.x + qPad, fighter.z - qPad, fighter.z + qPad, _colObstaclesScratch)
+    : (env.obstacles || []);
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
     if (!ob || ob.destroyed) continue;

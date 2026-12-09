@@ -118,6 +118,7 @@ import {
   isInsideTownObstacle,
   isInsideAnyStructure
 } from '../filipino-town.js';
+import { SpatialHashGrid } from '../engine/spatial-hash.js';
 
 function assertFiniteGrid(grid) {
   for (let i = 0; i < grid.h.length; i++) {
@@ -3831,6 +3832,27 @@ test('Pressing [E] animates entering/exiting houses, AI players use doors, and m
   assert.ok(html.includes('id="btn-disasters-toggle"'), 'index.html should contain Natural Disasters toggle button');
   const dir = new MatchEventDirector({ enabled: false, firstEventDelay: 1, warningLead: 0.5 });
   assert.equal(dir.step(2.0), null, 'Disabled MatchEventDirector must not trigger natural disasters');
+});
+
+test('SpatialHashGrid accelerates AABB & ray segment queries with zero duplicate results and quality toggle exists', () => {
+  const grid = new SpatialHashGrid(8.0);
+  const items = [];
+  for (let i = 0; i < 40; i++) {
+    const it = { id: i, x: (i - 20) * 3.0, z: (i % 5 - 2) * 5.0 };
+    items.push(it);
+    grid.insertAABB(it, it.x - 1.5, it.x + 1.5, it.z - 1.5, it.z + 1.5);
+  }
+  const out = [];
+  grid.queryAABB(-2, 2, -2, 2, out);
+  assert.ok(out.length > 0 && out.length < items.length, `AABB query should return only local subset, got ${out.length}/${items.length}`);
+  assert.equal(new Set(out).size, out.length, 'AABB query must not return duplicate items');
+
+  grid.querySegment(-30, 0, 30, 0, out);
+  assert.ok(out.length > 0 && out.length < items.length, `Segment query should narrow candidates, got ${out.length}/${items.length}`);
+  assert.equal(new Set(out).size, out.length, 'Segment query must not return duplicate items');
+
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="btn-quality"'), 'index.html should include Graphics Quality preset toggle');
 });
 
 
