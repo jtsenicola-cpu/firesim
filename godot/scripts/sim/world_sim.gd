@@ -10,7 +10,8 @@ signal kill_recorded(killer_name: String, victim_name: String, weapon: String)
 signal wall_breached(world_pos: Vector3)
 signal explosion_occurred(world_pos: Vector3, radius: float)
 
-var mode: int = GameMode.MELEE
+var mode: int = GameMode.DEATHMATCH
+var sandbox_ai_hostile: bool = false
 var kill_limit: int = 20
 var fighters: Array[Node] = []
 var spawn_points: Array[Vector3] = [
@@ -46,13 +47,18 @@ func set_mode(new_mode: int) -> void:
 	mode_changed.emit(mode)
 
 func cycle_mode() -> void:
-	if mode == GameMode.MELEE:
-		set_mode(GameMode.DEATHMATCH)
-	else:
+	if mode == GameMode.DEATHMATCH:
 		set_mode(GameMode.MELEE)
+	elif mode == GameMode.MELEE:
+		set_mode(GameMode.SANDBOX)
+	else:
+		set_mode(GameMode.DEATHMATCH)
 
 func is_melee_only() -> bool:
 	return mode == GameMode.MELEE
+
+func is_sandbox() -> bool:
+	return mode == GameMode.SANDBOX
 
 func get_mode_label() -> String:
 	match mode:

@@ -21,6 +21,8 @@ func compute_command(delta: float) -> InputCommand:
 	var cmd := InputCommand.new()
 	if _fighter == null or _nav_agent == null or not _nav_agent.is_inside_tree() or _fighter.is_ko:
 		return cmd
+	if WorldSim.is_sandbox() and not WorldSim.sandbox_ai_hostile:
+		return cmd
 
 	_repath_timer -= delta
 	if _repath_timer <= 0.0 or _target == null or not is_instance_valid(_target) or _target.is_ko:

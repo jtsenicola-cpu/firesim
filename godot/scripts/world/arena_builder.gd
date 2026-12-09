@@ -10,13 +10,16 @@ const DisasterManagerScript := preload("res://scripts/sim/disaster_manager.gd")
 const JeepneyScript := preload("res://scripts/world/jeepney_vehicle.gd")
 const MedkitScript := preload("res://scripts/world/medkit_pickup.gd")
 const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
+const SandboxControllerScript := preload("res://scripts/world/sandbox_controller.gd")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
+var _sandbox_ctrl: Node3D = null
 var _player: FighterController = null
 var _hud_hp: Label = null
 var _hud_mode: Label = null
 var _hud_weapon: Label = null
+var _hud_controls: Label = null
 var _hud_feed: Label = null
 var _crosshair_hud: Control = null
 
@@ -26,8 +29,14 @@ func _ready() -> void:
 	_setup_environment_and_sun()
 	_setup_nav_region_and_world()
 	_setup_disasters_and_vehicles()
+	_sandbox_ctrl = SandboxControllerScript.new()
+	_sandbox_ctrl.name = "SandboxController"
+	add_child(_sandbox_ctrl)
+	_sandbox_ctrl.tool_changed.connect(_on_sandbox_tool_changed)
+	_sandbox_ctrl.status_message.connect(_on_disaster_status)
 	_spawn_fighters()
 	_setup_hud()
+	_sync_mode_ui()
 	WorldSim.mode_changed.connect(_on_mode_changed)
 	WorldSim.kill_recorded.connect(_on_kill_recorded)
 	if _player != null:
@@ -37,16 +46,23 @@ func _ready() -> void:
 func _check_cli_screenshot() -> void:
 	var out_path := ""
 	var test_ragdoll := false
+	var test_sandbox := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
 		elif arg == "--test-ragdoll":
 			test_ragdoll = true
+		elif arg == "--sandbox":
+			test_sandbox = true
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_ragdoll and WorldSim.fighters.size() >= 2:
+	if test_sandbox:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		for _s in range(12):
+			await get_tree().process_frame
+	elif test_ragdoll and WorldSim.fighters.size() >= 2:
 		var victim: FighterController = WorldSim.fighters[1] as FighterController
 		if victim != null:
 			victim.global_position = Vector3(1.2, 0.15, 7.2)
@@ -230,16 +246,18 @@ func _setup_disasters_and_vehicles() -> void:
 		fh.setup(fpos, 1.0, null)
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _disaster_mgr == null:
-		return
-	if event.is_action_pressed("disaster_tornado"):
-		_disaster_mgr.trigger_tornado()
-	elif event.is_action_pressed("disaster_quake"):
-		_disaster_mgr.trigger_earthquake()
-	elif event.is_action_pressed("disaster_flood"):
-		_disaster_mgr.trigger_flash_flood()
-	elif event.is_action_pressed("toggle_disasters"):
-		_disaster_mgr.toggle_auto_disasters()
+	if _disaster_mgr != null:
+		if event.is_action_pressed("disaster_tornado"):
+			_disaster_mgr.trigger_tornado()
+		elif event.is_action_pressed("disaster_quake"):
+			_disaster_mgr.trigger_earthquake()
+		elif event.is_action_pressed("disaster_flood"):
+			_disaster_mgr.trigger_flash_flood()
+		elif event.is_action_pressed("toggle_disasters"):
+			_disaster_mgr.toggle_auto_disasters()
+	if WorldSim.is_sandbox() and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
+		WorldSim.fighters.clear()
+		get_tree().reload_current_scene()
 
 func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
 	var house := Node3D.new()
@@ -477,10 +495,10 @@ func _setup_hud() -> void:
 	_hud_weapon.modulate = Color(0.55, 0.90, 1.0)
 	vbox.add_child(_hud_weapon)
 
-	var controls := Label.new()
-	controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
-	controls.modulate = Color(0.76, 0.82, 0.90)
-	vbox.add_child(controls)
+	_hud_controls = Label.new()
+	_hud_controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
+	_hud_controls.modulate = Color(0.76, 0.82, 0.90)
+	vbox.add_child(_hud_controls)
 
 	_hud_feed = Label.new()
 	_hud_feed.text = "Shoot Red LPG Tanks or fire RPG-7 [3] to breach house walls!"
@@ -490,18 +508,47 @@ func _setup_hud() -> void:
 func _process(_delta: float) -> void:
 	if _player != null and is_instance_valid(_player):
 		if _crosshair_hud != null:
+			_crosshair_hud.visible = not WorldSim.is_sandbox()
 			_crosshair_hud.set_aim_state(_player.is_hovering_enemy, _player.is_aiming_ads)
 		if _hud_hp != null:
-			_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
-				int(round(_player.hp)),
-				int(round(_player.max_hp)),
-				int(WorldSim.scores.get(_player.fighter_name, 0)),
-				Engine.get_frames_per_second()
-			]
+			if WorldSim.is_sandbox():
+				_hud_hp.text = "SANDBOX GOD CAMERA  |  Fighters: %d  |  Fires: %d  |  FPS: %d" % [
+					WorldSim.fighters.size(),
+					get_tree().get_nodes_in_group("fire_hazards").size(),
+					Engine.get_frames_per_second()
+				]
+			else:
+				_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
+					int(round(_player.hp)),
+					int(round(_player.max_hp)),
+					int(WorldSim.scores.get(_player.fighter_name, 0)),
+					Engine.get_frames_per_second()
+				]
 		if _hud_weapon != null:
-			var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
-			var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-			_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)" % [_player.get_weapon_label(), veh_tag, burn_tag]
+			if WorldSim.is_sandbox() and _sandbox_ctrl != null:
+				_hud_weapon.text = "SANDBOX TOOL: %s   ([1] Fire | [2] Water | [3] C4 | [4] LPG | [5] Spawn Bot | [6] Meteor)" % _sandbox_ctrl.get_tool_label()
+			else:
+				var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
+				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
+				_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)" % [_player.get_weapon_label(), veh_tag, burn_tag]
+
+func _sync_mode_ui() -> void:
+	var is_sb := WorldSim.is_sandbox()
+	if _sandbox_ctrl != null:
+		_sandbox_ctrl.set_sandbox_active(is_sb)
+	if _player != null and is_instance_valid(_player):
+		_player.set_player_camera_active(not is_sb)
+	if _hud_mode != null:
+		_hud_mode.text = "MODE: %s  ([M] Switch: Deathmatch / Melee / Sandbox)" % WorldSim.get_mode_label()
+	if _hud_controls != null:
+		if is_sb:
+			_hud_controls.text = "LMB Use Tool | RMB-Drag Look | WASD+Q/E Fly | P Toggle AI Combat | R Reset Arena | F1-F3 Disasters"
+		else:
+			_hud_controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
+
+func _on_sandbox_tool_changed(label: String) -> void:
+	if _hud_weapon != null and WorldSim.is_sandbox():
+		_hud_weapon.text = "SANDBOX TOOL: %s   ([1] Fire | [2] Water | [3] C4 | [4] LPG | [5] Spawn Bot | [6] Meteor)" % label
 
 func _on_disaster_status(msg: String) -> void:
 	if _hud_feed != null:
@@ -512,8 +559,7 @@ func _on_player_hit(was_kill: bool) -> void:
 		_crosshair_hud.trigger_hitmarker(was_kill)
 
 func _on_mode_changed(_new_mode: int) -> void:
-	if _hud_mode != null:
-		_hud_mode.text = "MODE: %s  ([M] Toggle)" % WorldSim.get_mode_label()
+	_sync_mode_ui()
 
 func _on_kill_recorded(killer_name: String, victim_name: String, weapon: String) -> void:
 	if _hud_feed != null:

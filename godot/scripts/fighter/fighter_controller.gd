@@ -181,17 +181,32 @@ func _setup_player_camera() -> void:
 func _input(event: InputEvent) -> void:
 	if not is_player:
 		return
+	if event.is_action_pressed("toggle_mode"):
+		WorldSim.cycle_mode()
+		return
+	if WorldSim.is_sandbox():
+		return
 	if event is InputEventMouseButton and event.pressed:
 		if Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
 			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	elif event.is_action_pressed("ui_cancel"):
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-	elif event.is_action_pressed("toggle_mode"):
-		WorldSim.cycle_mode()
 	elif event is InputEventMouseMotion:
 		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 			_aim_yaw -= event.relative.x * 0.0030
 			_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0025, -0.85, 0.65)
+
+func set_player_camera_active(enabled: bool) -> void:
+	if _camera != null:
+		_camera.current = enabled
+	if enabled:
+		var is_cli_shot := false
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--screenshot="):
+				is_cli_shot = true
+				break
+		if not is_cli_shot:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 
 func _process(delta: float) -> void:
 	if is_player:
@@ -246,7 +261,12 @@ func _physics_process(delta: float) -> void:
 
 	var cmd: InputCommand
 	if is_player:
-		cmd = _sample_local_player_input()
+		if WorldSim.is_sandbox():
+			cmd = InputCommand.new()
+			cmd.aim_yaw = _aim_yaw
+			cmd.aim_pitch = _aim_pitch
+		else:
+			cmd = _sample_local_player_input()
 	elif _ai_brain != null:
 		cmd = _ai_brain.compute_command(delta)
 	else:
@@ -672,6 +692,8 @@ func _spawn_tracer_and_muzzle(from_pos: Vector3, to_pos: Vector3) -> void:
 
 func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZERO, weapon: String = "Fists", hit_pos: Vector3 = Vector3.INF, ragdoll_impulse: Vector3 = Vector3.ZERO) -> void:
 	if is_ko or spawn_protection > 0.0 or not WorldSim.is_authority():
+		return
+	if is_player and WorldSim.is_sandbox():
 		return
 	hp = maxf(0.0, hp - amount)
 	velocity += knockback
