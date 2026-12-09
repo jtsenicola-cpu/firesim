@@ -108,3 +108,12 @@ func _step_thermal_effects(step_dt: float) -> void:
 			continue
 		if (prop as Node3D).global_position.distance_to(global_position) <= r * 1.15:
 			prop.apply_structural_damage(42.0 * step_dt, "explosive", global_position, owner_fighter)
+
+	# Radiate thermal heat into nearby structural walls (charring plaster & weakening integrity!)
+	for wall in get_tree().get_nodes_in_group("destructible_walls"):
+		if not is_instance_valid(wall) or bool(wall.get("is_destroyed")):
+			continue
+		var wd: float = (wall as Node3D).global_position.distance_to(global_position)
+		if wd <= r * 1.45 and wall.has_method("apply_thermal_weakening"):
+			var falloff := clampf(1.0 - wd / (r * 1.45), 0.2, 1.0)
+			wall.apply_thermal_weakening(12.0 * intensity * falloff * step_dt)

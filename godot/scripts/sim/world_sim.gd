@@ -9,6 +9,7 @@ signal mode_changed(new_mode: int)
 signal kill_recorded(killer_name: String, victim_name: String, weapon: String)
 signal wall_breached(world_pos: Vector3)
 signal explosion_occurred(world_pos: Vector3, radius: float)
+signal building_collapsed(house_id: int, floor_index: int)
 
 var mode: int = GameMode.DEATHMATCH
 var sandbox_ai_hostile: bool = false
@@ -23,8 +24,92 @@ var spawn_points: Array[Vector3] = [
 	Vector3(15.0, 0.2, -6.0),
 ]
 var scores: Dictionary = {}
+var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], collapsed: {floor: bool} }
 var _nav_region: NavigationRegion3D = null
 var _rebake_queued: bool = false
+
+func reset_world_tracking() -> void:
+	fighters.clear()
+	house_structures.clear()
+	_nav_region = null
+	_rebake_queued = false
+
+func register_structural_element(elem: Node) -> void:
+	var hid: int = int(elem.get("house_id"))
+	if hid < 0:
+		return
+	if not house_structures.has(hid):
+		house_structures[hid] = {
+			"initial_span": { 0: 0.0, 1: 0.0 },
+			"elements": [],
+			"collapsed": { 0: false, 1: false }
+		}
+	var entry: Dictionary = house_structures[hid]
+	var elems: Array = entry["elements"]
+	if not elems.has(elem):
+		elems.append(elem)
+	if bool(elem.get("is_load_bearing")) and bool(elem.get("can_carve")):
+		var fl: int = int(elem.get("floor_index"))
+		var spans: Dictionary = entry["initial_span"]
+		spans[fl] = float(spans.get(fl, 0.0)) + float(elem.get_structural_span())
+
+func notify_structural_destroyed(elem: Node, world_pos: Vector3, _carved_hole: bool = false) -> void:
+	notify_wall_breached(world_pos)
+	var hid: int = int(elem.get("house_id"))
+	if hid < 0 or not house_structures.has(hid):
+		return
+	if not bool(elem.get("is_load_bearing")):
+		return
+	var fl: int = int(elem.get("floor_index"))
+	_evaluate_house_load_path(hid, fl, world_pos)
+
+func _evaluate_house_load_path(hid: int, fl: int, breach_pos: Vector3) -> void:
+	var entry: Dictionary = house_structures.get(hid, {})
+	if entry.is_empty():
+		return
+	var collapsed: Dictionary = entry["collapsed"]
+	if bool(collapsed.get(fl, false)):
+		return
+	var init_span: float = float((entry["initial_span"] as Dictionary).get(fl, 0.0))
+	if init_span <= 0.1:
+		return
+
+	var remaining_span: float = 0.0
+	var elems: Array = entry["elements"]
+	for e in elems:
+		if not is_instance_valid(e) or bool(e.get("is_destroyed")):
+			continue
+		if bool(e.get("is_load_bearing")) and int(e.get("floor_index")) == fl:
+			remaining_span += float(e.get_structural_span())
+
+	var support_ratio := remaining_span / init_span
+	if support_ratio < 0.72 and support_ratio >= 0.48:
+		# Progressive structural warning sag on supported upper slab / roof!
+		var sag := (0.72 - support_ratio) * 0.65
+		for e in elems:
+			if not is_instance_valid(e) or bool(e.get("is_destroyed")):
+				continue
+			if (bool(e.get("is_slab")) or bool(e.get("is_roof"))) and int(e.get("floor_index")) >= fl:
+				e.apply_sag(sag)
+	elif support_ratio < 0.48:
+		# Trigger staged pancake collapse of upper floor & roof!
+		collapsed[fl] = true
+		building_collapsed.emit(hid, fl)
+		explosion_occurred.emit(breach_pos, 9.0) # Seismic rumble shake
+		var delay_idx := 0
+		for e in elems:
+			if not is_instance_valid(e) or bool(e.get("is_destroyed")):
+				continue
+			var e_fl: int = int(e.get("floor_index"))
+			var supported_above := (e_fl > fl) or (e_fl == fl and (bool(e.get("is_slab")) or bool(e.get("is_roof"))))
+			if supported_above:
+				var delay := 0.12 + float(delay_idx) * 0.055 + (0.22 if bool(e.get("is_roof")) else 0.0)
+				delay_idx += 1
+				var target_e: Node = e
+				get_tree().create_timer(minf(delay, 1.15)).timeout.connect(func() -> void:
+					if is_instance_valid(target_e) and not bool(target_e.get("is_destroyed")):
+						target_e.collapse_now(breach_pos, Vector3(0.0, -3.2, 0.0))
+				)
 
 func is_authority() -> bool:
 	# Single-player runs as local server; in multiplayer only the host/server mutates state.

@@ -39,6 +39,7 @@ func _ready() -> void:
 	_sync_mode_ui()
 	WorldSim.mode_changed.connect(_on_mode_changed)
 	WorldSim.kill_recorded.connect(_on_kill_recorded)
+	WorldSim.building_collapsed.connect(_on_building_collapsed)
 	if _player != null:
 		_player.hit_confirmed.connect(_on_player_hit)
 	_check_cli_screenshot()
@@ -47,6 +48,7 @@ func _check_cli_screenshot() -> void:
 	var out_path := ""
 	var test_ragdoll := false
 	var test_sandbox := false
+	var test_destruction := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			out_path = arg.substr("--screenshot=".length())
@@ -54,11 +56,23 @@ func _check_cli_screenshot() -> void:
 			test_ragdoll = true
 		elif arg == "--sandbox":
 			test_sandbox = true
+		elif arg == "--test-destruction":
+			test_destruction = true
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_sandbox:
+	if test_destruction:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		for _s in range(6):
+			await get_tree().process_frame
+		# 1) Single C4 on House 3 front wall -> Geo-Mod localized hole-punching!
+		WorldSim.trigger_explosion(Vector3(6.2, 1.4, 1.3), 2.4, 150.0, 0.0, null, "C4")
+		# 2) Heavy demolition on House 2 Ground Floor -> triggers staged Floor 2 & Roof pancake collapse!
+		WorldSim.trigger_explosion(Vector3(-5.5, 1.4, -1.6), 7.2, 220.0, 0.0, null, "Demolition")
+		for _d in range(38):
+			await get_tree().process_frame
+	elif test_sandbox:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		for _s in range(12):
 			await get_tree().process_frame
@@ -256,7 +270,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.is_action_pressed("toggle_disasters"):
 			_disaster_mgr.toggle_auto_disasters()
 	if WorldSim.is_sandbox() and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
-		WorldSim.fighters.clear()
+		WorldSim.reset_world_tracking()
 		get_tree().reload_current_scene()
 
 func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
@@ -268,9 +282,9 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	var trim_col := Color(0.92, 0.93, 0.95)
 	var floor_h := 3.0
 
-	# Floor 1 & Floor 2 concrete slabs (Floor 2 leaves stairwell opening on left side)
+	# Floor 1 foundation + destructible Floor 2 slab (sags & collapses when Floor 1 walls fail!)
 	_add_static_box_mat(house, Vector3(0.0, 0.06, 0.0), Vector3(8.4, 0.12, 6.0), concrete_mat)
-	_add_static_box_mat(house, Vector3(1.1, floor_h + 0.08, 0.0), Vector3(6.2, 0.16, 5.8), concrete_mat)
+	_add_destructible_slab(house, Vector3(1.1, floor_h + 0.08, 0.0), Vector3(6.2, 0.18, 5.8), Color(0.62, 0.60, 0.56), idx, 0, false)
 	# Walkable interior ramp/staircase connecting Floor 1 -> Floor 2 (NavMesh walkable!)
 	var stair := StaticBody3D.new()
 	stair.position = Vector3(-2.9, floor_h * 0.5, 0.2)
@@ -288,27 +302,27 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	stair.add_child(sc)
 	house.add_child(stair)
 
-	# Build 2 floors of destructible textured walls with shatterable front windows
+	# Build 2 floors of Geo-Mod destructible textured walls registered to (house_id = idx, floor = f)
 	for f in range(2):
 		var by := float(f) * floor_h
 		var wy := by + floor_h * 0.5 + 0.08
 		# Back, left, and right load-bearing walls
-		_add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col)
-		_add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col)
-		_add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col)
+		_add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col, idx, f)
+		_add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
+		_add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
-			_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col, idx, f)
 			_add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
 			_add_visual_box(house, Vector3(-1.8, by + 1.0, 3.04), Vector3(1.96, 0.08, 0.16), trim_col, 0.65)
 			_add_visual_box(house, Vector3(-1.8, by + 2.38, 3.04), Vector3(2.0, 0.10, 0.14), trim_col, 0.65)
 
-			_add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col, idx, f)
 
 			var door := HouseDoor.new()
 			door.position = Vector3(2.38, 0.12, 2.9)
@@ -318,12 +332,12 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 			_add_visual_box(house, Vector3(-1.1, 0.16, 3.02), Vector3(5.8, 0.24, 0.08), Color(0.55, 0.55, 0.53), 0.88)
 		else:
 			# Front 2nd Floor: Two wide shatterable windows with sills & lintels
-			_add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col)
-			_add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col)
+			_add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
+			_add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
 			for wx in [-1.85, 1.85]:
-				_add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col)
-				_add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col)
+				_add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col, idx, f)
+				_add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col, idx, f)
 				_add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
 				_add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65)
 				_add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65)
@@ -331,10 +345,9 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		# Horizontal floor-line cornice band
 		_add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68)
 
-	# Overhanging roof eave + parapet coping + corner downspout + 2nd-floor AC unit
+	# Destructible overhanging roof slab (collapses into concrete chunks when Floor 1/2 fails!)
 	var top_y := floor_h * 2.0 + 0.18
-	_add_static_box_mat(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), PBRMaterials.make_concrete(roof_col))
-	_add_visual_box(house, Vector3(0.0, top_y - 0.14, 0.0), Vector3(8.5, 0.10, 6.1), trim_col, 0.72)
+	_add_destructible_slab(house, Vector3(0.0, top_y, 0.0), Vector3(8.8, 0.24, 6.4), roof_col, idx, 1, true)
 	_add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55)
 	var ac_side := -1.0 if idx % 2 == 0 else 1.0
 	_add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52)
@@ -396,11 +409,17 @@ func _build_tropical_tree(pos: Vector3) -> void:
 		crown.material_override = leaf_mat
 		tree.add_child(crown)
 
-func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color) -> void:
+func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> void:
 	var wall := DestructibleWall.new()
 	wall.position = pos
 	parent.add_child(wall)
-	wall.setup_box(size, color)
+	wall.setup_box(size, color, p_house_id, p_floor, true, false, false, true)
+
+func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int, p_floor: int, p_is_roof: bool) -> void:
+	var slab := DestructibleWall.new()
+	slab.position = pos
+	parent.add_child(slab)
+	slab.setup_box(size, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false)
 
 func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> void:
 	var win := ShatterableWindow.new()
@@ -564,3 +583,7 @@ func _on_mode_changed(_new_mode: int) -> void:
 func _on_kill_recorded(killer_name: String, victim_name: String, weapon: String) -> void:
 	if _hud_feed != null:
 		_hud_feed.text = "%s eliminated %s (%s)" % [killer_name, victim_name, weapon]
+
+func _on_building_collapsed(house_id: int, floor_index: int) -> void:
+	if _hud_feed != null:
+		_hud_feed.text = "HOUSE %d STRUCTURAL COLLAPSE! (Floor %d load-bearing failure!)" % [house_id + 1, floor_index + 1]
