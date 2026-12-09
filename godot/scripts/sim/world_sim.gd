@@ -29,6 +29,10 @@ var _persistent_rubble: Array[Node] = []
 var _persistent_slabs: Array[Node] = []
 const MAX_PERSISTENT_RUBBLE: int = 180
 const MAX_PERSISTENT_SLABS: int = 84
+const FlameParticleShader := preload("res://shaders/flame_particle.gdshader")
+const SmokeParticleShader := preload("res://shaders/smoke_particle.gdshader")
+var _flame_shader_mat: ShaderMaterial = null
+var _smoke_shader_mat: ShaderMaterial = null
 var _nav_region: NavigationRegion3D = null
 var _terrain: Node = null
 var _water_grid: Node = null
@@ -412,20 +416,12 @@ func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	fx.global_position = center
 	var puff_tex := get_soft_puff_texture()
 
-	# 0. Dynamic Explosion Flash OmniLight3D + Ground Scorch Mark!
-	var flash := OmniLight3D.new()
-	flash.light_color = Color(1.0, 0.64, 0.22)
-	flash.light_energy = 8.5
-	flash.omni_range = maxf(10.0, radius * 2.4)
-	fx.add_child(flash)
-	var flash_tw := fx.create_tween()
-	flash_tw.tween_property(flash, "light_energy", 0.0, 0.34).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-
+	# 0. Persistent Ground Scorch Mark!
 	if center.y < 2.2:
 		var scorch := MeshInstance3D.new()
-		var sq := QuadMesh.new()
-		sq.size = Vector2(radius * 1.15, radius * 1.15)
-		scorch.mesh = sq
+		var scq := QuadMesh.new()
+		scq.size = Vector2(radius * 1.15, radius * 1.15)
+		scorch.mesh = scq
 		var smat := StandardMaterial3D.new()
 		smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		smat.albedo_texture = puff_tex
@@ -467,16 +463,12 @@ func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	fgt.gradient = fg
 	fp.color_ramp = fgt
 	fire_p.process_material = fp
+	if _flame_shader_mat == null:
+		_flame_shader_mat = ShaderMaterial.new()
+		_flame_shader_mat.shader = FlameParticleShader
 	var fq := QuadMesh.new()
-	fq.size = Vector2(1.4, 1.4)
-	var fm := StandardMaterial3D.new()
-	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	fm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	fm.vertex_color_use_as_albedo = true
-	fm.albedo_texture = puff_tex
-	fq.material = fm
+	fq.size = Vector2(1.45, 2.05)
+	fq.material = _flame_shader_mat
 	fire_p.draw_pass_1 = fq
 	fx.add_child(fire_p)
 	fire_p.emitting = true
@@ -507,15 +499,12 @@ func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	sgt.gradient = sg
 	sp.color_ramp = sgt
 	smoke_p.process_material = sp
+	if _smoke_shader_mat == null:
+		_smoke_shader_mat = ShaderMaterial.new()
+		_smoke_shader_mat.shader = SmokeParticleShader
 	var sq := QuadMesh.new()
-	sq.size = Vector2(1.75, 1.75)
-	var sm := StandardMaterial3D.new()
-	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	sm.vertex_color_use_as_albedo = true
-	sm.albedo_texture = puff_tex
-	sq.material = sm
+	sq.size = Vector2(2.05, 2.05)
+	sq.material = _smoke_shader_mat
 	smoke_p.draw_pass_1 = sq
 	fx.add_child(smoke_p)
 	smoke_p.emitting = true

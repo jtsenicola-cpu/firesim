@@ -6,7 +6,12 @@ extends Node3D
 ## 3) Glowing golden embers drifting upward in the thermal updraft
 ## Radiates heat to ignite fighters, trigger BLEVE on Red LPG tanks, and char/weaken walls.
 
+const FlameShader := preload("res://shaders/flame_particle.gdshader")
+const SmokeShader := preload("res://shaders/smoke_particle.gdshader")
+
 static var _soft_puff_tex: ImageTexture = null
+static var _flame_mat_shared: ShaderMaterial = null
+static var _smoke_mat_shared: ShaderMaterial = null
 
 var intensity: float = 1.0
 var radius: float = 1.95
@@ -60,18 +65,16 @@ func setup(world_pos: Vector3, initial_intensity: float = 1.0, shooter: Node = n
 	fproc.gravity = Vector3(0.0, 2.2, 0.0)
 	fproc.initial_velocity_min = 1.2
 	fproc.initial_velocity_max = 2.6
-	fproc.angular_velocity_min = -90.0
-	fproc.angular_velocity_max = 90.0
-	fproc.scale_min = 0.55
-	fproc.scale_max = 1.15
+	fproc.scale_min = 0.65
+	fproc.scale_max = 1.28
 	fproc.turbulence_enabled = true
 	fproc.turbulence_noise_strength = 1.4
 	fproc.turbulence_noise_scale = 2.8
 	var fgrad := Gradient.new()
-	fgrad.add_point(0.0, Color(1.0, 0.96, 0.72, 0.92))
-	fgrad.add_point(0.28, Color(1.0, 0.58, 0.10, 0.88))
-	fgrad.add_point(0.68, Color(0.86, 0.18, 0.02, 0.65))
-	fgrad.add_point(1.0, Color(0.25, 0.04, 0.01, 0.0))
+	fgrad.add_point(0.0, Color(1.0, 0.98, 0.88, 0.95))
+	fgrad.add_point(0.32, Color(1.0, 0.78, 0.45, 0.92))
+	fgrad.add_point(0.72, Color(0.95, 0.42, 0.16, 0.68))
+	fgrad.add_point(1.0, Color(0.45, 0.10, 0.02, 0.0))
 	var fgrad_tex := GradientTexture1D.new()
 	fgrad_tex.gradient = fgrad
 	fproc.color_ramp = fgrad_tex
@@ -84,16 +87,12 @@ func setup(world_pos: Vector3, initial_intensity: float = 1.0, shooter: Node = n
 	fproc.scale_curve = fscale_tex
 	_flame_particles.process_material = fproc
 
+	if _flame_mat_shared == null:
+		_flame_mat_shared = ShaderMaterial.new()
+		_flame_mat_shared.shader = FlameShader
 	var fquad := QuadMesh.new()
-	fquad.size = Vector2(0.95, 0.95)
-	var fmat := StandardMaterial3D.new()
-	fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	fmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	fmat.vertex_color_use_as_albedo = true
-	fmat.albedo_texture = puff_tex
-	fquad.material = fmat
+	fquad.size = Vector2(1.08, 1.62)
+	fquad.material = _flame_mat_shared
 	_flame_particles.draw_pass_1 = fquad
 	add_child(_flame_particles)
 
@@ -129,15 +128,12 @@ func setup(world_pos: Vector3, initial_intensity: float = 1.0, shooter: Node = n
 	sproc.scale_curve = sscale_tex
 	_smoke_particles.process_material = sproc
 
+	if _smoke_mat_shared == null:
+		_smoke_mat_shared = ShaderMaterial.new()
+		_smoke_mat_shared.shader = SmokeShader
 	var squad := QuadMesh.new()
-	squad.size = Vector2(1.15, 1.15)
-	var smat := StandardMaterial3D.new()
-	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	smat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	smat.vertex_color_use_as_albedo = true
-	smat.albedo_texture = puff_tex
-	squad.material = smat
+	squad.size = Vector2(1.35, 1.35)
+	squad.material = _smoke_mat_shared
 	_smoke_particles.draw_pass_1 = squad
 	add_child(_smoke_particles)
 

@@ -6,6 +6,8 @@ extends StaticBody3D
 ## - Multi-material debris (masonry chunks + splintered wooden timber planks) + dust bursts + NavMesh rebake
 
 const DestructionShader := preload("res://shaders/wall_destruction.gdshader")
+const SmokeParticleShader := preload("res://shaders/smoke_particle.gdshader")
+static var _dust_mat_shared: ShaderMaterial = null
 
 @export var max_hp: float = 100.0
 var hp: float = 100.0
@@ -482,15 +484,12 @@ func _spawn_dust_burst(origin: Vector3) -> void:
 	dp.color_ramp = dgt
 	dust.process_material = dp
 
+	if _dust_mat_shared == null:
+		_dust_mat_shared = ShaderMaterial.new()
+		_dust_mat_shared.shader = SmokeParticleShader
 	var dq := QuadMesh.new()
-	dq.size = Vector2(1.45, 1.45)
-	var dm := StandardMaterial3D.new()
-	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	dm.vertex_color_use_as_albedo = true
-	dm.albedo_texture = WorldSim.get_soft_puff_texture()
-	dq.material = dm
+	dq.size = Vector2(1.75, 1.75)
+	dq.material = _dust_mat_shared
 	dust.draw_pass_1 = dq
 	root.add_child(dust)
 	dust.global_position = origin

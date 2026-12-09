@@ -100,30 +100,33 @@ void fragment() {
 	col *= mix(1.0, 0.88, rain * wall_vert * 0.40);
 	col = mix(col, col * vec3(0.44, 0.42, 0.37), base_grime * 0.58);
 
-	// 2. Sharp Voronoi hairline masonry fracture cracks & concrete spalling halo
+	// 2. Organic jagged masonry fracture cracks, chipped concrete spalling & surface bump!
 	float crack_drive = clamp(u_damage * 1.15 + u_stress * 0.65, 0.0, 1.0);
 	float surf_crack = 0.0;
+	float spall_mask = 0.0;
 	if (crack_drive > 0.03) {
 		vec3 warp = vec3(
-			fbm3d(v_world_pos * 1.6 + vec3(2.1)),
-			fbm3d(v_world_pos * 1.6 + vec3(7.4)),
-			fbm3d(v_world_pos * 1.6 + vec3(13.2))
-		) * 0.32;
-		vec2 vor = voronoi_edge(v_world_pos * 1.55 + warp);
-		float crack_w = mix(0.014, 0.085, crack_drive);
-		float primary = 1.0 - smoothstep(0.004, crack_w, vor.x);
-		vec2 vor_fine = voronoi_edge(v_world_pos * 3.8 + warp * 1.4);
-		float branch = (1.0 - smoothstep(0.003, crack_w * 0.55, vor_fine.x)) * smoothstep(0.25, 0.85, crack_drive);
-		surf_crack = clamp(max(primary, branch * 0.8), 0.0, 1.0) * smoothstep(0.02, 0.20, crack_drive);
+			fbm3d(v_world_pos * 2.1 + vec3(2.1)),
+			fbm3d(v_world_pos * 2.1 + vec3(7.4)),
+			fbm3d(v_world_pos * 2.1 + vec3(13.2))
+		) * 0.62;
+		// Cluster cracks organically instead of uniform spiderwebbing across the entire wall
+		float cluster = smoothstep(0.18, 0.72, fbm3d(v_world_pos * 0.95) + crack_drive * 0.42);
+		vec2 vor = voronoi_edge(v_world_pos * 1.35 + warp);
+		float crack_w = mix(0.012, 0.068, crack_drive);
+		float primary = (1.0 - smoothstep(0.004, crack_w, vor.x)) * cluster;
+		vec2 vor_fine = voronoi_edge(v_world_pos * 3.4 + warp * 1.45);
+		float branch = (1.0 - smoothstep(0.003, crack_w * 0.48, vor_fine.x)) * smoothstep(0.30, 0.88, crack_drive) * cluster;
+		surf_crack = clamp(max(primary, branch * 0.75), 0.0, 1.0) * smoothstep(0.03, 0.22, crack_drive);
 
-		// Chipped plaster spalling halo exposing raw gray masonry mortar
-		float spall = smoothstep(0.04, 0.42, surf_crack) * crack_drive;
-		vec3 mortar_col = vec3(0.38, 0.37, 0.35) * (0.78 + 0.35 * micro);
-		col = mix(col, mortar_col, spall * 0.65);
+		// Chipped plaster spalling halo exposing raw gray masonry mortar + bright chipped edge
+		spall_mask = smoothstep(0.06, 0.48, surf_crack + (fbm3d(v_world_pos * 4.2) - 0.5) * 0.28 * crack_drive) * crack_drive;
+		vec3 mortar_col = vec3(0.42, 0.41, 0.39) * (0.76 + 0.38 * micro);
+		col = mix(col, mortar_col, spall_mask * 0.78);
 
 		// Deep dark fracture fissure
-		float fissure = smoothstep(0.42, 0.90, surf_crack);
-		col = mix(col, vec3(0.03, 0.028, 0.03), fissure * 0.92);
+		float fissure = smoothstep(0.45, 0.92, surf_crack);
+		col = mix(col, vec3(0.04, 0.035, 0.035), fissure * 0.90);
 	}
 
 	// 3. Multi-zone fire charring, rising soot & animated glowing smoldering embers
@@ -141,8 +144,19 @@ void fragment() {
 		}
 	}
 
+	// 4. Procedural micro-bump & crack-recess normal perturbation so cracks catch sun & firelight!
+	float h_bump = micro * 0.14 - spall_mask * 0.35 - surf_crack * 0.95;
+	vec3 dpdx = dFdx(VERTEX);
+	vec3 dpdy = dFdy(VERTEX);
+	float dhdx = dFdx(h_bump);
+	float dhdy = dFdy(h_bump);
+	vec3 surf_grad = normalize(cross(dpdx, dpdy));
+	if (length(dpdx) > 0.0001 && length(dpdy) > 0.0001) {
+		NORMAL = normalize(NORMAL - (dpdx * dhdx + dpdy * dhdy) * 1.8);
+	}
+
 	ALBEDO = col;
-	ROUGHNESS = clamp(mix(0.86, 0.96, max(surf_crack, u_char)) + (micro - 0.5) * 0.14, 0.55, 0.98);
+	ROUGHNESS = clamp(mix(0.86, 0.97, max(surf_crack, u_char)) + (micro - 0.5) * 0.14, 0.58, 0.98);
 	METALLIC = 0.02;
 
 	// Subtle glowing orange-red embers inside charred fissures

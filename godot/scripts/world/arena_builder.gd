@@ -74,11 +74,27 @@ func _check_cli_screenshot() -> void:
 			test_upper_water = true
 		elif arg == "--test-thermal-furniture":
 			test_thermal_furn = true
+	var test_flames_closeup: bool = OS.get_cmdline_user_args().has("--test-flames-closeup")
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_thermal_furn:
+	if test_flames_closeup:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		for _s in range(6):
+			await get_tree().process_frame
+		# Move Sandbox God Camera right up close to House 1 & 2 facade + raging fires!
+		if _sandbox_ctrl != null:
+			_sandbox_ctrl.global_position = Vector3(-9.5, 4.2, 8.6)
+			_sandbox_ctrl.look_at(Vector3(-8.4, 2.2, 0.2), Vector3.UP)
+		WorldSim.trigger_explosion(Vector3(-7.8, 1.5, 1.2), 3.6, 175.0, 0.0, null, "C4")
+		for fpos in [Vector3(-7.4, 0.15, 2.3), Vector3(-6.2, 0.25, 0.9), Vector3(-8.5, 0.2, 2.5)]:
+			var fh := FireHazardScript.new()
+			add_child(fh)
+			fh.setup(fpos, 1.35, null)
+		for _d in range(36):
+			await get_tree().process_frame
+	elif test_thermal_furn:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		_cutaway_enabled = true
 		for n in _front_facade_nodes:
@@ -413,6 +429,8 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		var right_w := _add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
 		var _keep_ref := [back_w, left_w, right_w]
 		var front_anchor_wall: DestructibleWall = null
+		var front_left_wall: DestructibleWall = null
+		var front_right_wall: DestructibleWall = null
 
 		# Furnish each floor so blown-out walls reveal rich living rooms, kitchens & bedrooms!
 		var support_slab: Node = floor_slabs[f - 1] if (f > 0 and f - 1 < floor_slabs.size()) else null
@@ -420,7 +438,8 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 
 		if f == 0:
 			# Front Ground Floor: Window on left (-1.8) + Entry Door on right (+2.4)
-			_front_facade_nodes.append(_add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f))
+			front_left_wall = _add_destructible_wall(house, Vector3(-3.35, wy, 2.9), Vector3(1.3, floor_h, 0.22), wall_col, idx, f)
+			_front_facade_nodes.append(front_left_wall)
 			var sill_w := _add_destructible_wall(house, Vector3(-1.8, by + 0.55, 2.9), Vector3(1.8, 0.96, 0.22), wall_col, idx, f)
 			var lint_w := _add_destructible_wall(house, Vector3(-1.8, by + 2.68, 2.9), Vector3(1.8, 0.72, 0.22), wall_col, idx, f)
 			var w0 := _add_shatterable_window(house, Vector3(-1.8, by + 1.68, 2.9), Vector3(1.76, 1.32, 0.10))
@@ -433,6 +452,7 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 			var mid_w := _add_destructible_wall(house, Vector3(0.4, wy, 2.9), Vector3(2.6, floor_h, 0.22), wall_col, idx, f)
 			front_anchor_wall = mid_w
 			var right_f := _add_destructible_wall(house, Vector3(3.55, wy, 2.9), Vector3(1.0, floor_h, 0.22), wall_col, idx, f)
+			front_right_wall = right_f
 			var door_lint := _add_destructible_wall(house, Vector3(2.38, by + 2.70, 2.9), Vector3(1.36, 0.70, 0.22), wall_col, idx, f)
 
 			var door := HouseDoor.new()
@@ -448,8 +468,10 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 		else:
 			# Front 2nd & 3rd Floors: Two wide shatterable windows with sills & lintels bound to their walls
 			var fl_l := _add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			front_left_wall = fl_l
 			front_anchor_wall = _add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
 			var fl_r := _add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			front_right_wall = fl_r
 			_front_facade_nodes.append(fl_l)
 			_front_facade_nodes.append(front_anchor_wall)
 			_front_facade_nodes.append(fl_r)
@@ -465,10 +487,15 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 				for fn in [sw, lw, w1, s1, l1]:
 					_front_facade_nodes.append(fn)
 
-		# Horizontal floor-line cornice band (bound to front wall so it never floats across a blown-out facade!)
-		var cornice := _add_visual_box(house, Vector3(0.0, by + floor_h + 0.05, 3.03), Vector3(8.34, 0.12, 0.10), trim_col, 0.68)
-		WorldSim.register_house_decor(idx, f, cornice, front_anchor_wall)
-		_front_facade_nodes.append(cornice)
+		# Segmented floor-line cornice bands (each bound to its own wall so nothing EVER floats over a blown-out gap!)
+		for cseg in [
+			{ "x": -2.75, "w": 2.75, "wall": front_left_wall },
+			{ "x": 0.0, "w": 2.80, "wall": front_anchor_wall },
+			{ "x": 2.75, "w": 2.75, "wall": front_right_wall },
+		]:
+			var cornice := _add_visual_box(house, Vector3(float(cseg["x"]), by + floor_h + 0.05, 3.03), Vector3(float(cseg["w"]), 0.12, 0.10), trim_col, 0.68)
+			WorldSim.register_house_decor(idx, f, cornice, cseg["wall"])
+			_front_facade_nodes.append(cornice)
 
 	# Destructible overhanging roof slab atop Floor 3 (collapses when lower floors fail!)
 	var top_y := floor_h * 3.0 + 0.18
@@ -545,23 +572,30 @@ func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
 		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
 		flag_mats.append(fm)
 
+	var rope_mat := StandardMaterial3D.new()
+	rope_mat.albedo_color = Color(0.86, 0.85, 0.80)
+	rope_mat.roughness = 0.85
+
 	for i in range(pole_xs.size() - 1):
 		var x0: float = pole_xs[i]
 		var x1: float = pole_xs[i + 1]
-		var span: float = absf(x1 - x0)
-		var mx: float = (x0 + x1) * 0.5
-		# 2 parallel dark overhead power lines connecting the concrete utility poles
+		# 2 parallel catenary-drooping overhead power lines connecting the concrete utility poles
+		var wire_segs := 8
 		for z_off in [-0.24, 0.24]:
-			var w := MeshInstance3D.new()
-			var wb := BoxMesh.new()
-			wb.size = Vector3(span, 0.035, 0.035)
-			w.mesh = wb
-			w.material_override = wire_mat
-			w.position = Vector3(mx, 5.05, 3.55 + z_off)
-			add_child(w)
-		# Colorful drooping fiesta banderitas strung across the boulevard!
+			for si in range(wire_segs):
+				var t0: float = float(si) / float(wire_segs)
+				var t1: float = float(si + 1) / float(wire_segs)
+				var p0 := Vector3(lerpf(x0, x1, t0), 5.05 - sin(t0 * PI) * 0.28, 3.55 + z_off)
+				var p1 := Vector3(lerpf(x0, x1, t1), 5.05 - sin(t1 * PI) * 0.28, 3.55 + z_off)
+				_add_catenary_seg(p0, p1, 0.028, wire_mat)
+		# Colorful drooping fiesta banderitas + nylon rope connecting their tops!
 		var flags_count := 10
 		for fi in range(flags_count):
+			var t0: float = float(fi) / float(flags_count)
+			var t1: float = float(fi + 1) / float(flags_count)
+			var rp0 := Vector3(lerpf(x0, x1, t0), 5.14 - sin(t0 * PI) * 0.65, 3.55)
+			var rp1 := Vector3(lerpf(x0, x1, t1), 5.14 - sin(t1 * PI) * 0.65, 3.55)
+			_add_catenary_seg(rp0, rp1, 0.018, rope_mat)
 			var t: float = (float(fi) + 0.5) / float(flags_count)
 			var sag: float = sin(t * PI) * 0.65
 			var fx: float = lerpf(x0, x1, t)
@@ -574,6 +608,20 @@ func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
 			flag.position = Vector3(fx, fy, 3.55)
 			flag.rotation_degrees = Vector3(0.0, 0.0, 180.0)
 			add_child(flag)
+
+func _add_catenary_seg(p0: Vector3, p1: Vector3, thick: float, mat: Material) -> void:
+	var diff := p1 - p0
+	var seg_len := diff.length()
+	if seg_len < 0.01:
+		return
+	var m := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(thick, thick, seg_len + 0.02)
+	m.mesh = bm
+	m.material_override = mat
+	add_child(m)
+	m.global_position = p0.lerp(p1, 0.5)
+	m.look_at(p1, Vector3.UP)
 
 func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> DestructibleWall:
 	var wall := DestructibleWall.new()
