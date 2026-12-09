@@ -5,14 +5,15 @@ extends Node3D
 ## - Shootable explosive Red LPG tanks + CHB street cover
 ## - Baked 3D NavMesh + 1 playable player fighter + 3 NavMesh AI fighters + crosshair/hitmarker HUD
 
+const CrosshairHUDScript := preload("res://scripts/world/crosshair_hud.gd")
+
 var _nav_region: NavigationRegion3D = null
 var _player: FighterController = null
 var _hud_hp: Label = null
 var _hud_mode: Label = null
 var _hud_weapon: Label = null
 var _hud_feed: Label = null
-var _crosshair: ColorRect = null
-var _hitmarker_timer: float = 0.0
+var _crosshair_hud: Control = null
 
 func _ready() -> void:
 	# Default to Deathmatch so player can test Rifle, RPG-7 wall breaches, Grenades & LPG tanks right away ([M] toggles Melee)
@@ -369,14 +370,9 @@ func _setup_hud() -> void:
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 
-	# Centered crosshair dot (flashes red/gold on hit confirm; ignores mouse so it never blocks clicks)
-	_crosshair = ColorRect.new()
-	_crosshair.size = Vector2(6, 6)
-	_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
-	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
-	_crosshair.position = Vector2(-3, -3)
-	canvas.add_child(_crosshair)
+	# Dynamic tactical crosshair + target-hover color + CoD-style X hitmarker
+	_crosshair_hud = CrosshairHUDScript.new()
+	canvas.add_child(_crosshair_hud)
 
 	var panel := PanelContainer.new()
 	panel.position = Vector2(20, 20)
@@ -420,15 +416,10 @@ func _setup_hud() -> void:
 	_hud_feed.modulate = Color(0.98, 0.82, 0.32)
 	vbox.add_child(_hud_feed)
 
-func _process(delta: float) -> void:
-	if _hitmarker_timer > 0.0:
-		_hitmarker_timer = maxf(0.0, _hitmarker_timer - delta)
-		if _hitmarker_timer <= 0.0 and _crosshair != null:
-			_crosshair.color = Color(1.0, 1.0, 1.0, 0.85)
-			_crosshair.size = Vector2(6, 6)
-			_crosshair.position = Vector2(-3, -3)
-
+func _process(_delta: float) -> void:
 	if _player != null and is_instance_valid(_player):
+		if _crosshair_hud != null:
+			_crosshair_hud.set_aim_state(_player.is_hovering_enemy, _player.is_aiming_ads)
 		if _hud_hp != null:
 			_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
 				int(round(_player.hp)),
@@ -440,11 +431,8 @@ func _process(delta: float) -> void:
 			_hud_weapon.text = "WEAPON: %s   ([1] Fists | [2] Rifle | [3] RPG-7 | [G] Grenade)" % _player.get_weapon_label()
 
 func _on_player_hit(was_kill: bool) -> void:
-	_hitmarker_timer = 0.16
-	if _crosshair != null:
-		_crosshair.color = Color(1.0, 0.25, 0.20, 1.0) if was_kill else Color(1.0, 0.85, 0.18, 1.0)
-		_crosshair.size = Vector2(10, 10)
-		_crosshair.position = Vector2(-5, -5)
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_hitmarker(was_kill)
 
 func _on_mode_changed(_new_mode: int) -> void:
 	if _hud_mode != null:

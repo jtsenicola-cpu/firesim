@@ -33,6 +33,8 @@ var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
 var hit_flash_timer: float = 0.0
 var weapon_slot: int = WeaponSlot.RIFLE
+var is_hovering_enemy: bool = false
+var is_aiming_ads: bool = false
 var _shake_trauma: float = 0.0
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
@@ -192,9 +194,18 @@ func _process(delta: float) -> void:
 		if absf(key_yaw) > 0.01 or absf(key_pitch) > 0.01:
 			_aim_yaw += key_yaw * 2.2 * delta
 			_aim_pitch = clampf(_aim_pitch + key_pitch * 1.6 * delta, -0.85, 0.65)
+		is_aiming_ads = Input.is_action_pressed("secondary_action")
+		if _camera != null:
+			var target_fov := 48.0 if is_aiming_ads else 68.0
+			_camera.fov = lerpf(_camera.fov, target_fov, clampf(delta * 14.0, 0.0, 1.0))
 	if _camera_pivot != null:
 		_camera_pivot.global_position = global_position + Vector3(0.0, 1.55, 0.0)
 		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, 0.0)
+	if is_player and _camera != null and not is_ko:
+		var hover_info := _query_camera_aim(RIFLE_RANGE)
+		is_hovering_enemy = bool(hover_info["enemy_hover"])
+	else:
+		is_hovering_enemy = false
 
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
@@ -352,11 +363,33 @@ func _perform_melee_attack() -> void:
 		if res and res.collider != null and res.collider.has_method("apply_structural_damage"):
 			res.collider.apply_structural_damage(MELEE_DAMAGE, "melee", res.position)
 
+func _query_camera_aim(max_range: float) -> Dictionary:
+	var fallback_dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	if _camera == null or not _camera.is_inside_tree():
+		return { "point": global_position + Vector3(0.0, 1.44, 0.0) + fallback_dir * max_range, "enemy_hover": false }
+	var cam_from := _camera.global_position
+	var cam_dir := -_camera.global_transform.basis.z
+	var cam_to := cam_from + cam_dir * max_range
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(cam_from, cam_to)
+	q.exclude = [self]
+	var res := space.intersect_ray(q)
+	if res:
+		var col: Object = res.collider
+		var is_enemy := (col is FighterController and col != self and not (col as FighterController).is_ko) or (col is ExplosiveProp)
+		return { "point": res.position, "enemy_hover": is_enemy }
+	return { "point": cam_to, "enemy_hover": false }
+
 func _perform_rifle_shot() -> void:
 	attack_cooldown = 0.115
-	_shake_trauma = minf(1.0, _shake_trauma + 0.14)
+	_shake_trauma = minf(1.0, _shake_trauma + 0.12)
 	var origin := global_position + Vector3(0.0, 1.44, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
-	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var dir: Vector3
+	if is_player and _camera != null:
+		var aim_pt: Vector3 = _query_camera_aim(RIFLE_RANGE)["point"]
+		dir = (aim_pt - origin).normalized()
+	else:
+		dir = (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
 	var end_pos := origin + dir * RIFLE_RANGE
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
@@ -373,6 +406,7 @@ func _perform_rifle_shot() -> void:
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position, self)
+				hit_confirmed.emit(false)
 			else:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
 	_spawn_tracer_and_muzzle(origin, end_pos)
@@ -384,7 +418,12 @@ func _fire_rpg_rocket() -> void:
 	if root == null:
 		return
 	var origin := global_position + Vector3(0.0, 1.45, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.26, 0.0, -0.65))
-	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var dir: Vector3
+	if is_player and _camera != null:
+		var aim_pt: Vector3 = _query_camera_aim(60.0)["point"]
+		dir = (aim_pt - origin).normalized()
+	else:
+		dir = (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
 	var proj := ExplosiveProjectile.new()
 	root.add_child(proj)
 	proj.launch(origin, dir * 28.0, self, false)
@@ -395,7 +434,12 @@ func _throw_frag_grenade() -> void:
 	if root == null:
 		return
 	var origin := global_position + Vector3(0.0, 1.52, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.24, 0.0, -0.45))
-	var dir := (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var dir: Vector3
+	if is_player and _camera != null:
+		var aim_pt: Vector3 = _query_camera_aim(40.0)["point"]
+		dir = (aim_pt - origin).normalized()
+	else:
+		dir = (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
 	var proj := ExplosiveProjectile.new()
 	root.add_child(proj)
 	proj.launch(origin, dir * 15.5 + Vector3.UP * 4.8, self, true)
