@@ -69,12 +69,9 @@ func setup(skeleton: Skeleton3D) -> bool:
 					seg_len = clampf(delta_local.length(), 0.12, 0.44)
 					local_dir = delta_local.normalized()
 
-		# CapsuleMesh/Shape extends along local Y; orient Y along local_dir and center at mid-segment.
-		# CRITICAL: joint_offset is relative to the PhysicalBone3D center (body_offset), so the anatomical
-		# joint pivot at bone origin (0,0,0) is body_offset.affine_inverse()!
 		var rot_q := Quaternion(Vector3.UP, local_dir)
 		pb.body_offset = Transform3D(Basis(rot_q), local_dir * (seg_len * 0.5))
-		pb.joint_offset = pb.body_offset.affine_inverse()
+		pb.joint_offset = Transform3D.IDENTITY
 
 		var col := CollisionShape3D.new()
 		var cap := CapsuleShape3D.new()
@@ -91,8 +88,8 @@ func setup(skeleton: Skeleton3D) -> bool:
 				pb.set("joint_constraints/%s/linear_limit_enabled" % axis, true)
 				pb.set("joint_constraints/%s/linear_limit_lower" % axis, 0.0)
 				pb.set("joint_constraints/%s/linear_limit_upper" % axis, 0.0)
-				pb.set("joint_constraints/%s/linear_limit_softness" % axis, 0.9)
-				pb.set("joint_constraints/%s/linear_limit_damping" % axis, 1.4)
+				pb.set("joint_constraints/%s/linear_limit_softness" % axis, 0.01)
+				pb.set("joint_constraints/%s/linear_limit_damping" % axis, 1.0)
 				pb.set("joint_constraints/%s/angular_limit_enabled" % axis, true)
 				pb.set("joint_constraints/%s/angular_limit_softness" % axis, 0.72)
 				pb.set("joint_constraints/%s/angular_limit_restitution" % axis, 0.0)

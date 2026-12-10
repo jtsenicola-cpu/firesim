@@ -877,19 +877,15 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 			if _anim_player != null:
 				_anim_player.stop()
 			_ragdoll.activate(pre_vel, imp, impact_pt, true)
-		elif _ragdoll != null:
-			# AAA 2-Stage Hybrid Death: play real mocap flinch/knee-buckle (0.34s), then hand off seamlessly to Euphoria ragdoll!
-			_play_anim("rifle_death_from_front_headshot", 0.08, false, 1.22)
-			get_tree().create_timer(0.34).timeout.connect(func() -> void:
-				if not is_instance_valid(self) or not is_ko or _death_handoff_token != my_token:
-					return
-				if _anim_player != null:
-					_anim_player.stop()
-				if _ragdoll != null:
-					_ragdoll.activate(pre_vel * 0.5, imp, impact_pt, false)
-			)
 		else:
-			_play_anim("rifle_death_from_front_headshot", 0.12, false)
+			# Bullet & Melee kills: orient cleanly toward the shot and play full Hollywood mocap death!
+			# Preserves 100% muscular proportions, natural weight, zero limb stretching & zero jelly.
+			if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
+				var to_atk := (attacker as Node3D).global_position - global_position
+				to_atk.y = 0.0
+				if to_atk.length_squared() > 0.04:
+					rotation.y = atan2(-to_atk.x, -to_atk.z)
+			_play_anim("rifle_death_from_front_headshot", 0.08, false, 1.18)
 
 func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	var root := get_tree().current_scene
@@ -1034,15 +1030,17 @@ func _strip_horizontal_root_motion(ap: AnimationPlayer) -> void:
 			if src_anim == null:
 				continue
 			var anim: Animation = src_anim.duplicate()
-			for t in range(anim.get_track_count()):
-				if anim.track_get_type(t) != Animation.TYPE_POSITION_3D:
-					continue
-				var path_str := String(anim.track_get_path(t))
-				if path_str.to_lower().contains("hips"):
-					var key_count := anim.track_get_key_count(t)
-					for k in range(key_count):
-						var pos: Vector3 = anim.track_get_key_value(t, k)
-						anim.track_set_key_value(t, k, Vector3(0.0, pos.y, 0.0))
+			# Preserve natural backward stagger root motion on death animations!
+			if not anim_name.to_lower().contains("death"):
+				for t in range(anim.get_track_count()):
+					if anim.track_get_type(t) != Animation.TYPE_POSITION_3D:
+						continue
+					var path_str := String(anim.track_get_path(t))
+					if path_str.to_lower().contains("hips"):
+						var key_count := anim.track_get_key_count(t)
+						for k in range(key_count):
+							var pos: Vector3 = anim.track_get_key_value(t, k)
+							anim.track_set_key_value(t, k, Vector3(0.0, pos.y, 0.0))
 			new_lib.add_animation(anim_name, anim)
 		ap.remove_animation_library(lib_name)
 		ap.add_animation_library(lib_name, new_lib)
