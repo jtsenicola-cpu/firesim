@@ -29,6 +29,8 @@ var _skeleton: Skeleton3D = null
 var _simulator: PhysicalBoneSimulator3D = null
 var _phys_bones: Dictionary = {} ## bone_name -> PhysicalBone3D
 var _elapsed: float = 0.0
+var _hit_local_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
+var _brace_side: float = 1.0
 
 func setup(skeleton: Skeleton3D) -> bool:
 	if skeleton == null:
@@ -114,6 +116,8 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 	is_active = true
 	_elapsed = 0.0
 	muscle_strength = 1.0
+	_brace_side = -1.0 if randf() < 0.5 else 1.0
+	_hit_local_dir = hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
 
 	_simulator.active = true
 	_simulator.physical_bones_start_simulation()
@@ -144,19 +148,18 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 			p.linear_velocity += whole_kick
 			p.angular_velocity += spin_axis * randf_range(2.2, 4.2)
 	else:
-		# Bullet / Melee handoff after mocap stagger: keep hips heavy & grounded, snap upper torso/head back!
-		for bname in _phys_bones.keys():
-			var p: PhysicalBone3D = _phys_bones[bname]
-			if bname == "Head_6" or bname == "Neck_7" or bname == "Chest_8":
-				p.linear_velocity += kick_dir * (kick_speed * 0.75) + Vector3(0.0, -0.45, 0.0)
-			elif bname == "Hips_16" or bname == "Spine_9":
-				p.linear_velocity += kick_dir * (kick_speed * 0.25) + Vector3(0.0, -1.15, 0.0)
-			else:
-				p.linear_velocity += kick_dir * (kick_speed * 0.18)
-
-	# Extra localized stagger on struck bone so the body folds naturally around the wound
-	if closest_pb != null:
-		closest_pb.linear_velocity += kick_dir * (kick_speed * 0.52)
+		# Bullet / Melee handoff: apply COHERENT linear velocity across all bones (zero joint pulling!)
+		# and express the localized hit stagger as pure rotational torque!
+		var coherent_vel := kick_dir * (kick_speed * 0.42) + Vector3(0.0, -0.85, 0.0)
+		var recoil_axis := Vector3.UP.cross(kick_dir)
+		recoil_axis = recoil_axis.normalized() if recoil_axis.length_squared() > 0.01 else Vector3.RIGHT
+		for pb in _phys_bones.values():
+			var p: PhysicalBone3D = pb
+			p.linear_velocity += coherent_vel
+		if closest_pb != null:
+			closest_pb.angular_velocity += recoil_axis * clampf(kick_speed * 0.85, 1.8, 4.2)
+		if _phys_bones.has("Chest_8"):
+			(_phys_bones["Chest_8"] as PhysicalBone3D).angular_velocity += recoil_axis * clampf(kick_speed * 0.55, 1.2, 2.8)
 
 	# Subtle organic limb-relaxation angular velocity so arms & knees never freeze stiff
 	for limb_name in ["ArmL_2", "ArmR_5", "ForeL_1", "ForeR_4", "ShinL_11", "ShinR_14"]:
@@ -176,9 +179,42 @@ func _physics_process(delta: float) -> void:
 	if not is_active or _skeleton == null or _phys_bones.is_empty():
 		return
 	_elapsed += delta
-	muscle_strength = maxf(0.0, 1.0 - (_elapsed / 0.65))
+	# Smooth 0.95s neuromuscular consciousness decay: active bracing -> visible limp exhale on the ground!
+	muscle_strength = clampf(1.0 - (_elapsed / 0.95), 0.0, 1.0)
 
-	# Hard velocity clamps + restful ground settling (real gravity fall, zero jelly jitter!)
+	var hips_pb: PhysicalBone3D = _phys_bones.get("Hips_16", null)
+	var hips_basis: Basis = hips_pb.global_transform.basis.orthonormalized() if hips_pb != null else Basis.IDENTITY
+	var hips_up: Vector3 = hips_basis.y
+	var hips_fwd: Vector3 = -hips_basis.z
+
+	# 1. TRUE EUPHORIA ACTIVE MUSCLE REACTIONS (pure rotational torque ONLY — zero linear bone stretching!)
+	if muscle_strength > 0.05:
+		var m := muscle_strength
+		# Head/Neck protective chin-tuck (pure angular rotation — keeps head tucked without stretching neck!)
+		var head_pb: PhysicalBone3D = _phys_bones.get("Head_6", null)
+		if head_pb != null:
+			head_pb.angular_velocity += hips_basis.x * (2.6 * m * delta)
+		# Chest/Spine subtle involuntary recoil curl around the wound
+		var chest_pb: PhysicalBone3D = _phys_bones.get("Chest_8", null)
+		if chest_pb != null:
+			chest_pb.angular_velocity += hips_basis.x * (2.0 * m * delta) + hips_up * (1.4 * _brace_side * m * delta)
+		# Protective arm-brace: shoulders & forearms curl organically toward chest/ground (pure torque!)
+		for arm_info in [["ArmL_2", -1.0], ["ArmR_5", 1.0]]:
+			var apb: PhysicalBone3D = _phys_bones.get(arm_info[0], null)
+			if apb != null:
+				var side: float = float(arm_info[1])
+				apb.angular_velocity += hips_basis.x * (2.4 * m * delta) + hips_up * (1.6 * side * m * delta)
+		for fore_name in ["ForeL_1", "ForeR_4"]:
+			var fpb: PhysicalBone3D = _phys_bones.get(fore_name, null)
+			if fpb != null:
+				fpb.angular_velocity += hips_basis.x * (3.2 * m * delta)
+		# Natural knee flexion so legs bend organically as the body crumples
+		for shin_name in ["ShinL_11", "ShinR_14"]:
+			var spb: PhysicalBone3D = _phys_bones.get(shin_name, null)
+			if spb != null:
+				spb.angular_velocity += hips_basis.x * (2.4 * m * delta)
+
+	# 2. Hard velocity clamps + restful ground settling (zero jelly jitter, zero stretched limbs!)
 	for pb in _phys_bones.values():
 		var p: PhysicalBone3D = pb
 		if p.angular_velocity.length_squared() > 36.0:
@@ -186,7 +222,7 @@ func _physics_process(delta: float) -> void:
 		if p.linear_velocity.length_squared() > 196.0:
 			p.linear_velocity = p.linear_velocity.limit_length(14.0)
 		if muscle_strength > 0.02:
-			p.angular_velocity *= exp(-2.2 * muscle_strength * delta)
-		elif _elapsed > 1.4 and p.linear_velocity.length_squared() < 0.22:
-			p.linear_velocity *= exp(-5.0 * delta)
-			p.angular_velocity *= exp(-9.0 * delta)
+			p.angular_velocity *= exp(-2.0 * muscle_strength * delta)
+		elif _elapsed > 1.45 and p.linear_velocity.length_squared() < 0.24:
+			p.linear_velocity *= exp(-5.5 * delta)
+			p.angular_velocity *= exp(-9.5 * delta)

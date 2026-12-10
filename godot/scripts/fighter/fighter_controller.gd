@@ -877,15 +877,26 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 			if _anim_player != null:
 				_anim_player.stop()
 			_ragdoll.activate(pre_vel, imp, impact_pt, true)
-		else:
-			# Bullet & Melee kills: orient cleanly toward the shot and play full Hollywood mocap death!
-			# Preserves 100% muscular proportions, natural weight, zero limb stretching & zero jelly.
+		elif _ragdoll != null:
+			# TRUE EUPHORIA 2-STAGE DEATH:
+			# 1) 0.48s directional mocap stagger/knee-buckle (preserves full muscular posture & recoil)
+			# 2) Seamless handoff to zero-stretch Active Euphoria Ragdoll (chin-tuck, arm-brace, wall/ledge physics, limp exhale!)
 			if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
 				var to_atk := (attacker as Node3D).global_position - global_position
 				to_atk.y = 0.0
 				if to_atk.length_squared() > 0.04:
 					rotation.y = atan2(-to_atk.x, -to_atk.z)
-			_play_anim("rifle_death_from_front_headshot", 0.08, false, 1.18)
+			_play_anim("rifle_death_from_front_headshot", 0.07, false, 1.20)
+			get_tree().create_timer(0.48).timeout.connect(func() -> void:
+				if not is_instance_valid(self) or not is_ko or _death_handoff_token != my_token:
+					return
+				if _anim_player != null:
+					_anim_player.stop()
+				if _ragdoll != null:
+					_ragdoll.activate(pre_vel * 0.45, imp * 0.85, impact_pt, false)
+			)
+		else:
+			_play_anim("rifle_death_from_front_headshot", 0.10, false, 1.18)
 
 func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	var root := get_tree().current_scene
