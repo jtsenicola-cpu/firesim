@@ -40,8 +40,9 @@ var _time_since_damage: float = 10.0
 var last_attacker: Node = null
 var last_hit_from: Vector3 = Vector3.INF
 var last_hit_weapon: String = ""
+const SPAWN_PROTECTION_DURATION: float = 10.0
 var is_ko: bool = false
-var spawn_protection: float = 3.0
+var spawn_protection: float = SPAWN_PROTECTION_DURATION
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
@@ -1319,7 +1320,7 @@ func _respawn() -> void:
 	last_attacker = null
 	last_hit_from = Vector3.INF
 	last_hit_weapon = ""
-	spawn_protection = 3.0
+	spawn_protection = SPAWN_PROTECTION_DURATION
 	unlocked_weapons = { 0: true }
 	carried_weapons.clear()
 	weapon_slot = WeaponSlot.FISTS

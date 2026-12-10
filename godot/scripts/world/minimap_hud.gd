@@ -4,6 +4,7 @@ extends Control
 
 const MAP_SIZE: float = 192.0
 const WORLD_SPAN: float = 280.0 ## Covers -140..+140m across the Barangay Town
+const LiquidGlassShader := preload("res://shaders/liquid_glass.gdshader")
 
 var player: Node = null
 
@@ -15,6 +16,22 @@ func _ready() -> void:
 	offset_right = -18.0
 	offset_bottom = 14.0 + MAP_SIZE
 
+	# Real-time frosted Liquid Glass backdrop behind the tactical radar
+	var glass := ColorRect.new()
+	glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glass.show_behind_parent = true
+	glass.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var mat := ShaderMaterial.new()
+	mat.shader = LiquidGlassShader
+	mat.set_shader_parameter("glass_tint", Color(0.05, 0.09, 0.15, 0.46))
+	mat.set_shader_parameter("rim_color", Color(0.86, 0.95, 1.0, 0.60))
+	mat.set_shader_parameter("corner_radius", 20.0)
+	mat.set_shader_parameter("blur_lod", 2.8)
+	mat.set_shader_parameter("blur_radius", 4.2)
+	mat.set_shader_parameter("panel_size", Vector2(MAP_SIZE, MAP_SIZE))
+	glass.material = mat
+	add_child(glass)
+
 func _process(_delta: float) -> void:
 	queue_redraw()
 
@@ -24,13 +41,8 @@ func _world_to_map(wx: float, wz: float) -> Vector2:
 	return Vector2(nx * MAP_SIZE, nz * MAP_SIZE)
 
 func _draw() -> void:
-	var rect := Rect2(Vector2.ZERO, Vector2(MAP_SIZE, MAP_SIZE))
-	# Dark translucent tactical radar background + crisp border
-	draw_rect(rect, Color(0.06, 0.09, 0.13, 0.78), true)
-	draw_rect(rect, Color(0.32, 0.44, 0.56, 0.75), false, 2.0)
-
 	# Road grid (Main Boulevard, North Market St, Central & Side Avenues)
-	var road_col := Color(0.28, 0.32, 0.38, 0.92)
+	var road_col := Color(0.86, 0.92, 0.98, 0.28)
 	var ew_main_y := _world_to_map(0.0, 9.5).y
 	var ew_north_y := _world_to_map(0.0, -52.0).y
 	var ns_c_x := _world_to_map(0.0, 0.0).x

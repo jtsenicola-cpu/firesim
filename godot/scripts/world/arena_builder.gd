@@ -19,6 +19,7 @@ const FurniturePropScript := preload("res://scripts/world/furniture_prop.gd")
 const CompartmentThermalScript := preload("res://scripts/sim/compartment_thermal.gd")
 const DestructiblePropScript := preload("res://scripts/world/destructible_prop.gd")
 const WeaponPickupScript := preload("res://scripts/world/weapon_pickup.gd")
+const LiquidGlassShader := preload("res://shaders/liquid_glass.gdshader")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -36,6 +37,7 @@ var _hud_ammo_card: PanelContainer = null
 var _hud_ammo_weapon: Label = null
 var _hud_ammo_count: Label = null
 var _hud_hp_bar_fill: ColorRect = null
+var _hud_ammo_glass_mat: ShaderMaterial = null
 var _feed_lines: Array[String] = []
 var _crosshair_hud: Control = null
 var _cutaway_enabled: bool = false
@@ -1338,6 +1340,44 @@ func _spawn_fighters() -> void:
 				_on_disaster_status("EQUIPPED %s! (Max 2 weapons — [1]-[7] to switch)" % wlabel.to_upper())
 			)
 
+func _make_liquid_glass_panel(corner_r: float, tint: Color, rim_col: Color, pad_h: int = 16, pad_v: int = 10) -> Dictionary:
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var empty_sb := StyleBoxEmpty.new()
+	panel.add_theme_stylebox_override("panel", empty_sb)
+
+	var glass_bg := ColorRect.new()
+	glass_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	glass_bg.color = Color.WHITE
+	var mat := ShaderMaterial.new()
+	mat.shader = LiquidGlassShader
+	mat.set_shader_parameter("glass_tint", tint)
+	mat.set_shader_parameter("rim_color", rim_col)
+	mat.set_shader_parameter("corner_radius", corner_r)
+	mat.set_shader_parameter("blur_lod", 2.8)
+	mat.set_shader_parameter("blur_radius", 4.2)
+	mat.set_shader_parameter("refraction_strength", 0.0055)
+	glass_bg.material = mat
+	glass_bg.resized.connect(func() -> void:
+		mat.set_shader_parameter("panel_size", glass_bg.size)
+	)
+	panel.add_child(glass_bg)
+
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_theme_constant_override("margin_left", pad_h)
+	margin.add_theme_constant_override("margin_right", pad_h)
+	margin.add_theme_constant_override("margin_top", pad_v)
+	margin.add_theme_constant_override("margin_bottom", pad_v)
+	panel.add_child(margin)
+	return { "panel": panel, "content": margin, "mat": mat }
+
+func _style_glass_label(lbl: Label, font_size: int = 13) -> void:
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
+	lbl.add_theme_constant_override("shadow_offset_x", 1)
+	lbl.add_theme_constant_override("shadow_offset_y", 1)
+
 func _setup_hud() -> void:
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -1346,7 +1386,7 @@ func _setup_hud() -> void:
 	_crosshair_hud = CrosshairHUDScript.new()
 	canvas.add_child(_crosshair_hud)
 
-	# Live Battlefield-style Tactical Minimap Radar (Top-Right!)
+	# Live Battlefield-style Tactical Minimap Radar (Top-Right Liquid Glass!)
 	var minimap: Control = MinimapHUDScript.new()
 	minimap.set("player", _player)
 	canvas.add_child(minimap)
@@ -1355,119 +1395,91 @@ func _setup_hud() -> void:
 	var scoreboard: Control = ScoreboardHUDScript.new()
 	canvas.add_child(scoreboard)
 
-	var panel := PanelContainer.new()
-	panel.position = Vector2(20, 20)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.07, 0.11, 0.76)
-	style.corner_radius_top_left = 10
-	style.corner_radius_top_right = 10
-	style.corner_radius_bottom_left = 10
-	style.corner_radius_bottom_right = 10
-	style.content_margin_left = 16
-	style.content_margin_right = 16
-	style.content_margin_top = 12
-	style.content_margin_bottom = 12
-	panel.add_theme_stylebox_override("panel", style)
+	# --- LIQUID GLASS TOP-LEFT STATUS & KILL-FEED CARD ---
+	var tl_glass := _make_liquid_glass_panel(16.0, Color(0.06, 0.10, 0.16, 0.44), Color(0.92, 0.97, 1.0, 0.52), 16, 11)
+	var panel: PanelContainer = tl_glass["panel"]
+	panel.position = Vector2(18, 16)
 	canvas.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	panel.add_child(vbox)
+	vbox.add_theme_constant_override("separation", 3)
+	(tl_glass["content"] as MarginContainer).add_child(vbox)
 
 	_hud_mode = Label.new()
-	_hud_mode.add_theme_font_size_override("font_size", 13)
+	_style_glass_label(_hud_mode, 13)
 	_hud_mode.text = "MODE: %s  [M] Switch" % WorldSim.get_mode_label()
 	vbox.add_child(_hud_mode)
 
 	_hud_hp = Label.new()
-	_hud_hp.add_theme_font_size_override("font_size", 13)
+	_style_glass_label(_hud_hp, 13)
 	_hud_hp.text = "Kills: 0  |  FPS: 60"
 	vbox.add_child(_hud_hp)
 
 	_hud_weapon = Label.new()
-	_hud_weapon.add_theme_font_size_override("font_size", 13)
+	_style_glass_label(_hud_weapon, 13)
 	_hud_weapon.text = "[1] Fists (0/2 Weapons — Scavenge!)"
-	_hud_weapon.modulate = Color(0.55, 0.90, 1.0)
+	_hud_weapon.modulate = Color(0.65, 0.94, 1.0)
 	vbox.add_child(_hud_weapon)
 
 	_hud_controls = Label.new()
-	_hud_controls.add_theme_font_size_override("font_size", 12)
+	_style_glass_label(_hud_controls, 12)
 	_hud_controls.text = "WASD | Shift+C Slide | R Reload | TAB Score | E Use | F1-F3"
-	_hud_controls.modulate = Color(0.76, 0.82, 0.90)
+	_hud_controls.modulate = Color(0.84, 0.90, 0.96)
 	vbox.add_child(_hud_controls)
 
 	_hud_feed = Label.new()
-	_hud_feed.add_theme_font_size_override("font_size", 12)
+	_style_glass_label(_hud_feed, 12)
 	_hud_feed.text = "Scavenge weapons or breach walls with LPG & RPG-7!"
-	_hud_feed.modulate = Color(0.98, 0.82, 0.32)
+	_hud_feed.modulate = Color(1.0, 0.86, 0.40)
 	vbox.add_child(_hud_feed)
 
-	# --- AAA TOP-CENTER COMPACT 5v5 SCORE PILL ---
-	_hud_score_pill = PanelContainer.new()
-	_hud_score_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# --- LIQUID GLASS TOP-CENTER COMPACT 5v5 SCORE PILL ---
+	var pill_glass := _make_liquid_glass_panel(22.0, Color(0.06, 0.10, 0.16, 0.42), Color(0.95, 0.98, 1.0, 0.60), 22, 8)
+	_hud_score_pill = pill_glass["panel"]
 	_hud_score_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_hud_score_pill.offset_left = -165.0
-	_hud_score_pill.offset_right = 165.0
+	_hud_score_pill.offset_left = -172.0
+	_hud_score_pill.offset_right = 172.0
 	_hud_score_pill.offset_top = 14.0
-	_hud_score_pill.offset_bottom = 54.0
-	var pill_sb := StyleBoxFlat.new()
-	pill_sb.bg_color = Color(0.04, 0.06, 0.10, 0.82)
-	pill_sb.border_color = Color(1.0, 1.0, 1.0, 0.16)
-	pill_sb.set_border_width_all(1)
-	pill_sb.set_corner_radius_all(20)
-	pill_sb.content_margin_left = 18
-	pill_sb.content_margin_right = 18
-	pill_sb.content_margin_top = 6
-	pill_sb.content_margin_bottom = 6
-	_hud_score_pill.add_theme_stylebox_override("panel", pill_sb)
+	_hud_score_pill.offset_bottom = 56.0
 	canvas.add_child(_hud_score_pill)
 
 	var pill_hb := HBoxContainer.new()
 	pill_hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	pill_hb.add_theme_constant_override("separation", 14)
-	_hud_score_pill.add_child(pill_hb)
+	(pill_glass["content"] as MarginContainer).add_child(pill_hb)
 
 	_hud_blue_score = Label.new()
 	_hud_blue_score.text = "BLUE  0"
-	_hud_blue_score.add_theme_font_size_override("font_size", 18)
-	_hud_blue_score.modulate = Color(0.28, 0.78, 1.0)
+	_style_glass_label(_hud_blue_score, 18)
+	_hud_blue_score.modulate = Color(0.36, 0.84, 1.0)
 	pill_hb.add_child(_hud_blue_score)
 
 	var pill_mid := Label.new()
 	pill_mid.text = "|  FIRST TO 30  |"
-	pill_mid.add_theme_font_size_override("font_size", 12)
-	pill_mid.modulate = Color(0.82, 0.86, 0.92, 0.85)
+	_style_glass_label(pill_mid, 12)
+	pill_mid.modulate = Color(0.90, 0.94, 0.98, 0.90)
 	pill_hb.add_child(pill_mid)
 
 	_hud_red_score = Label.new()
 	_hud_red_score.text = "0  RED"
-	_hud_red_score.add_theme_font_size_override("font_size", 18)
-	_hud_red_score.modulate = Color(1.0, 0.34, 0.30)
+	_style_glass_label(_hud_red_score, 18)
+	_hud_red_score.modulate = Color(1.0, 0.42, 0.38)
 	pill_hb.add_child(_hud_red_score)
 
-	# --- AAA BOTTOM-RIGHT WEAPON, AMMO & HP CARD ---
-	_hud_ammo_card = PanelContainer.new()
-	_hud_ammo_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# --- LIQUID GLASS BOTTOM-RIGHT WEAPON, AMMO & HP CARD ---
+	var card_glass := _make_liquid_glass_panel(18.0, Color(0.06, 0.10, 0.16, 0.42), Color(0.70, 0.92, 1.0, 0.56), 16, 12)
+	_hud_ammo_card = card_glass["panel"]
+	_hud_ammo_glass_mat = card_glass["mat"]
 	_hud_ammo_card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_hud_ammo_card.offset_left = -260.0
-	_hud_ammo_card.offset_right = -20.0
-	_hud_ammo_card.offset_top = -104.0
-	_hud_ammo_card.offset_bottom = -20.0
-	var card_sb := StyleBoxFlat.new()
-	card_sb.bg_color = Color(0.04, 0.06, 0.10, 0.82)
-	card_sb.border_color = Color(0.32, 0.78, 1.0, 0.32)
-	card_sb.set_border_width_all(1)
-	card_sb.set_corner_radius_all(10)
-	card_sb.content_margin_left = 14
-	card_sb.content_margin_right = 14
-	card_sb.content_margin_top = 10
-	card_sb.content_margin_bottom = 10
-	_hud_ammo_card.add_theme_stylebox_override("panel", card_sb)
+	_hud_ammo_card.offset_left = -268.0
+	_hud_ammo_card.offset_right = -18.0
+	_hud_ammo_card.offset_top = -106.0
+	_hud_ammo_card.offset_bottom = -18.0
 	canvas.add_child(_hud_ammo_card)
 
 	var card_vb := VBoxContainer.new()
-	card_vb.add_theme_constant_override("separation", 5)
-	_hud_ammo_card.add_child(card_vb)
+	card_vb.add_theme_constant_override("separation", 7)
+	(card_glass["content"] as MarginContainer).add_child(card_vb)
 
 	var card_top := HBoxContainer.new()
 	card_vb.add_child(card_top)
@@ -1475,25 +1487,25 @@ func _setup_hud() -> void:
 	_hud_ammo_weapon = Label.new()
 	_hud_ammo_weapon.text = "FISTS"
 	_hud_ammo_weapon.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_hud_ammo_weapon.add_theme_font_size_override("font_size", 15)
-	_hud_ammo_weapon.modulate = Color(0.75, 0.92, 1.0)
+	_style_glass_label(_hud_ammo_weapon, 15)
+	_hud_ammo_weapon.modulate = Color(0.84, 0.95, 1.0)
 	card_top.add_child(_hud_ammo_weapon)
 
 	_hud_ammo_count = Label.new()
-	_hud_ammo_count.text = "MELEE"
-	_hud_ammo_count.add_theme_font_size_override("font_size", 22)
-	_hud_ammo_count.modulate = Color(1.0, 0.94, 0.78)
+	_hud_ammo_count.text = "∞"
+	_style_glass_label(_hud_ammo_count, 22)
+	_hud_ammo_count.modulate = Color(1.0, 0.96, 0.84)
 	card_top.add_child(_hud_ammo_count)
 
 	var hp_bg := ColorRect.new()
-	hp_bg.custom_minimum_size = Vector2(210, 8)
-	hp_bg.color = Color(0.14, 0.16, 0.22, 0.90)
+	hp_bg.custom_minimum_size = Vector2(216, 8)
+	hp_bg.color = Color(1.0, 1.0, 1.0, 0.16)
 	card_vb.add_child(hp_bg)
 
 	_hud_hp_bar_fill = ColorRect.new()
 	_hud_hp_bar_fill.position = Vector2.ZERO
-	_hud_hp_bar_fill.size = Vector2(210, 8)
-	_hud_hp_bar_fill.color = Color(0.22, 0.88, 0.48)
+	_hud_hp_bar_fill.size = Vector2(216, 8)
+	_hud_hp_bar_fill.color = Color(0.24, 0.92, 0.56)
 	hp_bg.add_child(_hud_hp_bar_fill)
 
 func _process(_delta: float) -> void:
@@ -1509,7 +1521,7 @@ func _process(_delta: float) -> void:
 					Engine.get_frames_per_second()
 				]
 			elif WorldSim.is_tdm():
-				var shield_tag := "  [SHIELD]" if _player.spawn_protection > 0.0 else ""
+				var shield_tag := "  [SHIELD %.1fs]" % _player.spawn_protection if _player.spawn_protection > 0.0 else ""
 				var ko_tag := "  [RESPAWN %.1fs]" % _player.respawn_timer if _player.is_ko else ""
 				_hud_hp.text = "Kills: %d  |  HP: %d%%  |  FPS: %d%s%s" % [
 					int(WorldSim.scores.get(_player.fighter_name, 0)),
@@ -1518,12 +1530,14 @@ func _process(_delta: float) -> void:
 					shield_tag,
 					ko_tag
 				]
-				_hud_hp.modulate = Color(1.0, 0.32, 0.26) if _player.hp < 35.0 else Color.WHITE
+				_hud_hp.modulate = Color(0.45, 0.94, 1.0) if _player.spawn_protection > 0.0 else (Color(1.0, 0.32, 0.26) if _player.hp < 35.0 else Color.WHITE)
 			else:
-				_hud_hp.text = "Kills: %d  |  HP: %d%%  |  FPS: %d" % [
+				var shield_tag_dm := "  [SHIELD %.1fs]" % _player.spawn_protection if _player.spawn_protection > 0.0 else ""
+				_hud_hp.text = "Kills: %d  |  HP: %d%%  |  FPS: %d%s" % [
 					int(WorldSim.scores.get(_player.fighter_name, 0)),
 					int(round(_player.hp)),
-					Engine.get_frames_per_second()
+					Engine.get_frames_per_second(),
+					shield_tag_dm
 				]
 		if _hud_weapon != null:
 			if WorldSim.is_sandbox() and _sandbox_ctrl != null:
@@ -1556,8 +1570,16 @@ func _process(_delta: float) -> void:
 					_hud_ammo_count.modulate = Color(0.65, 0.92, 1.0)
 			if _hud_hp_bar_fill != null:
 				var hp_frac := clampf(_player.hp / maxf(1.0, _player.max_hp), 0.0, 1.0)
-				_hud_hp_bar_fill.size.x = 210.0 * hp_frac
-				_hud_hp_bar_fill.color = Color(1.0, 0.26, 0.22) if hp_frac < 0.35 else (Color(1.0, 0.78, 0.20) if hp_frac < 0.65 else Color(0.22, 0.88, 0.48))
+				_hud_hp_bar_fill.size.x = 216.0 * hp_frac
+				if _player.spawn_protection > 0.0:
+					_hud_hp_bar_fill.color = Color(0.32, 0.88, 1.0)
+				else:
+					_hud_hp_bar_fill.color = Color(1.0, 0.28, 0.24) if hp_frac < 0.35 else (Color(1.0, 0.78, 0.20) if hp_frac < 0.65 else Color(0.24, 0.92, 0.56))
+			if _hud_ammo_glass_mat != null:
+				if _player.spawn_protection > 0.0:
+					_hud_ammo_glass_mat.set_shader_parameter("rim_color", Color(0.40, 0.92, 1.0, 0.85))
+				else:
+					_hud_ammo_glass_mat.set_shader_parameter("rim_color", Color(0.75, 0.92, 1.0, 0.56))
 
 func _sync_mode_ui() -> void:
 	var is_sb := WorldSim.is_sandbox()

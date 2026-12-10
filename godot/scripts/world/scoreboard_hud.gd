@@ -1,6 +1,8 @@
 extends Control
 ## Hold-[TAB] 5v5 Tactical Scoreboard & First-to-30 Victory / Defeat Screen.
 
+const LiquidGlassShader := preload("res://shaders/liquid_glass.gdshader")
+
 var _panel: PanelContainer = null
 var _title_lbl: Label = null
 var _blue_lbl: Label = null
@@ -18,21 +20,35 @@ func _ready() -> void:
 	_panel.offset_right = 380.0
 	_panel.offset_top = -185.0
 	_panel.offset_bottom = 185.0
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.05, 0.08, 0.12, 0.88)
-	sb.border_color = Color(0.32, 0.46, 0.62, 0.85)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(12)
-	sb.content_margin_left = 22.0
-	sb.content_margin_right = 22.0
-	sb.content_margin_top = 18.0
-	sb.content_margin_bottom = 18.0
-	_panel.add_theme_stylebox_override("panel", sb)
+	_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	add_child(_panel)
+
+	var glass := ColorRect.new()
+	glass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var gmat := ShaderMaterial.new()
+	gmat.shader = LiquidGlassShader
+	gmat.set_shader_parameter("glass_tint", Color(0.05, 0.09, 0.15, 0.56))
+	gmat.set_shader_parameter("rim_color", Color(0.90, 0.96, 1.0, 0.65))
+	gmat.set_shader_parameter("corner_radius", 22.0)
+	gmat.set_shader_parameter("blur_lod", 3.2)
+	gmat.set_shader_parameter("blur_radius", 5.0)
+	gmat.set_shader_parameter("panel_size", Vector2(760.0, 370.0))
+	glass.material = gmat
+	glass.resized.connect(func() -> void:
+		gmat.set_shader_parameter("panel_size", glass.size)
+	)
+	_panel.add_child(glass)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 24)
+	margin.add_theme_constant_override("margin_right", 24)
+	margin.add_theme_constant_override("margin_top", 20)
+	margin.add_theme_constant_override("margin_bottom", 20)
+	_panel.add_child(margin)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 12)
-	_panel.add_child(vbox)
+	margin.add_child(vbox)
 
 	_title_lbl = Label.new()
 	_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
