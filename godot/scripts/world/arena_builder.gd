@@ -1166,48 +1166,22 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	for px in [-2.0, 2.0]:
 		for pz in [-2.0, 2.0]:
 			_add_static_box_mat(tower, Vector3(px, plat_h * 0.5, pz), Vector3(0.28, plat_h, 0.28), wood_mat)
-	# Wide elevated sniper deck (4.4m x 4.4m — plenty of NavMesh margin for AI snipers!)
+	# Wide elevated sniper deck (4.4m x 4.4m)
 	_add_static_box_mat(tower, Vector3(0.0, plat_h, 0.0), Vector3(4.4, 0.28, 4.4), deck_mat)
-	# Wide 2.6m gentle 21-deg ramp with seamless overlap into deck & ground landing pad!
-	var ramp := StaticBody3D.new()
-	ramp.position = Vector3(0.0, plat_h * 0.5, -6.9)
-	ramp.rotation_degrees.x = -21.0
-	var rm := MeshInstance3D.new()
-	var rb := BoxMesh.new()
-	rb.size = Vector3(2.6, 0.24, 12.2)
-	rm.mesh = rb
-	rm.material_override = deck_mat
-	ramp.add_child(rm)
-	var rc := CollisionShape3D.new()
-	var rs := BoxShape3D.new()
-	rs.size = rb.size
-	rc.shape = rs
-	ramp.add_child(rc)
-	tower.add_child(ramp)
-	# Flush ground entry landing pad so NavMesh connects 100% cleanly from terrain to ramp!
-	_add_static_box_mat(tower, Vector3(0.0, 0.08, -12.6), Vector3(3.0, 0.16, 2.2), deck_mat)
-	# Solid timber/concrete support blocks underneath the ramp so NOBODY can walk or get trapped under the ramp!
-	_add_static_box_mat(tower, Vector3(0.0, 1.55, -3.4), Vector3(2.45, 3.10, 2.9), bunker_base_mat)
-	_add_static_box_mat(tower, Vector3(0.0, 0.95, -6.4), Vector3(2.45, 1.90, 3.2), bunker_base_mat)
-	_add_static_box_mat(tower, Vector3(0.0, 0.42, -9.4), Vector3(2.45, 0.84, 3.0), bunker_base_mat)
 
-	# Handcrafted watchtower architectural details: ramp handrails, non-slip wooden cleats, X-bracing & sandbags!
+	# Vertical Tactical Steel Ladder mounted on the rear face (z = -2.26) — triggers climbing animation for Player & AI!
 	var dark_wood := Color(0.32, 0.22, 0.14)
-	for side_x in [-1.24, 1.24]:
-		var rail := _add_visual_box(tower, Vector3(side_x, plat_h * 0.5 + 0.88, -6.9), Vector3(0.09, 0.10, 12.2), dark_wood, 0.82)
-		rail.rotation_degrees.x = -21.0
-		for ri in range(5):
-			var frac := float(ri) / 4.0
-			var rz := lerpf(-12.0, -2.0, frac)
-			var ry := lerpf(0.25, plat_h, frac) + 0.44
-			_add_visual_box(tower, Vector3(side_x, ry, rz), Vector3(0.08, 0.90, 0.08), dark_wood, 0.84)
-	# Non-slip timber cleats along the ramp surface
-	for ci in range(11):
-		var cf := (float(ci) + 0.5) / 11.0
-		var cz := lerpf(-12.2, -1.6, cf)
-		var cy := lerpf(0.18, plat_h + 0.06, cf) + 0.06
-		var cleat := _add_visual_box(tower, Vector3(0.0, cy, cz), Vector3(2.42, 0.05, 0.14), dark_wood, 0.88)
-		cleat.rotation_degrees.x = -21.0
+	var steel_col := Color(0.24, 0.27, 0.30)
+	var rung_col := Color(0.56, 0.58, 0.60)
+	for lx in [-0.36, 0.36]:
+		_add_visual_box(tower, Vector3(lx, (plat_h + 0.45) * 0.5, -2.26), Vector3(0.07, plat_h + 0.45, 0.07), steel_col, 0.42)
+		# Wall stand-off brackets bolting the ladder to the watchtower
+		for by in [0.9, 2.3, 3.8]:
+			_add_visual_box(tower, Vector3(lx, by, -2.06), Vector3(0.06, 0.06, 0.36), steel_col, 0.45)
+	for ri in range(13):
+		var ry := 0.28 + float(ri) * 0.32
+		_add_visual_box(tower, Vector3(0.0, ry, -2.26), Vector3(0.72, 0.045, 0.045), rung_col, 0.36)
+
 	# Diagonal X-bracing timber struts between the side support posts
 	for sx in [-2.0, 2.0]:
 		var br1 := _add_visual_box(tower, Vector3(sx, plat_h * 0.5, 0.0), Vector3(0.12, 0.14, 5.4), dark_wood, 0.85)
@@ -1236,18 +1210,19 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	add_child(sniper_wp)
 	sniper_wp.setup_pickup(6, "Sniper Rifle", Color(0.26, 0.95, 0.56))
 
-	# Register perch vantage position AND explicit ramp climb route for AI snipers!
+	# Register perch vantage position AND vertical ladder climb route for Player & AI snipers!
 	var rot_b := Basis(Vector3.UP, deg_to_rad(yaw_deg))
-	var deck_pt := origin + Vector3(0.0, plat_h + 0.35, 0.0)
-	var entry_pt := origin + rot_b * Vector3(0.0, 0.25, -13.4)
-	var mid_pt := origin + rot_b * Vector3(0.0, plat_h * 0.5 + 0.35, -6.9)
-	var top_pt := origin + rot_b * Vector3(0.0, plat_h + 0.35, -1.6)
+	var deck_pt := origin + Vector3(0.0, plat_h + 0.30, 0.0)
+	var ladder_bot := origin + rot_b * Vector3(0.0, 0.12, -2.68)
+	var ladder_top := origin + rot_b * Vector3(0.0, plat_h + 0.28, -2.52)
+	var face_vec := origin - ladder_bot
+	var face_yaw := atan2(-face_vec.x, -face_vec.z)
 	WorldSim.sniper_perches.append(deck_pt)
 	WorldSim.sniper_perch_routes.append({
 		"deck": deck_pt,
-		"ramp_entry": entry_pt,
-		"ramp_mid": mid_pt,
-		"ramp_top": top_pt,
+		"ladder_bottom": ladder_bot,
+		"ladder_top": ladder_top,
+		"face_yaw": face_yaw,
 	})
 
 func _build_team_base_arch(origin: Vector3, team_col: Color, yaw_deg: float = 0.0) -> void:

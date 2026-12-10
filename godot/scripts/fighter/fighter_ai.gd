@@ -196,34 +196,24 @@ func compute_command(delta: float) -> InputCommand:
 			cmd.primary_pressed = true
 		return cmd
 
-	# 1b. Direct Ramp Climb Execution when ascending a Sniper Watchtower!
+	# 1b. Vertical Ladder Climb Execution when ascending a Sniper Watchtower!
 	if not melee_only and not _assigned_perch_route.is_empty():
 		var p_deck: Vector3 = _assigned_perch_route["deck"]
-		var p_entry: Vector3 = _assigned_perch_route["ramp_entry"]
-		var p_mid: Vector3 = _assigned_perch_route["ramp_mid"]
-		var p_top: Vector3 = _assigned_perch_route["ramp_top"]
+		var p_bot: Vector3 = _assigned_perch_route["ladder_bottom"]
+		if _fighter.is_climbing_ladder:
+			cmd.move_dir = Vector2(0.0, -1.0)
+			return cmd
 		if my_pos.y < p_deck.y - 0.75:
-			var entry_xz := Vector2(my_pos.x - p_entry.x, my_pos.z - p_entry.z).length()
+			var bot_xz := Vector2(my_pos.x - p_bot.x, my_pos.z - p_bot.z).length()
 			var deck_xz := Vector2(my_pos.x - p_deck.x, my_pos.z - p_deck.z).length()
-			var ramp_xz := Vector2(my_pos.x - p_mid.x, my_pos.z - p_mid.z).length()
-			if _climbing_ramp and ramp_xz > 8.2 and entry_xz > 3.5:
-				_climbing_ramp = false
-			# ONLY start climbing from the actual ramp entry (never from jumping near the side!)
-			if _climbing_ramp or entry_xz < 2.8:
-				_climbing_ramp = true
-				var climb_target := p_mid if my_pos.y < p_mid.y - 0.3 else (p_top if Vector2(my_pos.x - p_top.x, my_pos.z - p_top.z).length() > 1.4 else p_deck)
-				var cdir := climb_target - my_pos
-				cdir.y = 0.0
-				if cdir.length_squared() > 0.04:
-					cdir = cdir.normalized()
-					cmd.aim_yaw = atan2(-cdir.x, -cdir.z)
-					cmd.move_dir = Vector2(0.0, -1.0)
-					cmd.sprint = true
+			if bot_xz < 2.2:
+				_fighter.start_ladder_climb(_assigned_perch_route)
+				cmd.move_dir = Vector2(0.0, -1.0)
 				return cmd
-			# Commit to reaching the ramp base when close to the tower (only update NavMesh target if changed!)
+			# Commit to reaching the foot of the ladder when close to the tower!
 			if deck_xz < 28.0:
-				if not _has_move_goal or _move_goal.distance_to(p_entry) > 1.0:
-					_set_goal(p_entry)
+				if not _has_move_goal or _move_goal.distance_to(p_bot) > 1.0:
+					_set_goal(p_bot)
 				var next_e: Vector3 = _nav_agent.get_next_path_position()
 				var ev: Vector3 = next_e - my_pos
 				ev.y = 0.0
@@ -366,13 +356,13 @@ func _update_tactical_goal(melee_only: bool) -> void:
 		var best_wp := _find_best_weapon_pickup(my_pos)
 		if best_wp != null:
 			var wp_pos := best_wp.global_position
-			# If this weapon pickup sits atop a Sniper Watchtower, route to its ramp entry first!
+			# If this weapon pickup sits atop a Sniper Watchtower, route to its ladder foot first!
 			if wp_pos.y > 2.5:
 				var match_route := _find_route_for_elevated_pos(wp_pos)
 				if not match_route.is_empty():
 					_assigned_perch_route = match_route
 					_assigned_perch = match_route["deck"]
-					_set_goal(match_route["ramp_entry"])
+					_set_goal(match_route["ladder_bottom"])
 					return
 			_assigned_perch_route = {}
 			_climbing_ramp = false
@@ -386,7 +376,7 @@ func _update_tactical_goal(melee_only: bool) -> void:
 			_assigned_perch = _assigned_perch_route["deck"] if not _assigned_perch_route.is_empty() else Vector3.INF
 		if not _assigned_perch_route.is_empty():
 			if my_pos.y < _assigned_perch.y - 0.85:
-				_set_goal(_assigned_perch_route["ramp_entry"])
+				_set_goal(_assigned_perch_route["ladder_bottom"])
 			else:
 				_set_goal(_assigned_perch)
 			return

@@ -44,6 +44,10 @@ var last_hit_weapon: String = ""
 const SPAWN_PROTECTION_DURATION: float = 10.0
 var is_ko: bool = false
 var is_crippled: bool = false
+var is_climbing_ladder: bool = false
+var _ladder_route: Dictionary = {}
+var _ladder_phase: float = 0.0
+var _ladder_step_timer: float = 0.0
 var _cripple_time: float = 0.0
 var _cripple_bleed_decal_timer: float = 0.0
 var _crippled_limb: String = "leg_l"
@@ -401,6 +405,19 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	_aim_yaw = cmd.aim_yaw
 	_aim_pitch = cmd.aim_pitch
 
+	# Vertical Ladder Climbing Mode (Player & AI Snipers!)
+	if is_climbing_ladder:
+		_update_ladder_climb(cmd, delta)
+		return
+
+	# Auto-latch Player onto a watchtower ladder when walking right up to its base!
+	if is_player and driving_vehicle == null and not is_crippled and cmd.move_dir.y < -0.5:
+		for lroute in WorldSim.sniper_perch_routes:
+			var lbot: Vector3 = lroute["ladder_bottom"]
+			if global_position.distance_to(lbot) < 1.25 and global_position.y < lbot.y + 1.2:
+				start_ladder_climb(lroute)
+				return
+
 	# Vehicle driving mode: keep soldier visibly seated in Jeepney cab and route WASD to vehicle!
 	if driving_vehicle != null and is_instance_valid(driving_vehicle):
 		if cmd.interact_pressed:
@@ -621,6 +638,16 @@ func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
 		_shake_trauma = minf(1.0, _shake_trauma + strength * 0.85)
 
 func _try_interact_world() -> void:
+	# 0. Check nearby Watchtower Ladders first!
+	if is_climbing_ladder:
+		stop_ladder_climb()
+		return
+	for lroute in WorldSim.sniper_perch_routes:
+		var lbot: Vector3 = lroute["ladder_bottom"]
+		var ltop: Vector3 = lroute["ladder_top"]
+		if global_position.distance_to(lbot) <= 2.4 or global_position.distance_to(ltop) <= 2.4:
+			start_ladder_climb(lroute)
+			return
 	# 1. Check nearby driveable Jeepneys first
 	for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
 		if is_instance_valid(veh) and veh.driver == null and not bool(veh.get("is_wrecked")) and (veh as Node3D).global_position.distance_to(global_position) <= 3.6:
@@ -1264,6 +1291,7 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 				_enter_crippled_state(attacker, weapon, limb)
 
 	if hp <= 0.0:
+		stop_ladder_climb()
 		var was_crippled := is_crippled
 		is_crippled = false
 		if was_crippled and _model_root != null:
@@ -1355,7 +1383,105 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	mist.emitting = true
 	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
 
+func start_ladder_climb(route: Dictionary) -> void:
+	if is_ko or is_crippled or driving_vehicle != null or route.is_empty():
+		return
+	is_climbing_ladder = true
+	_ladder_route = route
+	_ladder_phase = 0.0
+	_ladder_step_timer = 0.15
+	velocity = Vector3.ZERO
+	var lbot: Vector3 = route["ladder_bottom"]
+	var ltop: Vector3 = route["ladder_top"]
+	var start_y := clampf(global_position.y, lbot.y, ltop.y - 0.25)
+	global_position = Vector3(lbot.x, start_y, lbot.z)
+	rotation.y = float(route.get("face_yaw", rotation.y))
+	if _anim_player != null:
+		_anim_player.stop()
+	if _weapon_models != null:
+		_weapon_models.set_weapon_slot(0)
+	if _contact_shadow != null:
+		_contact_shadow.visible = false
+
+func stop_ladder_climb() -> void:
+	if not is_climbing_ladder:
+		return
+	is_climbing_ladder = false
+	_ladder_route = {}
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
+	if _contact_shadow != null and not is_ko:
+		_contact_shadow.visible = true
+	_last_visual_slot = -1
+	if _weapon_models != null and not is_ko and not is_crippled:
+		var active_vis := WeaponSlot.FISTS if WorldSim.is_melee_only() else weapon_slot
+		_weapon_models.set_weapon_slot(active_vis)
+		_last_visual_slot = active_vis
+
+func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
+	if _ladder_route.is_empty() or cmd.jump_pressed:
+		stop_ladder_climb()
+		return
+	var lbot: Vector3 = _ladder_route["ladder_bottom"]
+	var ltop: Vector3 = _ladder_route["ladder_top"]
+	var deck: Vector3 = _ladder_route["deck"]
+	var face_yaw: float = float(_ladder_route.get("face_yaw", rotation.y))
+	rotation.y = face_yaw
+
+	var climb_input := -cmd.move_dir.y # W (-1) -> +1 up, S (+1) -> -1 down
+	var climb_speed := 3.1
+	var next_y := global_position.y + climb_input * climb_speed * delta
+	var frac := clampf((next_y - lbot.y) / maxf(0.1, ltop.y - lbot.y), 0.0, 1.0)
+	var rail_xz := lbot.lerp(ltop, frac)
+	global_position = Vector3(rail_xz.x, clampf(next_y, lbot.y, ltop.y), rail_xz.z)
+	velocity = Vector3.ZERO
+
+	# Drive alternating hand-over-hand & foot-over-foot rung climbing animation!
+	if absf(climb_input) > 0.05:
+		_ladder_phase += climb_input * delta * 8.2
+		_ladder_step_timer -= delta
+		if _ladder_step_timer <= 0.0:
+			_ladder_step_timer = 0.28
+			SoundFX.play_3d("footstep", global_position + Vector3(0.0, 0.4, 0.0), -6.5 if is_player else -14.0, 0.16, 150)
+
+	if _skeleton != null:
+		var ph := _ladder_phase
+		var s := sin(ph)
+		var c := cos(ph)
+		var climb_poses := {
+			"Spine_9":   Vector3(0.08, s * 0.08, s * 0.06),
+			"Chest_8":   Vector3(0.06, -s * 0.10, -s * 0.05),
+			"Neck_7":    Vector3(-0.22, 0.0, 0.0), # Look slightly up toward the top of the ladder
+			"Head_6":    Vector3(-0.18, 0.0, 0.0),
+			# Alternating overhead reach & pull on ladder rungs
+			"ArmL_2":    Vector3(-1.85 + s * 0.68, 0.18, -0.15),
+			"ForeL_1":   Vector3(0.85 - s * 0.45, 0.0, 0.0),
+			"ArmR_5":    Vector3(-1.85 - s * 0.68, -0.18, 0.15),
+			"ForeR_4":   Vector3(0.85 + s * 0.45, 0.0, 0.0),
+			# Opposite leg knee-lift onto rungs (natural contralateral gait)
+			"ThighL_12": Vector3(-0.62 - s * 0.48, 0.0, 0.08),
+			"ShinL_11":  Vector3(0.85 + s * 0.55, 0.0, 0.0),
+			"ThighR_15": Vector3(-0.62 + s * 0.48, 0.0, -0.08),
+			"ShinR_14":  Vector3(0.85 - s * 0.55, 0.0, 0.0),
+		}
+		for bname in climb_poses.keys():
+			var bidx := _skeleton.find_bone(String(bname))
+			if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+				var rv: Vector3 = climb_poses[bname]
+				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
+
+	# Reached top -> vault cleanly onto the elevated sniper deck!
+	if climb_input > 0.05 and global_position.y >= ltop.y - 0.08:
+		var onto_deck := ltop.lerp(deck, 0.45)
+		global_position = Vector3(onto_deck.x, deck.y, onto_deck.z)
+		stop_ladder_climb()
+	# Reached bottom while climbing down -> step off cleanly
+	elif climb_input < -0.05 and global_position.y <= lbot.y + 0.06:
+		global_position = lbot
+		stop_ladder_climb()
+
 func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
+	stop_ladder_climb()
 	is_crippled = true
 	_cripple_time = 0.0
 	_cripple_bleed_decal_timer = 0.8
@@ -1466,6 +1592,7 @@ func _update_crippled_flailing(delta: float) -> void:
 	take_damage(6.0 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
 
 func _respawn() -> void:
+	stop_ladder_climb()
 	_death_handoff_token += 1
 	is_ko = false
 	is_crippled = false
