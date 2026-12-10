@@ -1406,27 +1406,22 @@ func _start_staged_death_animation(attacker: Node, weapon: String, impact_pt: Ve
 			tw.tween_property(self, "rotation:y", rotation.y + (2.1 if spin_left else -2.1), 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 			handoff_delay = 0.40
 		3:
-			# 3: Gut-Shot Forward Crumple & Double-Over Fold
+			# 3: Gut-Shot Forward Crumple & Double-Over Fold (rest-pose-relative so zero pretzel limbs!)
 			if _anim_player != null:
 				_anim_player.stop()
-			if _skeleton != null:
-				for gp in [
-					["Spine_9",   Vector3(0.68, 0.0, 0.08)],
-					["Chest_8",   Vector3(0.55, 0.0, -0.06)],
-					["Neck_7",    Vector3(0.45, 0.0, 0.0)],
-					["ArmL_2",    Vector3(0.95, 0.52, -0.50)],
-					["ForeL_1",   Vector3(1.25, 0.0, 0.0)],
-					["ArmR_5",    Vector3(0.95, -0.52, 0.50)],
-					["ForeR_4",   Vector3(1.25, 0.0, 0.0)],
-					["ThighL_12", Vector3(-0.62, 0.0, 0.0)],
-					["ShinL_11",  Vector3(1.05, 0.0, 0.0)],
-					["ThighR_15", Vector3(-0.55, 0.0, 0.0)],
-					["ShinR_14",  Vector3(0.95, 0.0, 0.0)],
-				]:
-					var bidx := _skeleton.find_bone(String(gp[0]))
-					if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
-						var rv: Vector3 = gp[1]
-						_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
+			_apply_rest_relative_poses({
+				"Spine_9":   Vector3(0.45, 0.0, 0.06),
+				"Chest_8":   Vector3(0.38, 0.0, -0.04),
+				"Neck_7":    Vector3(0.28, 0.0, 0.0),
+				"ArmL_2":    Vector3(0.55, 0.25, -0.35),
+				"ForeL_1":   Vector3(0.75, 0.0, 0.0),
+				"ArmR_5":    Vector3(0.55, -0.25, 0.35),
+				"ForeR_4":   Vector3(0.75, 0.0, 0.0),
+				"ThighL_12": Vector3(-0.32, 0.0, 0.0),
+				"ShinL_11":  Vector3(0.62, 0.0, 0.0),
+				"ThighR_15": Vector3(-0.28, 0.0, 0.0),
+				"ShinR_14":  Vector3(0.55, 0.0, 0.0),
+			})
 			handoff_delay = 0.44
 			extra_imp = (-global_transform.basis.z) * 14.0 + Vector3(0.0, -8.0, 0.0)
 		_:
@@ -1589,7 +1584,10 @@ func _update_cover_state(cmd: InputCommand, delta: float) -> bool:
 
 	if is_peeking_cover:
 		rotation.y = lerp_angle(rotation.y, _aim_yaw, clampf(16.0 * delta, 0.0, 1.0))
-		_play_anim("rifle_idle_aiming", 0.12, true)
+		if absf(slide_input) > 0.15:
+			_play_anim("rifle_run_right" if slide_input > 0.0 else "rifle_run_left", 0.12, true, 0.58)
+		else:
+			_play_anim("rifle_idle_aiming", 0.12, true)
 		var auto_weapon := (weapon_slot == WeaponSlot.RIFLE or weapon_slot == WeaponSlot.WATERGUN or weapon_slot == WeaponSlot.FLAMETHROWER)
 		var fire_trigger := cmd.primary_held if auto_weapon else cmd.primary_pressed
 		if fire_trigger and attack_cooldown <= 0.0:
@@ -1601,10 +1599,12 @@ func _update_cover_state(cmd: InputCommand, delta: float) -> bool:
 				WeaponSlot.FLAMETHROWER: _fire_flamethrower_stream()
 				WeaponSlot.GRAVITY_GUN: _fire_gravity_gun_launch()
 	else:
-		# Hunkered safely behind cover!
+		# Hunkered safely behind cover — animate real sideways shimmy when moving along the wall!
 		var wall_yaw := atan2(-cover_normal.x, -cover_normal.z)
 		rotation.y = lerp_angle(rotation.y, wall_yaw, clampf(12.0 * delta, 0.0, 1.0))
-		if cover_type == "low":
+		if absf(slide_input) > 0.15:
+			_play_anim("rifle_run_right" if slide_input > 0.0 else "rifle_run_left", 0.12, true, 0.62)
+		elif cover_type == "low":
 			_play_anim("rifle_idle_crouching", 0.14, true)
 		else:
 			_play_anim("rifle_idle", 0.14, true)
@@ -1687,28 +1687,23 @@ func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 	if _skeleton != null:
 		var ph := _ladder_phase
 		var s := sin(ph)
-		var c := cos(ph)
 		var climb_poses := {
-			"Spine_9":   Vector3(0.08, s * 0.08, s * 0.06),
-			"Chest_8":   Vector3(0.06, -s * 0.10, -s * 0.05),
-			"Neck_7":    Vector3(-0.22, 0.0, 0.0), # Look slightly up toward the top of the ladder
-			"Head_6":    Vector3(-0.18, 0.0, 0.0),
-			# Alternating overhead reach & pull on ladder rungs
-			"ArmL_2":    Vector3(-1.85 + s * 0.68, 0.18, -0.15),
-			"ForeL_1":   Vector3(0.85 - s * 0.45, 0.0, 0.0),
-			"ArmR_5":    Vector3(-1.85 - s * 0.68, -0.18, 0.15),
-			"ForeR_4":   Vector3(0.85 + s * 0.45, 0.0, 0.0),
+			"Spine_9":   Vector3(0.06, s * 0.08, s * 0.05),
+			"Chest_8":   Vector3(0.05, -s * 0.10, -s * 0.05),
+			"Neck_7":    Vector3(-0.18, 0.0, 0.0),
+			"Head_6":    Vector3(-0.14, 0.0, 0.0),
+			# Alternating overhead reach & pull relative to each bone's true rest pose
+			"ArmL_2":    Vector3(-1.05 + s * 0.42, 0.0, 0.18),
+			"ForeL_1":   Vector3(0.55 - s * 0.28, 0.0, 0.0),
+			"ArmR_5":    Vector3(-1.05 - s * 0.42, 0.0, -0.18),
+			"ForeR_4":   Vector3(0.55 + s * 0.28, 0.0, 0.0),
 			# Opposite leg knee-lift onto rungs (natural contralateral gait)
-			"ThighL_12": Vector3(-0.62 - s * 0.48, 0.0, 0.08),
-			"ShinL_11":  Vector3(0.85 + s * 0.55, 0.0, 0.0),
-			"ThighR_15": Vector3(-0.62 + s * 0.48, 0.0, -0.08),
-			"ShinR_14":  Vector3(0.85 - s * 0.55, 0.0, 0.0),
+			"ThighL_12": Vector3(-0.35 - s * 0.30, 0.0, 0.0),
+			"ShinL_11":  Vector3(0.55 + s * 0.35, 0.0, 0.0),
+			"ThighR_15": Vector3(-0.35 + s * 0.30, 0.0, 0.0),
+			"ShinR_14":  Vector3(0.55 - s * 0.35, 0.0, 0.0),
 		}
-		for bname in climb_poses.keys():
-			var bidx := _skeleton.find_bone(String(bname))
-			if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
-				var rv: Vector3 = climb_poses[bname]
-				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
+		_apply_rest_relative_poses(climb_poses)
 
 	# Reached top -> step cleanly forward all the way into the center of the sniper watchtower deck!
 	if climb_input > 0.05 and global_position.y >= ltop.y - 0.14:
@@ -1723,8 +1718,20 @@ func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 		stop_ladder_climb()
 		global_position = lbot
 
+func _apply_rest_relative_poses(poses: Dictionary) -> void:
+	# Applies anatomical delta Euler rotations ON TOP OF each bone's true rest pose (prevents pretzel-flipped limbs!)
+	if _skeleton == null:
+		return
+	for bname in poses.keys():
+		var bidx := _skeleton.find_bone(String(bname))
+		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+			var rest_q := _skeleton.get_bone_rest(bidx).basis.get_rotation_quaternion()
+			var delta_v: Vector3 = poses[bname]
+			_skeleton.set_bone_pose_rotation(bidx, rest_q * Quaternion.from_euler(delta_v))
+
 func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
 	stop_ladder_climb()
+	exit_cover()
 	is_crippled = true
 	_cripple_time = 0.0
 	_cripple_bleed_decal_timer = 0.8
@@ -1735,13 +1742,15 @@ func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l
 		_exit_vehicle()
 	if _anim_player != null:
 		_anim_player.stop()
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
 	if _weapon_models != null:
 		_weapon_models.set_weapon_slot(0)
 	if _body_collider != null:
 		_body_collider.position = Vector3(0.0, 0.36, 0.0)
 	if _model_root != null:
 		_model_root.position = Vector3(0.0, 0.24, 0.0)
-		_model_root.rotation_degrees = Vector3(-82.0, 0.0, 0.0)
+		_model_root.rotation_degrees = Vector3(-84.0, 0.0, 0.0)
 
 func _update_crippled_flailing(delta: float) -> void:
 	_cripple_time += delta
@@ -1756,80 +1765,62 @@ func _update_crippled_flailing(delta: float) -> void:
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
 
-	# GTA VI-inspired wounded ground-agony motion:
-	# Fighter curls toward the injured side, clutches the EXACT severed stump tightly with trembling hands,
-	# lifts/shakes head in shock looking at the wound, and kicks/pushes weakly with their intact limbs!
+	# GTA VI-inspired wounded ground-agony motion (100% rest-pose-relative -> natural anatomy, zero pretzel legs!):
 	var t := _cripple_time
-	var tremor := sin(t * 15.0) * 0.07
-	var heave := sin(t * 3.8)
-	var side_bias := -22.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 22.0
+	var tremor := sin(t * 14.0) * 0.05
+	var heave := sin(t * 3.6)
+	var side_bias := -18.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 18.0
 	if _model_root != null:
-		var writhe_roll := side_bias + sin(t * 4.4) * 14.0 + sin(t * 9.5) * 4.5
-		_model_root.position = Vector3(sin(t * 2.8) * 0.06, 0.22, cos(t * 2.4) * 0.05)
-		_model_root.rotation_degrees = Vector3(-80.0 + heave * 7.5, 0.0, writhe_roll)
+		var writhe_roll := side_bias + sin(t * 3.8) * 11.0 + sin(t * 8.2) * 3.0
+		_model_root.position = Vector3(sin(t * 2.6) * 0.05, 0.22, cos(t * 2.2) * 0.04)
+		_model_root.rotation_degrees = Vector3(-84.0 + heave * 5.0, 0.0, writhe_roll)
 
 	if _skeleton != null:
 		var poses: Dictionary = {}
-		# Spine & Chest curl forward in pain toward the wound
-		poses["Spine_9"] = Vector3(0.32 + heave * 0.12, 0.0, -0.18 if side_bias < 0.0 else 0.18)
-		poses["Chest_8"] = Vector3(0.38 + heave * 0.14, 0.18 if side_bias > 0.0 else -0.18, 0.0)
-		# Head lifts slightly, looking down toward the wound & trembling in shock
-		poses["Neck_7"]  = Vector3(0.42 + sin(t * 3.2) * 0.12, -0.22 if side_bias < 0.0 else 0.22, 0.0)
-		poses["Head_6"]  = Vector3(0.28 + sin(t * 5.0) * 0.10, sin(t * 6.5) * 0.24, sin(t * 4.0) * 0.12)
+		poses["Spine_9"] = Vector3(0.22 + heave * 0.08, 0.0, -0.10 if side_bias < 0.0 else 0.10)
+		poses["Chest_8"] = Vector3(0.24 + heave * 0.09, 0.12 if side_bias > 0.0 else -0.12, 0.0)
+		poses["Neck_7"]  = Vector3(0.28 + sin(t * 3.0) * 0.08, -0.14 if side_bias < 0.0 else 0.14, 0.0)
+		poses["Head_6"]  = Vector3(0.20 + sin(t * 4.5) * 0.08, sin(t * 5.5) * 0.18, sin(t * 3.5) * 0.08)
 
 		match _crippled_limb:
 			"leg_l":
-				# Both hands reach down & inward to tightly clutch the LEFT thigh/hip stump!
-				poses["ArmL_2"]    = Vector3(0.85 + tremor, 0.35, -0.45 + tremor)
-				poses["ForeL_1"]   = Vector3(0.95 + tremor, 0.15, 0.10)
-				poses["ArmR_5"]    = Vector3(0.95 + tremor, -0.68, 0.55 - tremor)
-				poses["ForeR_4"]   = Vector3(1.05 + tremor, -0.25, -0.15)
-				# Intact RIGHT leg bends & kicks/pushes spasmodically against the ground
-				poses["ThighR_15"] = Vector3(-0.75 + sin(t * 6.8) * 0.38, 0.0, -0.18)
-				poses["ShinR_14"]  = Vector3(1.15 + cos(t * 6.8) * 0.45, 0.0, 0.0)
+				poses["ArmL_2"]    = Vector3(0.52 + tremor, 0.18, -0.25 + tremor)
+				poses["ForeL_1"]   = Vector3(0.58 + tremor, 0.0, 0.0)
+				poses["ArmR_5"]    = Vector3(0.58 + tremor, -0.38, 0.34 - tremor)
+				poses["ForeR_4"]   = Vector3(0.65 + tremor, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.34 + sin(t * 5.5) * 0.20, 0.0, -0.08)
+				poses["ShinR_14"]  = Vector3(0.52 + cos(t * 5.5) * 0.26, 0.0, 0.0)
 			"leg_r":
-				# Both hands reach down & inward to tightly clutch the RIGHT thigh/hip stump!
-				poses["ArmR_5"]    = Vector3(0.85 + tremor, -0.35, 0.45 - tremor)
-				poses["ForeR_4"]   = Vector3(0.95 + tremor, -0.15, -0.10)
-				poses["ArmL_2"]    = Vector3(0.95 + tremor, 0.68, -0.55 + tremor)
-				poses["ForeL_1"]   = Vector3(1.05 + tremor, 0.25, 0.15)
-				# Intact LEFT leg bends & kicks/pushes spasmodically against the ground
-				poses["ThighL_12"] = Vector3(-0.75 + sin(t * 6.8) * 0.38, 0.0, 0.18)
-				poses["ShinL_11"]  = Vector3(1.15 + cos(t * 6.8) * 0.45, 0.0, 0.0)
+				poses["ArmR_5"]    = Vector3(0.52 + tremor, -0.18, 0.25 - tremor)
+				poses["ForeR_4"]   = Vector3(0.58 + tremor, 0.0, 0.0)
+				poses["ArmL_2"]    = Vector3(0.58 + tremor, 0.38, -0.34 + tremor)
+				poses["ForeL_1"]   = Vector3(0.65 + tremor, 0.0, 0.0)
+				poses["ThighL_12"] = Vector3(-0.34 + sin(t * 5.5) * 0.20, 0.0, 0.08)
+				poses["ShinL_11"]  = Vector3(0.52 + cos(t * 5.5) * 0.26, 0.0, 0.0)
 			"arm_l":
-				# Intact RIGHT arm reaches across chest to clutch the severed LEFT shoulder stump!
-				poses["ArmR_5"]    = Vector3(1.15 + tremor, -0.92, 0.72 + tremor)
-				poses["ForeR_4"]   = Vector3(1.45 + tremor, -0.20, 0.0)
-				# Both legs draw up into a fetal pain curl & kick weakly
-				poses["ThighL_12"] = Vector3(-0.92 + sin(t * 5.8) * 0.28, 0.0, 0.15)
-				poses["ShinL_11"]  = Vector3(1.32 + cos(t * 6.2) * 0.32, 0.0, 0.0)
-				poses["ThighR_15"] = Vector3(-0.84 + cos(t * 5.4) * 0.30, 0.0, -0.15)
-				poses["ShinR_14"]  = Vector3(1.25 + sin(t * 5.9) * 0.35, 0.0, 0.0)
+				poses["ArmR_5"]    = Vector3(0.68 + tremor, -0.52, 0.44 + tremor)
+				poses["ForeR_4"]   = Vector3(0.85 + tremor, 0.0, 0.0)
+				poses["ThighL_12"] = Vector3(-0.42 + sin(t * 5.0) * 0.18, 0.0, 0.08)
+				poses["ShinL_11"]  = Vector3(0.64 + cos(t * 5.2) * 0.22, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.36 + cos(t * 4.8) * 0.18, 0.0, -0.08)
+				poses["ShinR_14"]  = Vector3(0.58 + sin(t * 5.0) * 0.22, 0.0, 0.0)
 			"arm_r":
-				# Intact LEFT arm reaches across chest to clutch the severed RIGHT shoulder stump!
-				poses["ArmL_2"]    = Vector3(1.15 + tremor, 0.92, -0.72 - tremor)
-				poses["ForeL_1"]   = Vector3(1.45 + tremor, 0.20, 0.0)
-				# Both legs draw up into a fetal pain curl & kick weakly
-				poses["ThighL_12"] = Vector3(-0.84 + cos(t * 5.4) * 0.30, 0.0, 0.15)
-				poses["ShinL_11"]  = Vector3(1.25 + sin(t * 5.9) * 0.35, 0.0, 0.0)
-				poses["ThighR_15"] = Vector3(-0.92 + sin(t * 5.8) * 0.28, 0.0, -0.15)
-				poses["ShinR_14"]  = Vector3(1.32 + cos(t * 6.2) * 0.32, 0.0, 0.0)
+				poses["ArmL_2"]    = Vector3(0.68 + tremor, 0.52, -0.44 - tremor)
+				poses["ForeL_1"]   = Vector3(0.85 + tremor, 0.0, 0.0)
+				poses["ThighL_12"] = Vector3(-0.36 + cos(t * 4.8) * 0.18, 0.0, 0.08)
+				poses["ShinL_11"]  = Vector3(0.58 + sin(t * 5.0) * 0.22, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.42 + sin(t * 5.0) * 0.18, 0.0, -0.08)
+				poses["ShinR_14"]  = Vector3(0.64 + cos(t * 5.2) * 0.22, 0.0, 0.0)
 			_:
-				# Torso/gut wound: both hands clutch stomach/chest tightly while legs writhe
-				poses["ArmL_2"]    = Vector3(0.95 + tremor, 0.55, -0.55)
-				poses["ForeL_1"]   = Vector3(1.25 + tremor, 0.15, 0.0)
-				poses["ArmR_5"]    = Vector3(0.95 + tremor, -0.55, 0.55)
-				poses["ForeR_4"]   = Vector3(1.25 + tremor, -0.15, 0.0)
-				poses["ThighL_12"] = Vector3(-0.80 + sin(t * 6.0) * 0.32, 0.0, 0.15)
-				poses["ShinL_11"]  = Vector3(1.20 + cos(t * 6.4) * 0.35, 0.0, 0.0)
-				poses["ThighR_15"] = Vector3(-0.80 + cos(t * 5.6) * 0.32, 0.0, -0.15)
-				poses["ShinR_14"]  = Vector3(1.20 + sin(t * 6.1) * 0.35, 0.0, 0.0)
-
-		for bname in poses.keys():
-			var bidx := _skeleton.find_bone(String(bname))
-			if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
-				var rot_v: Vector3 = poses[bname]
-				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rot_v))
+				poses["ArmL_2"]    = Vector3(0.58 + tremor, 0.32, -0.32)
+				poses["ForeL_1"]   = Vector3(0.74 + tremor, 0.0, 0.0)
+				poses["ArmR_5"]    = Vector3(0.58 + tremor, -0.32, 0.32)
+				poses["ForeR_4"]   = Vector3(0.74 + tremor, 0.0, 0.0)
+				poses["ThighL_12"] = Vector3(-0.38 + sin(t * 5.0) * 0.18, 0.0, 0.08)
+				poses["ShinL_11"]  = Vector3(0.60 + cos(t * 5.4) * 0.22, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.38 + cos(t * 4.8) * 0.18, 0.0, -0.08)
+				poses["ShinR_14"]  = Vector3(0.60 + sin(t * 5.1) * 0.22, 0.0, 0.0)
+		_apply_rest_relative_poses(poses)
 
 	# Bleed out steadily unless finished off!
 	take_damage(6.0 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
@@ -1880,24 +1871,30 @@ func _respawn() -> void:
 	_play_anim("rifle_idle", 0.15, true)
 
 func _apply_upper_body_aim_offset() -> void:
-	# Smooth AAA Upper-Body Vertical Aim-Offset + Firing Recoil Kickback layered over locomotion!
+	# Smooth AAA Upper-Body Vertical Aim-Offset + Cover Corner Lean + Firing Recoil Kickback!
 	if _skeleton == null:
 		return
 	var pitch_rad := clampf(_aim_pitch, -0.72, 0.62)
 	var total_pitch := -pitch_rad - _upper_recoil
-	if absf(total_pitch) < 0.015:
+	var cover_roll := 0.0
+	if is_in_cover:
+		if is_peeking_cover and cover_type == "high":
+			cover_roll = -0.32 * _cover_peek_side # Visibly lean upper torso out around the wall edge!
+		elif not is_peeking_cover:
+			total_pitch = 0.24 # Tuck shoulder & head tightly against wall/low cover!
+	if absf(total_pitch) < 0.015 and absf(cover_roll) < 0.015:
 		return
 	var weights := [
-		["Spine_9", 0.22],
-		["Chest_8", 0.38],
-		["Neck_7",  0.20],
-		["Head_6",  0.20],
+		["Spine_9", 0.22, 0.45],
+		["Chest_8", 0.38, 0.55],
+		["Neck_7",  0.20, 0.0],
+		["Head_6",  0.20, 0.0],
 	]
 	for w in weights:
 		var bidx := _skeleton.find_bone(String(w[0]))
 		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
 			var cur_q := _skeleton.get_bone_pose_rotation(bidx)
-			var add_q := Quaternion(Vector3.RIGHT, total_pitch * float(w[1]))
+			var add_q := Quaternion.from_euler(Vector3(total_pitch * float(w[1]), 0.0, cover_roll * float(w[2])))
 			_skeleton.set_bone_pose_rotation(bidx, cur_q * add_q)
 
 func _update_mocap_animation(cmd: InputCommand) -> void:
