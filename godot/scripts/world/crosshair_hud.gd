@@ -10,6 +10,12 @@ var _hit_timer: float = 0.0
 var _hit_duration: float = 0.20
 var _hit_was_kill: bool = false
 var _damage_vignette: float = 0.0
+var _dir_angle: float = 0.0
+var _dir_timer: float = 0.0
+var _callout_text: String = ""
+var _callout_color: Color = Color(1.0, 0.86, 0.22)
+var _callout_timer: float = 0.0
+var _callout_duration: float = 1.65
 var _spread: float = 10.0
 
 func _ready() -> void:
@@ -24,6 +30,18 @@ func trigger_hitmarker(was_kill: bool) -> void:
 
 func trigger_damage_vignette(strength: float = 0.75) -> void:
 	_damage_vignette = clampf(maxf(_damage_vignette, strength), 0.0, 1.0)
+	queue_redraw()
+
+func trigger_directional_damage(rel_angle_rad: float) -> void:
+	_dir_angle = rel_angle_rad
+	_dir_timer = 0.95
+	queue_redraw()
+
+func trigger_callout(text: String, col: Color = Color(1.0, 0.86, 0.22)) -> void:
+	_callout_text = text
+	_callout_color = col
+	_callout_duration = 1.65
+	_callout_timer = _callout_duration
 	queue_redraw()
 
 func set_aim_state(enemy_under_reticle: bool, aiming_ads: bool, sniper_scope: bool = false) -> void:
@@ -44,6 +62,12 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	if _damage_vignette > 0.0:
 		_damage_vignette = maxf(0.0, _damage_vignette - delta * 2.2)
+		queue_redraw()
+	if _dir_timer > 0.0:
+		_dir_timer = maxf(0.0, _dir_timer - delta)
+		queue_redraw()
+	if _callout_timer > 0.0:
+		_callout_timer = maxf(0.0, _callout_timer - delta)
 		queue_redraw()
 
 func _draw() -> void:
@@ -111,3 +135,26 @@ func _draw() -> void:
 			var dn: Vector2 = diag.normalized()
 			draw_line(c + dn * inner, c + dn * outer, Color(0, 0, 0, t * 0.65), width + 1.8, true)
 			draw_line(c + dn * inner, c + dn * outer, hm_col, width, true)
+
+	# Directional incoming-fire crimson arc indicator (points toward attacker)
+	if _dir_timer > 0.0:
+		var da := clampf(_dir_timer / 0.95, 0.0, 1.0)
+		var arc_center := -PI * 0.5 + _dir_angle
+		var half_span := 0.36
+		draw_arc(c, 64.0, arc_center - half_span, arc_center + half_span, 18, Color(0.0, 0.0, 0.0, da * 0.55), 8.0, true)
+		draw_arc(c, 64.0, arc_center - half_span, arc_center + half_span, 18, Color(1.0, 0.16, 0.14, da * 0.92), 4.5, true)
+		var tip := c + Vector2(cos(arc_center), sin(arc_center)) * 74.0
+		var left_pt := c + Vector2(cos(arc_center - 0.11), sin(arc_center - 0.11)) * 64.0
+		var right_pt := c + Vector2(cos(arc_center + 0.11), sin(arc_center + 0.11)) * 64.0
+		draw_colored_polygon(PackedVector2Array([tip, left_pt, right_pt]), Color(1.0, 0.22, 0.18, da * 0.95))
+
+	# Center-screen AAA Killstreak / Headshot callout banner
+	if _callout_timer > 0.0 and not _callout_text.is_empty():
+		var ca := clampf(_callout_timer / 0.45, 0.0, 1.0)
+		var rise := (1.0 - clampf(_callout_timer / _callout_duration, 0.0, 1.0)) * 16.0
+		var font := ThemeDB.fallback_font
+		var font_size := 24
+		var sz := font.get_string_size(_callout_text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_size)
+		var pos := Vector2(c.x - sz.x * 0.5, c.y - 76.0 - rise)
+		draw_string(font, pos + Vector2(2.0, 2.0), _callout_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(0.0, 0.0, 0.0, ca * 0.85))
+		draw_string(font, pos, _callout_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(_callout_color.r, _callout_color.g, _callout_color.b, ca))

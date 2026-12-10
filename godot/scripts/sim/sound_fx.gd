@@ -83,6 +83,10 @@ func _build_all_streams() -> void:
 	_streams["flesh_hit"] = _synth_flesh_hit(false)
 	_streams["headshot_hit"] = _synth_flesh_hit(true)
 	_streams["reload"] = _synth_reload()
+	_streams["footstep"] = _synth_footstep()
+	_streams["headshot_bell"] = _synth_headshot_bell()
+	_streams["killstreak"] = _synth_killstreak()
+	_streams["engine"] = _synth_engine()
 
 func _synth_rifle() -> AudioStreamWAV:
 	var n := int(SAMPLE_RATE * 0.16)
@@ -295,4 +299,48 @@ func _synth_reload() -> AudioStreamWAV:
 			var dt2 := t - 0.18
 			v += (sin(TAU * 1380.0 * dt2) * 0.6 + sin(TAU * 420.0 * dt2) * 0.4) * exp(-dt2 * 48.0) * 0.72
 		out[i] = clampf(v, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_footstep() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.075)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.22)
+		var thud := sin(TAU * 95.0 * t) * exp(-t * 48.0) * 0.45
+		out[i] = clampf((thud + lp * exp(-t * 58.0) * 0.55) * 0.65, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_headshot_bell() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.26)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var v := (sin(TAU * 2850.0 * t) * 0.55 + sin(TAU * 4280.0 * t) * 0.35) * exp(-t * 18.0)
+		out[i] = clampf(v * 0.8, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_killstreak() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.55)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := smoothstep(0.0, 0.04, t) * exp(-t * 4.2)
+		var chord := sin(TAU * 330.0 * t) * 0.35 + sin(TAU * 440.0 * t) * 0.35 + sin(TAU * 660.0 * t) * 0.30
+		out[i] = clampf(chord * env * 0.85, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_engine() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.24)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := sin(PI * clampf(t / 0.24, 0.0, 1.0))
+		var chug := sin(TAU * 68.0 * t) * 0.55 + sin(TAU * 136.0 * t) * 0.30 + randf_range(-0.15, 0.15)
+		out[i] = clampf(chug * env * 0.55, -1.0, 1.0)
 	return _make_wav(out)

@@ -32,6 +32,8 @@ enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4,
 signal hit_confirmed(was_kill: bool)
 signal weapon_picked_up(label: String)
 signal damage_taken(amount: float)
+signal combat_callout(text: String, col: Color)
+signal directional_hit(rel_angle: float)
 
 var hp: float = 100.0
 var _time_since_damage: float = 10.0
@@ -64,6 +66,11 @@ var reload_timer: float = 0.0
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
 var _shake_trauma: float = 0.0
+var _kill_streak: int = 0
+var _multi_kill_count: int = 0
+var _multi_kill_timer: float = 0.0
+var _step_timer: float = 0.0
+var _cam_roll: float = 0.0
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
@@ -256,14 +263,18 @@ func _process(delta: float) -> void:
 		is_aiming_ads = Input.is_action_pressed("secondary_action")
 		if _camera != null:
 			var ads_fov := 26.0 if weapon_slot == WeaponSlot.SNIPER else 48.0
-			var target_fov := ads_fov if is_aiming_ads else 68.0
-			_camera.fov = lerpf(_camera.fov, target_fov, clampf(delta * 14.0, 0.0, 1.0))
+			var horiz_spd := Vector2(velocity.x, velocity.z).length()
+			var sprint_boost := 6.0 if (not is_aiming_ads and (slide_timer > 0.0 or (is_on_floor() and horiz_spd > walk_speed + 0.8))) else 0.0
+			var target_fov := ads_fov if is_aiming_ads else (68.0 + sprint_boost)
+			_camera.fov = lerpf(_camera.fov, target_fov, clampf(delta * 11.0, 0.0, 1.0))
 		if _spring_arm != null:
 			var target_len := 2.05 if is_aiming_ads else 2.75
 			_spring_arm.spring_length = lerpf(_spring_arm.spring_length, target_len, clampf(delta * 12.0, 0.0, 1.0))
+		var target_roll := 0.055 if slide_timer > 0.0 else 0.0
+		_cam_roll = lerpf(_cam_roll, target_roll, clampf(delta * 10.0, 0.0, 1.0))
 	if _camera_pivot != null:
 		_camera_pivot.global_position = global_position + Vector3(0.0, 1.62, 0.0)
-		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, 0.0)
+		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, _cam_roll)
 	if is_player and _camera != null and not is_ko:
 		var hover_range := SNIPER_RANGE if weapon_slot == WeaponSlot.SNIPER else RIFLE_RANGE
 		var hover_info := _query_camera_aim(hover_range)
@@ -283,6 +294,19 @@ func _physics_process(delta: float) -> void:
 		_start_reload()
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
+	if _multi_kill_timer > 0.0:
+		_multi_kill_timer = maxf(0.0, _multi_kill_timer - delta)
+		if _multi_kill_timer <= 0.0:
+			_multi_kill_count = 0
+	if not is_ko and driving_vehicle == null and is_on_floor() and slide_timer <= 0.0:
+		var step_spd := Vector2(velocity.x, velocity.z).length()
+		if step_spd > 1.6:
+			_step_timer -= delta
+			if _step_timer <= 0.0:
+				_step_timer = 0.30 if step_spd > walk_speed + 0.6 else 0.44
+				SoundFX.play_3d("footstep", global_position + Vector3(0.0, 0.1, 0.0), -8.5 if is_player else -16.0, 0.14, 180)
+		else:
+			_step_timer = 0.08
 	if not is_ko:
 		_time_since_damage += delta
 		if _time_since_damage >= 5.0 and hp < max_hp and burn_timer <= 0.0:
@@ -580,7 +604,7 @@ func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
 func _try_interact_world() -> void:
 	# 1. Check nearby driveable Jeepneys first
 	for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
-		if is_instance_valid(veh) and veh.driver == null and (veh as Node3D).global_position.distance_to(global_position) <= 3.6:
+		if is_instance_valid(veh) and veh.driver == null and not bool(veh.get("is_wrecked")) and (veh as Node3D).global_position.distance_to(global_position) <= 3.6:
 			driving_vehicle = veh
 			veh.driver = self
 			if _body_collider != null:
@@ -657,10 +681,42 @@ func _query_camera_aim(max_range: float) -> Dictionary:
 		return { "point": res.position, "enemy_hover": is_enemy }
 	return { "point": cam_to, "enemy_hover": false }
 
-func _emit_hit_confirmed(killed: bool) -> void:
+func _emit_hit_confirmed(killed: bool, is_headshot: bool = false) -> void:
 	hit_confirmed.emit(killed)
-	if is_player:
-		SoundFX.play_ui("kill_chime" if killed else "hitmarker", -3.0 if killed else -5.5)
+	if not is_player:
+		return
+	if killed:
+		SoundFX.play_ui("headshot_bell" if is_headshot else "kill_chime", -1.5 if is_headshot else -3.0)
+		# Crisp 35ms AAA kill hit-stop micro-freeze (ignores time_scale so it always restores cleanly)
+		if Engine.time_scale > 0.9:
+			Engine.time_scale = 0.38
+			get_tree().create_timer(0.035, true, false, true).timeout.connect(func() -> void:
+				Engine.time_scale = 1.0
+			)
+		_kill_streak += 1
+		_multi_kill_count += 1
+		_multi_kill_timer = 4.2
+		if _multi_kill_count >= 4:
+			SoundFX.play_ui("killstreak", -1.5)
+			combat_callout.emit("MEGA KILL! (%dx)" % _multi_kill_count, Color(1.0, 0.30, 0.18))
+		elif _multi_kill_count == 3:
+			SoundFX.play_ui("killstreak", -2.0)
+			combat_callout.emit("TRIPLE KILL!", Color(1.0, 0.55, 0.15))
+		elif _multi_kill_count == 2:
+			SoundFX.play_ui("killstreak", -3.0)
+			combat_callout.emit("DOUBLE KILL!", Color(1.0, 0.85, 0.22))
+		elif _kill_streak >= 5 and _kill_streak % 2 == 1:
+			SoundFX.play_ui("killstreak", -1.5)
+			combat_callout.emit("RAMPAGE! (%d STREAK)" % _kill_streak, Color(1.0, 0.24, 0.20))
+		elif _kill_streak == 3:
+			SoundFX.play_ui("killstreak", -2.5)
+			combat_callout.emit("KILLING SPREE! (3)", Color(0.98, 0.72, 0.18))
+		elif is_headshot:
+			combat_callout.emit("HEADSHOT!", Color(1.0, 0.34, 0.22))
+	else:
+		SoundFX.play_ui("headshot_bell" if is_headshot else "hitmarker", -3.5 if is_headshot else -5.5)
+		if is_headshot:
+			combat_callout.emit("HEADSHOT!", Color(1.0, 0.78, 0.24))
 
 func _start_reload() -> void:
 	if reload_timer > 0.0 or not MAG_CAPACITIES.has(weapon_slot):
@@ -745,9 +801,11 @@ func _perform_rifle_shot() -> void:
 		var col: Object = res.collider
 		if col is FighterController and not (col as FighterController).is_ko:
 			var target_f := col as FighterController
-			var killed: bool = target_f.hp - RIFLE_DAMAGE <= 0.0
-			target_f.take_damage(RIFLE_DAMAGE, self, Vector3.ZERO, "Assault Rifle", res.position, dir * 72.0 + Vector3.UP * 14.0)
-			_emit_hit_confirmed(killed)
+			var is_headshot: bool = (res.position.y - target_f.global_position.y) >= 1.42
+			var dmg := RIFLE_DAMAGE * (1.45 if is_headshot else 1.0)
+			var killed: bool = target_f.hp - dmg <= 0.0
+			target_f.take_damage(dmg, self, Vector3.ZERO, "Assault Rifle", res.position, dir * 72.0 + Vector3.UP * 14.0)
+			_emit_hit_confirmed(killed, is_headshot)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position, self)
@@ -837,7 +895,7 @@ func _perform_sniper_shot() -> void:
 			var dmg := SNIPER_DAMAGE * (1.6 if is_headshot else 1.0)
 			var killed: bool = target_f.hp - dmg <= 0.0
 			target_f.take_damage(dmg, self, dir * 4.0, "Sniper Rifle", res.position, dir * 115.0 + Vector3.UP * 18.0)
-			_emit_hit_confirmed(killed)
+			_emit_hit_confirmed(killed, is_headshot)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
 				col.apply_structural_damage(80.0, "bullet", res.position, self)
@@ -1144,6 +1202,14 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	_time_since_damage = 0.0
 	if is_player:
 		damage_taken.emit(amount)
+		if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
+			var to_atk := (attacker as Node3D).global_position - global_position
+			to_atk.y = 0.0
+			if to_atk.length_squared() > 0.04:
+				var fwd := -Basis(Vector3.UP, _aim_yaw).z
+				var right := Basis(Vector3.UP, _aim_yaw).x
+				var rel_ang := atan2(to_atk.normalized().dot(right), to_atk.normalized().dot(fwd))
+				directional_hit.emit(rel_ang)
 	last_hit_weapon = weapon
 	if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
 		last_attacker = attacker
@@ -1245,6 +1311,9 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 func _respawn() -> void:
 	_death_handoff_token += 1
 	is_ko = false
+	_kill_streak = 0
+	_multi_kill_count = 0
+	_multi_kill_timer = 0.0
 	hp = max_hp
 	_time_since_damage = 10.0
 	last_attacker = null

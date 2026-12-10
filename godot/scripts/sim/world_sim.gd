@@ -462,6 +462,14 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 				var pfall: float = clampf(1.0 - (pd / (radius + 1.8)) * 0.60, 0.35, 1.0)
 				dprop.apply_structural_damage(wall_damage * pfall, "explosive", center)
 
+		for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
+			if not is_instance_valid(veh) or bool(veh.get("is_wrecked")):
+				continue
+			var vd: float = (veh as Node3D).global_position.distance_to(center)
+			if vd <= radius + 2.2 and veh.has_method("apply_structural_damage"):
+				var vfall: float = clampf(1.0 - (vd / (radius + 2.2)) * 0.55, 0.35, 1.0)
+				veh.call_deferred("apply_structural_damage", wall_damage * vfall, "explosive", center, attacker)
+
 func _spawn_explosion_vfx(center: Vector3, radius: float) -> void:
 	var root := get_tree().current_scene
 	if root == null:

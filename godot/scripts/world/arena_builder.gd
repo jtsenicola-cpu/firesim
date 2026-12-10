@@ -29,6 +29,13 @@ var _hud_mode: Label = null
 var _hud_weapon: Label = null
 var _hud_controls: Label = null
 var _hud_feed: Label = null
+var _hud_score_pill: PanelContainer = null
+var _hud_blue_score: Label = null
+var _hud_red_score: Label = null
+var _hud_ammo_card: PanelContainer = null
+var _hud_ammo_weapon: Label = null
+var _hud_ammo_count: Label = null
+var _hud_hp_bar_fill: ColorRect = null
 var _feed_lines: Array[String] = []
 var _crosshair_hud: Control = null
 var _cutaway_enabled: bool = false
@@ -56,6 +63,8 @@ func _ready() -> void:
 	if _player != null:
 		_player.hit_confirmed.connect(_on_player_hit)
 		_player.damage_taken.connect(_on_player_damaged)
+		_player.combat_callout.connect(_on_player_callout)
+		_player.directional_hit.connect(_on_player_dir_hit)
 	_check_cli_screenshot()
 
 func _check_cli_screenshot() -> void:
@@ -1221,6 +1230,17 @@ func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
 			flag.rotation_degrees = Vector3(0.0, 0.0, 180.0)
 			add_child(flag)
 
+	# Warm golden-hour streetlamp light pools along the central intersection boulevard
+	for lx in [-26.0, -8.0, 8.0, 26.0]:
+		var lamp := OmniLight3D.new()
+		lamp.light_color = Color(1.0, 0.80, 0.48)
+		lamp.light_energy = 1.65
+		lamp.omni_range = 14.5
+		lamp.omni_attenuation = 1.6
+		lamp.shadow_enabled = false
+		lamp.position = Vector3(lx, 5.1, 4.2)
+		add_child(lamp)
+
 func _add_catenary_seg(p0: Vector3, p1: Vector3, thick: float, mat: Material) -> void:
 	var diff := p1 - p0
 	var seg_len := diff.length()
@@ -1355,27 +1375,126 @@ func _setup_hud() -> void:
 	panel.add_child(vbox)
 
 	_hud_mode = Label.new()
-	_hud_mode.text = "MODE: %s  ([M] Toggle)" % WorldSim.get_mode_label()
+	_hud_mode.add_theme_font_size_override("font_size", 13)
+	_hud_mode.text = "MODE: %s  [M] Switch" % WorldSim.get_mode_label()
 	vbox.add_child(_hud_mode)
 
 	_hud_hp = Label.new()
-	_hud_hp.text = "HP: 100 / 100  |  Kills: 0  |  FPS: 60"
+	_hud_hp.add_theme_font_size_override("font_size", 13)
+	_hud_hp.text = "Kills: 0  |  FPS: 60"
 	vbox.add_child(_hud_hp)
 
 	_hud_weapon = Label.new()
-	_hud_weapon.text = "WEAPON: ASSAULT RIFLE   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [G] Grenade)"
+	_hud_weapon.add_theme_font_size_override("font_size", 13)
+	_hud_weapon.text = "[1] Fists (0/2 Weapons — Scavenge!)"
 	_hud_weapon.modulate = Color(0.55, 0.90, 1.0)
 	vbox.add_child(_hud_weapon)
 
 	_hud_controls = Label.new()
-	_hud_controls.text = "WASD Move | Shift+C Slide | Space Jump/Vault | E Door/Jeepney | F1 Tornado | F2 Quake | F3 Flood | N Auto"
+	_hud_controls.add_theme_font_size_override("font_size", 12)
+	_hud_controls.text = "WASD | Shift+C Slide | R Reload | TAB Score | E Use | F1-F3"
 	_hud_controls.modulate = Color(0.76, 0.82, 0.90)
 	vbox.add_child(_hud_controls)
 
 	_hud_feed = Label.new()
-	_hud_feed.text = "Shoot Red LPG Tanks or fire RPG-7 [3] to breach house walls!"
+	_hud_feed.add_theme_font_size_override("font_size", 12)
+	_hud_feed.text = "Scavenge weapons or breach walls with LPG & RPG-7!"
 	_hud_feed.modulate = Color(0.98, 0.82, 0.32)
 	vbox.add_child(_hud_feed)
+
+	# --- AAA TOP-CENTER COMPACT 5v5 SCORE PILL ---
+	_hud_score_pill = PanelContainer.new()
+	_hud_score_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_score_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_hud_score_pill.offset_left = -165.0
+	_hud_score_pill.offset_right = 165.0
+	_hud_score_pill.offset_top = 14.0
+	_hud_score_pill.offset_bottom = 54.0
+	var pill_sb := StyleBoxFlat.new()
+	pill_sb.bg_color = Color(0.04, 0.06, 0.10, 0.82)
+	pill_sb.border_color = Color(1.0, 1.0, 1.0, 0.16)
+	pill_sb.set_border_width_all(1)
+	pill_sb.set_corner_radius_all(20)
+	pill_sb.content_margin_left = 18
+	pill_sb.content_margin_right = 18
+	pill_sb.content_margin_top = 6
+	pill_sb.content_margin_bottom = 6
+	_hud_score_pill.add_theme_stylebox_override("panel", pill_sb)
+	canvas.add_child(_hud_score_pill)
+
+	var pill_hb := HBoxContainer.new()
+	pill_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	pill_hb.add_theme_constant_override("separation", 14)
+	_hud_score_pill.add_child(pill_hb)
+
+	_hud_blue_score = Label.new()
+	_hud_blue_score.text = "BLUE  0"
+	_hud_blue_score.add_theme_font_size_override("font_size", 18)
+	_hud_blue_score.modulate = Color(0.28, 0.78, 1.0)
+	pill_hb.add_child(_hud_blue_score)
+
+	var pill_mid := Label.new()
+	pill_mid.text = "|  FIRST TO 30  |"
+	pill_mid.add_theme_font_size_override("font_size", 12)
+	pill_mid.modulate = Color(0.82, 0.86, 0.92, 0.85)
+	pill_hb.add_child(pill_mid)
+
+	_hud_red_score = Label.new()
+	_hud_red_score.text = "0  RED"
+	_hud_red_score.add_theme_font_size_override("font_size", 18)
+	_hud_red_score.modulate = Color(1.0, 0.34, 0.30)
+	pill_hb.add_child(_hud_red_score)
+
+	# --- AAA BOTTOM-RIGHT WEAPON, AMMO & HP CARD ---
+	_hud_ammo_card = PanelContainer.new()
+	_hud_ammo_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_ammo_card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_hud_ammo_card.offset_left = -260.0
+	_hud_ammo_card.offset_right = -20.0
+	_hud_ammo_card.offset_top = -104.0
+	_hud_ammo_card.offset_bottom = -20.0
+	var card_sb := StyleBoxFlat.new()
+	card_sb.bg_color = Color(0.04, 0.06, 0.10, 0.82)
+	card_sb.border_color = Color(0.32, 0.78, 1.0, 0.32)
+	card_sb.set_border_width_all(1)
+	card_sb.set_corner_radius_all(10)
+	card_sb.content_margin_left = 14
+	card_sb.content_margin_right = 14
+	card_sb.content_margin_top = 10
+	card_sb.content_margin_bottom = 10
+	_hud_ammo_card.add_theme_stylebox_override("panel", card_sb)
+	canvas.add_child(_hud_ammo_card)
+
+	var card_vb := VBoxContainer.new()
+	card_vb.add_theme_constant_override("separation", 5)
+	_hud_ammo_card.add_child(card_vb)
+
+	var card_top := HBoxContainer.new()
+	card_vb.add_child(card_top)
+
+	_hud_ammo_weapon = Label.new()
+	_hud_ammo_weapon.text = "FISTS"
+	_hud_ammo_weapon.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud_ammo_weapon.add_theme_font_size_override("font_size", 15)
+	_hud_ammo_weapon.modulate = Color(0.75, 0.92, 1.0)
+	card_top.add_child(_hud_ammo_weapon)
+
+	_hud_ammo_count = Label.new()
+	_hud_ammo_count.text = "MELEE"
+	_hud_ammo_count.add_theme_font_size_override("font_size", 22)
+	_hud_ammo_count.modulate = Color(1.0, 0.94, 0.78)
+	card_top.add_child(_hud_ammo_count)
+
+	var hp_bg := ColorRect.new()
+	hp_bg.custom_minimum_size = Vector2(210, 8)
+	hp_bg.color = Color(0.14, 0.16, 0.22, 0.90)
+	card_vb.add_child(hp_bg)
+
+	_hud_hp_bar_fill = ColorRect.new()
+	_hud_hp_bar_fill.position = Vector2.ZERO
+	_hud_hp_bar_fill.size = Vector2(210, 8)
+	_hud_hp_bar_fill.color = Color(0.22, 0.88, 0.48)
+	hp_bg.add_child(_hud_hp_bar_fill)
 
 func _process(_delta: float) -> void:
 	if _player != null and is_instance_valid(_player):
@@ -1390,33 +1509,55 @@ func _process(_delta: float) -> void:
 					Engine.get_frames_per_second()
 				]
 			elif WorldSim.is_tdm():
-				var shield_tag := "  [SPAWN SHIELD]" if _player.spawn_protection > 0.0 else ""
-				var ko_tag := "  [RESPAWNING %.1fs]" % _player.respawn_timer if _player.is_ko else ""
-				_hud_hp.text = "BLUE SQUAD: %d  vs  RED SQUAD: %d   |   HP: %d / %d%s%s  |  Kills: %d  |  FPS: %d" % [
-					int(WorldSim.team_scores.get(0, 0)),
-					int(WorldSim.team_scores.get(1, 0)),
-					int(round(_player.hp)),
-					int(round(_player.max_hp)),
-					shield_tag,
-					ko_tag,
+				var shield_tag := "  [SHIELD]" if _player.spawn_protection > 0.0 else ""
+				var ko_tag := "  [RESPAWN %.1fs]" % _player.respawn_timer if _player.is_ko else ""
+				_hud_hp.text = "Kills: %d  |  HP: %d%%  |  FPS: %d%s%s" % [
 					int(WorldSim.scores.get(_player.fighter_name, 0)),
-					Engine.get_frames_per_second()
+					int(round(_player.hp)),
+					Engine.get_frames_per_second(),
+					shield_tag,
+					ko_tag
 				]
 				_hud_hp.modulate = Color(1.0, 0.32, 0.26) if _player.hp < 35.0 else Color.WHITE
 			else:
-				_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
-					int(round(_player.hp)),
-					int(round(_player.max_hp)),
+				_hud_hp.text = "Kills: %d  |  HP: %d%%  |  FPS: %d" % [
 					int(WorldSim.scores.get(_player.fighter_name, 0)),
+					int(round(_player.hp)),
 					Engine.get_frames_per_second()
 				]
 		if _hud_weapon != null:
 			if WorldSim.is_sandbox() and _sandbox_ctrl != null:
-				_hud_weapon.text = "SANDBOX TOOL: %s   ([1] Fire | [2] Water | [3] C4 | [4] LPG | [5] Spawn Bot | [6] Meteor)" % _sandbox_ctrl.get_tool_label()
+				_hud_weapon.text = "SANDBOX: %s  ([1]-[6] Tools)" % _sandbox_ctrl.get_tool_label()
 			else:
-				var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
+				var veh_tag := " [JEEPNEY]" if _player.driving_vehicle != null else ""
 				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-				_hud_weapon.text = "WEAPON: %s%s%s%s   |   %s" % [_player.get_weapon_label(), _player.get_ammo_hud_text(), veh_tag, burn_tag, _player.get_inventory_hud_text()]
+				_hud_weapon.text = "%s%s%s" % [_player.get_inventory_hud_text(), veh_tag, burn_tag]
+		if _hud_score_pill != null:
+			_hud_score_pill.visible = WorldSim.is_tdm() and not WorldSim.is_sandbox()
+			if _hud_blue_score != null:
+				_hud_blue_score.text = "BLUE  %d" % int(WorldSim.team_scores.get(0, 0))
+			if _hud_red_score != null:
+				_hud_red_score.text = "%d  RED" % int(WorldSim.team_scores.get(1, 0))
+		if _hud_ammo_card != null:
+			_hud_ammo_card.visible = not WorldSim.is_sandbox()
+			if _hud_ammo_weapon != null:
+				_hud_ammo_weapon.text = _player.get_weapon_label()
+			if _hud_ammo_count != null:
+				if _player.reload_timer > 0.0:
+					_hud_ammo_count.text = "RELOAD..."
+					_hud_ammo_count.modulate = Color(1.0, 0.65, 0.22)
+				elif FighterController.MAG_CAPACITIES.has(_player.weapon_slot):
+					var cur_m: int = int(_player.ammo_in_mag.get(_player.weapon_slot, 0))
+					var max_m: int = int(FighterController.MAG_CAPACITIES[_player.weapon_slot])
+					_hud_ammo_count.text = "%d / %d" % [cur_m, max_m]
+					_hud_ammo_count.modulate = Color(1.0, 0.30, 0.26) if cur_m <= maxi(1, max_m / 5) else Color(1.0, 0.96, 0.82)
+				else:
+					_hud_ammo_count.text = "∞"
+					_hud_ammo_count.modulate = Color(0.65, 0.92, 1.0)
+			if _hud_hp_bar_fill != null:
+				var hp_frac := clampf(_player.hp / maxf(1.0, _player.max_hp), 0.0, 1.0)
+				_hud_hp_bar_fill.size.x = 210.0 * hp_frac
+				_hud_hp_bar_fill.color = Color(1.0, 0.26, 0.22) if hp_frac < 0.35 else (Color(1.0, 0.78, 0.20) if hp_frac < 0.65 else Color(0.22, 0.88, 0.48))
 
 func _sync_mode_ui() -> void:
 	var is_sb := WorldSim.is_sandbox()
@@ -1425,12 +1566,12 @@ func _sync_mode_ui() -> void:
 	if _player != null and is_instance_valid(_player):
 		_player.set_player_camera_active(not is_sb)
 	if _hud_mode != null:
-		_hud_mode.text = "MODE: %s  ([M] Switch: Deathmatch / 5v5 TDM / Melee / Sandbox)" % WorldSim.get_mode_label()
+		_hud_mode.text = "MODE: %s  [M] Switch" % WorldSim.get_mode_label()
 	if _hud_controls != null:
 		if is_sb:
-			_hud_controls.text = "LMB Tool | RMB-Drag Look | WASD+Q/E Fly | V Cutaway | P AI Combat | R Reset | F1-F3 Disasters"
+			_hud_controls.text = "LMB Tool | RMB Look | WASD+Q/E Fly | V Cut | P AI | R Reset"
 		else:
-			_hud_controls.text = "WASD Move | Shift+C Slide | R Reload | TAB Scoreboard | E Door/Jeepney | V Cutaway | F1-F3 Disasters"
+			_hud_controls.text = "WASD | Shift+C Slide | R Reload | TAB Score | E Use | F1-F3"
 
 func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():
@@ -1453,6 +1594,14 @@ func _on_player_hit(was_kill: bool) -> void:
 func _on_player_damaged(amount: float) -> void:
 	if _crosshair_hud != null:
 		_crosshair_hud.trigger_damage_vignette(clampf(amount / 40.0, 0.35, 1.0))
+
+func _on_player_callout(text: String, col: Color) -> void:
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_callout(text, col)
+
+func _on_player_dir_hit(rel_angle: float) -> void:
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_directional_damage(rel_angle)
 
 func _on_mode_changed(_new_mode: int) -> void:
 	_sync_mode_ui()

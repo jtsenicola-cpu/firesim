@@ -2,6 +2,9 @@ class_name JeepneyVehicle
 extends CharacterBody3D
 ## Iconic Driveable Filipino Jeepney (press [E] to enter/exit, WASD to drive & ram enemies!).
 
+const SmokeParticleShader := preload("res://shaders/smoke_particle.gdshader")
+const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
+
 @export var vehicle_name: String = "Barangay Jeepney"
 @export var body_color: Color = Color(0.14, 0.42, 0.78)
 @export var stripe_color: Color = Color(0.96, 0.80, 0.10)
@@ -13,6 +16,11 @@ const GRAVITY: float = 19.6
 
 var driver: Node = null
 var forward_speed: float = 0.0
+var hp: float = 160.0
+var is_wrecked: bool = false
+var _smoke_fx: GPUParticles3D = null
+var _burning_started: bool = false
+var _body_meshes: Array[MeshInstance3D] = []
 
 func _ready() -> void:
 	add_to_group("driveable_vehicles")
@@ -102,6 +110,69 @@ func _add_box(pos: Vector3, size: Vector3, mat: Material) -> void:
 	m.position = pos
 	m.material_override = mat
 	add_child(m)
+	_body_meshes.append(m)
+
+func apply_structural_damage(raw_amount: float, damage_kind: String, _hit_pos: Vector3, attacker: Node = null) -> void:
+	if is_wrecked:
+		return
+	var mult := 1.0 if damage_kind == "explosive" else 0.55
+	hp = maxf(0.0, hp - raw_amount * mult)
+	if hp < 95.0 and _smoke_fx == null:
+		_spawn_engine_smoke()
+	if hp < 45.0 and not _burning_started:
+		_burning_started = true
+		var fh := FireHazardScript.new()
+		add_child(fh)
+		fh.setup(global_transform * Vector3(0.0, 1.35, -1.9), 1.05, attacker)
+	if hp <= 0.0:
+		_detonate_wreck(attacker)
+
+func _spawn_engine_smoke() -> void:
+	_smoke_fx = GPUParticles3D.new()
+	_smoke_fx.amount = 16
+	_smoke_fx.lifetime = 1.6
+	_smoke_fx.position = Vector3(0.0, 1.35, -1.95)
+	var sp := ParticleProcessMaterial.new()
+	sp.direction = Vector3(0.0, 1.0, 0.0)
+	sp.spread = 22.0
+	sp.gravity = Vector3(0.0, 1.1, 0.0)
+	sp.initial_velocity_min = 0.8
+	sp.initial_velocity_max = 1.8
+	sp.scale_min = 0.7
+	sp.scale_max = 1.6
+	var g := Gradient.new()
+	g.add_point(0.0, Color(0.18, 0.18, 0.18, 0.55))
+	g.add_point(1.0, Color(0.28, 0.28, 0.28, 0.0))
+	var gt := GradientTexture1D.new()
+	gt.gradient = g
+	sp.color_ramp = gt
+	_smoke_fx.process_material = sp
+	var q := QuadMesh.new()
+	q.size = Vector2(1.2, 1.2)
+	var smat := ShaderMaterial.new()
+	smat.shader = SmokeParticleShader
+	q.material = smat
+	_smoke_fx.draw_pass_1 = q
+	add_child(_smoke_fx)
+
+func _detonate_wreck(attacker: Node) -> void:
+	if is_wrecked:
+		return
+	is_wrecked = true
+	forward_speed = 0.0
+	if driver != null and is_instance_valid(driver) and driver.has_method("_exit_vehicle"):
+		driver._exit_vehicle()
+	driver = null
+	var char_mat := StandardMaterial3D.new()
+	char_mat.albedo_color = Color(0.10, 0.09, 0.09)
+	char_mat.roughness = 0.94
+	char_mat.metallic = 0.25
+	for m in _body_meshes:
+		if is_instance_valid(m):
+			m.material_override = char_mat
+	if _smoke_fx == null:
+		_spawn_engine_smoke()
+	WorldSim.trigger_explosion(global_position + Vector3(0.0, 1.1, 0.0), 7.5, 160.0, 90.0, attacker, "Jeepney Explosion")
 
 func get_driver_seat_world_pos() -> Vector3:
 	return global_transform * Vector3(-0.42, 0.62, -0.75)
@@ -110,9 +181,14 @@ func get_exit_world_pos() -> Vector3:
 	return global_transform * Vector3(-1.85, 0.15, -0.55)
 
 func drive_with_input(throttle: float, steer: float, delta: float) -> void:
+	if is_wrecked:
+		forward_speed = 0.0
+		return
 	var target_spd := throttle * MAX_SPEED
 	var rate := ACCEL if absf(throttle) > 0.05 else 9.0
 	forward_speed = move_toward(forward_speed, target_spd, rate * delta)
+	if absf(throttle) > 0.1 or absf(forward_speed) > 1.5:
+		SoundFX.play_3d("engine", global_position, -9.0, 0.06, 220)
 	if absf(forward_speed) > 0.35:
 		var dir_sign := 1.0 if forward_speed >= 0.0 else -1.0
 		rotation.y -= steer * TURN_SPEED * dir_sign * clampf(absf(forward_speed) / 6.0, 0.25, 1.0) * delta
