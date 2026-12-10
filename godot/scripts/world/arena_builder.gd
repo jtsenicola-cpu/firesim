@@ -78,11 +78,16 @@ func _check_cli_screenshot() -> void:
 			test_thermal_furn = true
 	var test_flames_closeup: bool = OS.get_cmdline_user_args().has("--test-flames-closeup")
 	var test_village: bool = OS.get_cmdline_user_args().has("--test-village")
+	var test_tdm: bool = OS.get_cmdline_user_args().has("--test-tdm")
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_village:
+	if test_tdm:
+		WorldSim.set_mode(WorldSim.GameMode.TDM)
+		for _s in range(24):
+			await get_tree().process_frame
+	elif test_village:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		for _s in range(12):
 			await get_tree().process_frame
@@ -1026,20 +1031,26 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 	return mesh
 
 func _spawn_fighters() -> void:
+	# 10 Fighters (5v5 Squads in TDM: 5 Blue Allies [team 0] vs 5 Red Enemies [team 1]!)
 	var configs := [
-		{ "name": "Vanguard (You)", "player": true,  "pos": Vector3(0.0, 0.2, 14.0),    "col": Color(0.98, 0.80, 0.08) },
-		{ "name": "Apex",           "player": false, "pos": Vector3(-31.5, 0.2, 6.5),  "col": Color(0.13, 0.83, 0.93) },
-		{ "name": "Viper",          "player": false, "pos": Vector3(22.0, 0.2, 6.5),   "col": Color(0.96, 0.25, 0.37) },
-		{ "name": "Nova",           "player": false, "pos": Vector3(38.0, 0.2, 14.0),  "col": Color(0.20, 0.83, 0.60) },
-		{ "name": "Blaze",          "player": false, "pos": Vector3(-24.0, 0.2, -16.0),"col": Color(0.98, 0.45, 0.14) },
-		{ "name": "Ghost",          "player": false, "pos": Vector3(-41.0, 0.2, 22.0), "col": Color(0.72, 0.42, 0.96) },
-		{ "name": "Titan",          "player": false, "pos": Vector3(28.0, 0.2, -16.0), "col": Color(0.95, 0.32, 0.65) },
-		{ "name": "Echo",           "player": false, "pos": Vector3(-24.0, 0.2, -52.0),"col": Color(0.32, 0.68, 0.98) },
+		# BLUE SQUAD (Team 0)
+		{ "name": "Vanguard (You)", "player": true,  "team": 0, "pos": Vector3(0.0, 0.2, 14.2),     "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Apex",           "player": false, "team": 0, "pos": Vector3(-10.5, 0.2, 13.5),   "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Nova",           "player": false, "team": 0, "pos": Vector3(-24.0, 0.2, 13.5),   "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Ghost",          "player": false, "team": 0, "pos": Vector3(-36.0, 0.2, 18.0),   "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Echo",           "player": false, "team": 0, "pos": Vector3(11.5, 0.2, 14.5),    "col": Color(0.16, 0.68, 1.0) },
+		# RED SQUAD (Team 1 — Red Uniforms in TDM!)
+		{ "name": "Viper",          "player": false, "team": 1, "pos": Vector3(-4.0, 0.2, 1.5),     "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Blaze",          "player": false, "team": 1, "pos": Vector3(6.5, 0.2, 2.5),      "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Titan",          "player": false, "team": 1, "pos": Vector3(22.0, 0.2, 5.5),     "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Reaper",         "player": false, "team": 1, "pos": Vector3(-16.0, 0.2, -14.0),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Havoc",          "player": false, "team": 1, "pos": Vector3(16.0, 0.2, -14.0),   "col": Color(0.96, 0.22, 0.22) },
 	]
 	for cfg in configs:
 		var f := FighterController.new()
 		f.fighter_name = cfg.name
 		f.is_player = cfg.player
+		f.team_id = int(cfg.team)
 		f.accent_color = cfg.col
 		f.position = cfg.pos
 		add_child(f)
@@ -1108,6 +1119,15 @@ func _process(_delta: float) -> void:
 					get_tree().get_nodes_in_group("fire_hazards").size(),
 					Engine.get_frames_per_second()
 				]
+			elif WorldSim.is_tdm():
+				_hud_hp.text = "BLUE SQUAD: %d  vs  RED SQUAD: %d   |   HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
+					int(WorldSim.team_scores.get(0, 0)),
+					int(WorldSim.team_scores.get(1, 0)),
+					int(round(_player.hp)),
+					int(round(_player.max_hp)),
+					int(WorldSim.scores.get(_player.fighter_name, 0)),
+					Engine.get_frames_per_second()
+				]
 			else:
 				_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
 					int(round(_player.hp)),
@@ -1130,7 +1150,7 @@ func _sync_mode_ui() -> void:
 	if _player != null and is_instance_valid(_player):
 		_player.set_player_camera_active(not is_sb)
 	if _hud_mode != null:
-		_hud_mode.text = "MODE: %s  ([M] Switch: Deathmatch / Melee / Sandbox)" % WorldSim.get_mode_label()
+		_hud_mode.text = "MODE: %s  ([M] Switch: Deathmatch / 5v5 TDM / Melee / Sandbox)" % WorldSim.get_mode_label()
 	if _hud_controls != null:
 		if is_sb:
 			_hud_controls.text = "LMB Tool | RMB-Drag Look | WASD+Q/E Fly | V Cutaway | P AI Combat | R Reset | F1-F3 Disasters"

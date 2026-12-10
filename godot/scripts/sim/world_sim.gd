@@ -3,10 +3,11 @@ extends Node
 ## Owns match mode, kills, respawns, wall damage rules, and NavMesh rebake requests.
 ## Designed so multiplayer drops in later via ENetMultiplayerPeer without rewriting gameplay.
 
-enum GameMode { DEATHMATCH, MELEE, SANDBOX }
+enum GameMode { DEATHMATCH, TDM, MELEE, SANDBOX }
 
 signal mode_changed(new_mode: int)
 signal kill_recorded(killer_name: String, victim_name: String, weapon: String)
+signal team_score_changed(blue_score: int, red_score: int)
 signal wall_breached(world_pos: Vector3)
 signal explosion_occurred(world_pos: Vector3, radius: float)
 signal building_collapsed(house_id: int, floor_index: int)
@@ -24,6 +25,7 @@ var spawn_points: Array[Vector3] = [
 	Vector3(15.0, 0.2, -6.0),
 ]
 var scores: Dictionary = {}
+var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 = Red Squad (5 Enemy AI)
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
 var _persistent_rubble: Array[Node] = []
 var _persistent_slabs: Array[Node] = []
@@ -105,6 +107,7 @@ func reset_world_tracking() -> void:
 	house_structures.clear()
 	_persistent_rubble.clear()
 	_persistent_slabs.clear()
+	team_scores = { 0: 0, 1: 0 }
 	_nav_region = null
 	_terrain = null
 	_water_grid = null
@@ -281,11 +284,27 @@ func set_mode(new_mode: int) -> void:
 
 func cycle_mode() -> void:
 	if mode == GameMode.DEATHMATCH:
+		set_mode(GameMode.TDM)
+	elif mode == GameMode.TDM:
 		set_mode(GameMode.MELEE)
 	elif mode == GameMode.MELEE:
 		set_mode(GameMode.SANDBOX)
 	else:
 		set_mode(GameMode.DEATHMATCH)
+
+func is_tdm() -> bool:
+	return mode == GameMode.TDM
+
+func are_allies(a: Node, b: Node) -> bool:
+	if not is_tdm() or a == null or b == null or a == b:
+		return false
+	if not is_instance_valid(a) or not is_instance_valid(b):
+		return false
+	var ta = a.get("team_id")
+	var tb = b.get("team_id")
+	if ta == null or tb == null:
+		return false
+	return int(ta) == int(tb)
 
 func is_melee_only() -> bool:
 	return mode == GameMode.MELEE
@@ -295,6 +314,8 @@ func is_sandbox() -> bool:
 
 func get_mode_label() -> String:
 	match mode:
+		GameMode.TDM:
+			return "TEAM DEATHMATCH (5v5)"
 		GameMode.MELEE:
 			return "MELEE BRAWL"
 		GameMode.DEATHMATCH:
@@ -323,6 +344,10 @@ func report_kill(killer: Node, victim: Node, weapon_label: String = "Fists") -> 
 	var victim_name: String = victim.fighter_name if victim != null else "Fighter"
 	if killer != null and killer != victim:
 		scores[killer_name] = int(scores.get(killer_name, 0)) + 1
+		if is_tdm() and not are_allies(killer, victim):
+			var kt: int = int(killer.get("team_id"))
+			team_scores[kt] = int(team_scores.get(kt, 0)) + 1
+			team_score_changed.emit(int(team_scores.get(0, 0)), int(team_scores.get(1, 0)))
 	kill_recorded.emit(killer_name, victim_name, weapon_label)
 
 func pick_respawn_point(exclude_fighter: Node = null) -> Vector3:

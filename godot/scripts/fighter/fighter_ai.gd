@@ -25,7 +25,7 @@ func compute_command(delta: float) -> InputCommand:
 		return cmd
 
 	_repath_timer -= delta
-	if _repath_timer <= 0.0 or _target == null or not is_instance_valid(_target) or _target.is_ko:
+	if _repath_timer <= 0.0 or _target == null or not is_instance_valid(_target) or _target.is_ko or WorldSim.are_allies(_fighter, _target):
 		_repath_timer = 0.35
 		_target = _pick_best_target()
 		if _target != null:
@@ -87,6 +87,8 @@ func _pick_best_target() -> FighterController:
 	var best_score: float = -1e9
 	for f in WorldSim.fighters:
 		if f == _fighter or not is_instance_valid(f) or f.is_ko:
+			continue
+		if WorldSim.are_allies(_fighter, f):
 			continue
 		var d: float = _fighter.global_position.distance_to((f as Node3D).global_position)
 		var score: float = 100.0 - d * 3.0

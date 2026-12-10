@@ -5,6 +5,7 @@ extends CharacterBody3D
 
 @export var fighter_name: String = "Vanguard"
 @export var is_player: bool = false
+@export var team_id: int = 0 ## 0 = Blue Squad (Allies), 1 = Red Squad (Enemies)
 @export var accent_color: Color = Color(0.98, 0.80, 0.08)
 @export var max_hp: float = 100.0
 @export var walk_speed: float = 5.2
@@ -57,6 +58,8 @@ var _spring_arm: SpringArm3D = null
 var _camera: Camera3D = null
 var _ai_brain: Node = null
 var _meshes: Array[MeshInstance3D] = []
+var _surface_mats: Array[Dictionary] = [] ## [{ mat: StandardMaterial3D, base_col: Color }]
+var _team_ring: MeshInstance3D = null
 var _hit_flash_mat: StandardMaterial3D = null
 var _body_collider: CollisionShape3D = null
 var _contact_shadow: MeshInstance3D = null
@@ -85,6 +88,9 @@ func _ready() -> void:
 		_ai_brain.name = "AIBrain"
 		add_child(_ai_brain)
 	weapon_slot = WeaponSlot.FISTS if WorldSim.is_melee_only() else WeaponSlot.RIFLE
+	_setup_team_ring()
+	WorldSim.mode_changed.connect(_on_world_mode_changed)
+	refresh_team_visuals()
 	WorldSim.register_fighter(self)
 
 func _setup_collider() -> void:
@@ -508,6 +514,8 @@ func _exit_vehicle() -> void:
 		_body_collider.disabled = false
 	if _contact_shadow != null:
 		_contact_shadow.visible = true
+	if _team_ring != null:
+		_team_ring.visible = WorldSim.is_tdm() and not is_player
 
 func _perform_melee_attack() -> void:
 	attack_cooldown = 0.36
@@ -516,7 +524,7 @@ func _perform_melee_attack() -> void:
 	var best_dist: float = MELEE_RANGE
 
 	for f in WorldSim.fighters:
-		if f == self or not is_instance_valid(f) or f.is_ko:
+		if f == self or not is_instance_valid(f) or f.is_ko or WorldSim.are_allies(self, f):
 			continue
 		var to_f: Vector3 = f.global_position - global_position
 		var dist := to_f.length()
@@ -554,7 +562,7 @@ func _query_camera_aim(max_range: float) -> Dictionary:
 	var res := space.intersect_ray(q)
 	if res:
 		var col: Object = res.collider
-		var is_enemy := (col is FighterController and col != self and not (col as FighterController).is_ko) or (col is ExplosiveProp)
+		var is_enemy := (col is FighterController and col != self and not (col as FighterController).is_ko and not WorldSim.are_allies(self, col as FighterController)) or (col is ExplosiveProp)
 		return { "point": res.position, "enemy_hover": is_enemy }
 	return { "point": cam_to, "enemy_hover": false }
 
@@ -697,7 +705,7 @@ func _perform_grapple_throw() -> void:
 	var target: FighterController = null
 	var best_dist: float = 2.75
 	for f in WorldSim.fighters:
-		if f == self or not is_instance_valid(f) or f.is_ko:
+		if f == self or not is_instance_valid(f) or f.is_ko or WorldSim.are_allies(self, f):
 			continue
 		var to_f: Vector3 = f.global_position - global_position
 		var dist: float = to_f.length()
@@ -802,7 +810,7 @@ func _fire_gravity_gun_launch() -> void:
 				rb.freeze = false
 				rb.linear_velocity = vel
 	for f in WorldSim.fighters:
-		if f == self or not is_instance_valid(f) or f.is_ko:
+		if f == self or not is_instance_valid(f) or f.is_ko or WorldSim.are_allies(self, f):
 			continue
 		var to_f: Vector3 = (f.global_position + Vector3(0.0, 1.0, 0.0)) - origin
 		if to_f.length() <= 8.5 and to_f.normalized().dot(dir) > 0.65:
@@ -876,6 +884,8 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 		return
 	if is_player and WorldSim.is_sandbox():
 		return
+	if attacker != null and WorldSim.are_allies(attacker, self):
+		return
 	hp = maxf(0.0, hp - amount)
 	velocity += knockback
 	hit_flash_timer = 0.14
@@ -898,6 +908,8 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 			_body_collider.set_deferred("disabled", true)
 		if _contact_shadow != null:
 			_contact_shadow.visible = false
+		if _team_ring != null:
+			_team_ring.visible = false
 		if _ragdoll != null and is_explosive_kill:
 			if _anim_player != null:
 				_anim_player.stop()
@@ -978,6 +990,8 @@ func _respawn() -> void:
 		_body_collider.disabled = false
 	if _contact_shadow != null:
 		_contact_shadow.visible = true
+	if _team_ring != null:
+		_team_ring.visible = WorldSim.is_tdm() and not is_player
 	global_position = WorldSim.pick_respawn_point(self)
 	velocity = Vector3.ZERO
 	_current_anim = ""
@@ -1112,8 +1126,55 @@ func _collect_meshes(node: Node) -> void:
 					m.metallic = minf(m.metallic, 0.12)
 					m.roughness = maxf(m.roughness, 0.74)
 					mi.set_surface_override_material(s, m)
+					_surface_mats.append({ "mat": m, "base_col": m.albedo_color })
 	for child in node.get_children():
 		_collect_meshes(child)
+
+func _setup_team_ring() -> void:
+	_team_ring = MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.42
+	tm.outer_radius = 0.56
+	tm.rings = 16
+	tm.ring_segments = 8
+	_team_ring.mesh = tm
+	_team_ring.position = Vector3(0.0, 0.06, 0.0)
+	_team_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.95, 0.18, 0.16) if team_id == 1 else Color(0.16, 0.68, 1.0)
+	_team_ring.material_override = mat
+	_team_ring.visible = false
+	add_child(_team_ring)
+
+func _on_world_mode_changed(_new_mode: int) -> void:
+	refresh_team_visuals()
+
+func refresh_team_visuals() -> void:
+	var in_tdm := WorldSim.is_tdm()
+	if _team_ring != null:
+		_team_ring.visible = in_tdm and not is_player and not is_ko
+	for entry in _surface_mats:
+		var m: StandardMaterial3D = entry["mat"]
+		var base_c: Color = entry["base_col"]
+		if not in_tdm or is_player:
+			m.albedo_color = base_c
+		elif team_id == 1:
+			# Distinct crimson-red tactical enemy uniform in Team Deathmatch!
+			m.albedo_color = Color(
+				minf(1.0, base_c.r * 1.45 + 0.34),
+				base_c.g * 0.30,
+				base_c.b * 0.28,
+				base_c.a
+			)
+		else:
+			# Subtle cool blue-tinted ally uniform so teammates stand out clearly!
+			m.albedo_color = Color(
+				base_c.r * 0.55,
+				base_c.g * 0.85,
+				minf(1.0, base_c.b * 1.35 + 0.22),
+				base_c.a
+			)
 
 func _update_hit_flash() -> void:
 	var flash := hit_flash_timer > 0.0 and not is_ko
