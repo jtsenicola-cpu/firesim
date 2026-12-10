@@ -227,23 +227,24 @@ func _setup_environment_and_sun() -> void:
 	env.ambient_light_energy = 0.52
 	env.sdfgi_enabled = false
 	env.ssao_enabled = true
-	env.ssao_radius = 1.25
-	env.ssao_intensity = 1.20
+	env.ssao_radius = 1.65
+	env.ssao_intensity = 1.65
 	env.ssil_enabled = false
 	env.ssr_enabled = false
 	env.glow_enabled = true
-	env.glow_bloom = 0.14
-	env.glow_intensity = 0.68
-	env.glow_hdr_threshold = 1.12
+	env.glow_bloom = 0.16
+	env.glow_intensity = 0.72
+	env.glow_hdr_threshold = 1.08
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.02
-	env.adjustment_contrast = 1.09
-	env.adjustment_saturation = 1.12
+	env.adjustment_brightness = 1.01
+	env.adjustment_contrast = 1.12
+	env.adjustment_saturation = 1.15
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.76, 0.80, 0.88)
-	env.fog_density = 0.0014
-	env.fog_aerial_perspective = 0.35
-	env.fog_sky_affect = 0.22
+	env.fog_light_color = Color(0.84, 0.80, 0.82)
+	env.fog_sun_scatter = 0.42
+	env.fog_density = 0.0020
+	env.fog_aerial_perspective = 0.55
+	env.fog_sky_affect = 0.28
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
@@ -252,13 +253,112 @@ func _setup_environment_and_sun() -> void:
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
-	sun.light_color = Color(1.0, 0.91, 0.78)
-	sun.light_energy = 1.35
+	sun.light_color = Color(1.0, 0.88, 0.70)
+	sun.light_energy = 1.52
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 240.0
-	sun.rotation_degrees = Vector3(-28.0, 42.0, 0.0)
+	sun.rotation_degrees = Vector3(-24.0, 38.0, 0.0)
 	add_child(sun)
+	_build_horizon_mountains_and_clouds()
+
+func _build_horizon_mountains_and_clouds() -> void:
+	# 1. 360-degree Distant Philippine Mountain & Volcano Silhouette Ring (eliminates empty flat horizon!)
+	var horizon := Node3D.new()
+	horizon.name = "DistantHorizon"
+	add_child(horizon)
+
+	var near_ridge_mat := StandardMaterial3D.new()
+	near_ridge_mat.albedo_color = Color(0.24, 0.34, 0.28)
+	near_ridge_mat.roughness = 0.96
+	var far_ridge_mat := StandardMaterial3D.new()
+	far_ridge_mat.albedo_color = Color(0.32, 0.38, 0.46)
+	far_ridge_mat.roughness = 0.98
+
+	for i in range(28):
+		var ang := float(i) * (TAU / 28.0) + sin(float(i) * 2.1) * 0.08
+		var is_far := (i % 2 == 1)
+		var dist := 305.0 if is_far else 235.0
+		var is_volcano := (i == 5)
+		var h := 88.0 if is_volcano else (54.0 + sin(float(i) * 1.7) * 20.0 if is_far else 30.0 + cos(float(i) * 2.3) * 12.0)
+		var rad := 78.0 if is_volcano else (64.0 + float(i % 3) * 16.0)
+		var m := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 6.5 if is_volcano else randf_range(4.0, 14.0)
+		cone.bottom_radius = rad
+		cone.height = h
+		cone.radial_segments = 7
+		cone.rings = 1
+		m.mesh = cone
+		m.material_override = far_ridge_mat if (is_far or is_volcano) else near_ridge_mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		m.position = Vector3(cos(ang) * dist, h * 0.42 - 4.0, sin(ang) * dist)
+		m.rotation_degrees.y = float(i) * 37.0
+		horizon.add_child(m)
+
+	# 2. Sunlit Tropical Cumulus Cloud Layer floating high over the valley
+	var cloud_mat := StandardMaterial3D.new()
+	cloud_mat.albedo_color = Color(0.98, 0.94, 0.88, 0.78)
+	cloud_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cloud_mat.roughness = 0.95
+	cloud_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+	for ci in range(16):
+		var cang := float(ci) * (TAU / 16.0)
+		var cdist := 115.0 + float(ci % 3) * 58.0
+		var cy := 66.0 + float(ci % 4) * 9.0
+		var cluster := Node3D.new()
+		cluster.position = Vector3(cos(cang) * cdist, cy, sin(cang) * cdist)
+		cluster.rotation_degrees.y = float(ci) * 41.0
+		horizon.add_child(cluster)
+		for p_off in [Vector3(0.0, 0.0, 0.0), Vector3(11.0, -1.5, 3.0), Vector3(-10.5, -1.2, -2.5), Vector3(4.0, 2.8, -3.0)]:
+			var puff := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 12.0 if p_off == Vector3.ZERO else 8.8
+			sm.height = sm.radius * 0.72
+			sm.radial_segments = 8
+			sm.rings = 5
+			puff.mesh = sm
+			puff.position = p_off
+			puff.material_override = cloud_mat
+			puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cluster.add_child(puff)
+
+	# 3. Sunlit Floating Atmospheric Dust Motes across the central Barangay
+	var motes := GPUParticles3D.new()
+	motes.name = "AtmosphericDustMotes"
+	motes.amount = 90
+	motes.lifetime = 8.0
+	motes.preprocess = 4.0
+	var mp := ParticleProcessMaterial.new()
+	mp.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	mp.emission_box_extents = Vector3(70.0, 7.0, 55.0)
+	mp.gravity = Vector3(0.18, 0.04, 0.08)
+	mp.initial_velocity_min = 0.15
+	mp.initial_velocity_max = 0.45
+	mp.scale_min = 0.05
+	mp.scale_max = 0.11
+	var mg := Gradient.new()
+	mg.add_point(0.0, Color(1.0, 0.94, 0.78, 0.0))
+	mg.add_point(0.3, Color(1.0, 0.94, 0.78, 0.45))
+	mg.add_point(0.75, Color(1.0, 0.92, 0.76, 0.35))
+	mg.add_point(1.0, Color(1.0, 0.90, 0.72, 0.0))
+	var mgt := GradientTexture1D.new()
+	mgt.gradient = mg
+	mp.color_ramp = mgt
+	motes.process_material = mp
+	var mq := QuadMesh.new()
+	mq.size = Vector2(0.16, 0.16)
+	var mmat := StandardMaterial3D.new()
+	mmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mmat.vertex_color_use_as_albedo = true
+	mmat.albedo_texture = WorldSim.get_soft_puff_texture()
+	mq.material = mmat
+	motes.draw_pass_1 = mq
+	motes.position = Vector3(0.0, 5.5, 0.0)
+	add_child(motes)
 
 func _setup_nav_region_and_world() -> void:
 	_nav_region = NavigationRegion3D.new()
@@ -410,6 +510,21 @@ func _setup_nav_region_and_world() -> void:
 		Vector3(96.0, 0.0, -50.0), Vector3(78.0, 0.0, -48.0), Vector3(-88.0, 0.0, 34.0),
 	]:
 		_build_bush_cluster(bpos)
+
+	# Glossy rain puddles reflecting the golden sky along the asphalt roads & intersections!
+	for pspec in [
+		{ "pos": Vector3(-52.0, 0.058, 9.2),  "sz": Vector2(4.2, 2.6) },
+		{ "pos": Vector3(-18.0, 0.058, 10.4), "sz": Vector2(5.0, 2.8) },
+		{ "pos": Vector3(2.5,   0.058, 8.8),  "sz": Vector2(4.6, 3.2) },
+		{ "pos": Vector3(26.0,  0.058, 10.2), "sz": Vector2(4.4, 2.5) },
+		{ "pos": Vector3(62.0,  0.058, 9.5),  "sz": Vector2(4.8, 2.8) },
+		{ "pos": Vector3(-68.0, 0.058, -14.0),"sz": Vector2(3.4, 4.6) },
+		{ "pos": Vector3(68.0,  0.058, -18.0),"sz": Vector2(3.6, 4.4) },
+		{ "pos": Vector3(-22.0, 0.058, -52.0),"sz": Vector2(4.5, 2.4) },
+		{ "pos": Vector3(24.0,  0.058, -52.0),"sz": Vector2(4.2, 2.6) },
+		{ "pos": Vector3(0.0,   0.058, -28.0),"sz": Vector2(3.8, 4.2) },
+	]:
+		_build_road_puddle(pspec["pos"], pspec["sz"])
 
 	# 10 Destructible CHB tactical cover walls around the town streets & intersections
 	for chb_pos in [
@@ -735,6 +850,29 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	WorldSim.register_house_decor(idx, 2, _add_visual_box(house, Vector3(-4.15, top_y * 0.5, 2.96), Vector3(0.10, top_y, 0.10), Color(0.42, 0.46, 0.50), 0.55), roof_slab)
 	var ac_side := -1.0 if idx % 2 == 0 else 1.0
 	WorldSim.register_house_decor(idx, 1, _add_visual_box(house, Vector3(ac_side * 4.28, floor_h + 1.15, 0.8), Vector3(0.36, 0.52, 0.72), Color(0.55, 0.58, 0.62), 0.52), roof_slab)
+	# Weathered concrete base plinth trim + Rooftop Water Tank & TV Antenna for rich Barangay skyline!
+	_add_visual_box(house, Vector3(0.0, 0.18, 0.0), Vector3(8.36, 0.34, 6.16), Color(0.34, 0.33, 0.31), 0.92)
+	if idx % 2 == 0:
+		var tank_x := 2.4 if idx % 4 == 0 else -2.4
+		var tank := MeshInstance3D.new()
+		var tc := CylinderMesh.new()
+		tc.top_radius = 0.58 * _bldg_scale
+		tc.bottom_radius = 0.58 * _bldg_scale
+		tc.height = 1.25 * _bldg_scale
+		tc.radial_segments = 12
+		tank.mesh = tc
+		tank.position = Vector3(tank_x, top_y + 0.85, -1.4) * _bldg_scale
+		var tmat := StandardMaterial3D.new()
+		tmat.albedo_color = Color(0.14, 0.42, 0.66)
+		tmat.roughness = 0.38
+		tmat.metallic = 0.45
+		tank.material_override = tmat
+		house.add_child(tank)
+		WorldSim.register_house_decor(idx, 2, tank, roof_slab)
+	var ant_mast := _add_visual_box(house, Vector3(-ac_side * 2.8, top_y + 1.15, 1.5), Vector3(0.05, 2.1, 0.05), Color(0.45, 0.48, 0.52), 0.45)
+	var ant_bar := _add_visual_box(house, Vector3(-ac_side * 2.8, top_y + 2.05, 1.5), Vector3(1.1, 0.04, 0.04), Color(0.55, 0.58, 0.62), 0.40)
+	WorldSim.register_house_decor(idx, 2, ant_mast, roof_slab)
+	WorldSim.register_house_decor(idx, 2, ant_bar, roof_slab)
 
 func _furnish_house_floor(house: Node3D, hid: int, fl: int, fy: float, accent_col: Color, support_slab: Node = null) -> void:
 	# Spawn real physical buoyant/flammable RigidBody3D furniture props (Gravity Gun & Flood buoyant!)
@@ -1045,6 +1183,34 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	# Flush ground entry landing pad so NavMesh connects 100% cleanly from terrain to ramp!
 	_add_static_box_mat(tower, Vector3(0.0, 0.08, -12.6), Vector3(3.0, 0.16, 2.2), deck_mat)
 
+	# Handcrafted watchtower architectural details: ramp handrails, non-slip wooden cleats, X-bracing & sandbags!
+	var dark_wood := Color(0.32, 0.22, 0.14)
+	for side_x in [-1.24, 1.24]:
+		var rail := _add_visual_box(tower, Vector3(side_x, plat_h * 0.5 + 0.88, -6.9), Vector3(0.09, 0.10, 12.2), dark_wood, 0.82)
+		rail.rotation_degrees.x = -21.0
+		for ri in range(5):
+			var frac := float(ri) / 4.0
+			var rz := lerpf(-12.0, -2.0, frac)
+			var ry := lerpf(0.25, plat_h, frac) + 0.44
+			_add_visual_box(tower, Vector3(side_x, ry, rz), Vector3(0.08, 0.90, 0.08), dark_wood, 0.84)
+	# Non-slip timber cleats along the ramp surface
+	for ci in range(11):
+		var cf := (float(ci) + 0.5) / 11.0
+		var cz := lerpf(-12.2, -1.6, cf)
+		var cy := lerpf(0.18, plat_h + 0.06, cf) + 0.06
+		var cleat := _add_visual_box(tower, Vector3(0.0, cy, cz), Vector3(2.42, 0.05, 0.14), dark_wood, 0.88)
+		cleat.rotation_degrees.x = -21.0
+	# Diagonal X-bracing timber struts between the side support posts
+	for sx in [-2.0, 2.0]:
+		var br1 := _add_visual_box(tower, Vector3(sx, plat_h * 0.5, 0.0), Vector3(0.12, 0.14, 5.4), dark_wood, 0.85)
+		br1.rotation_degrees.x = 42.0
+		var br2 := _add_visual_box(tower, Vector3(sx, plat_h * 0.5, 0.0), Vector3(0.12, 0.14, 5.4), dark_wood, 0.85)
+		br2.rotation_degrees.x = -42.0
+	# Stacked sandbags crowning the front sniper parapet
+	for sbi in range(5):
+		var sbx := -1.55 + float(sbi) * 0.78
+		_add_visual_box(tower, Vector3(sbx, plat_h + 1.24, 2.05), Vector3(0.66, 0.24, 0.34), Color(0.64, 0.58, 0.44), 0.94)
+
 	# Destructible chest-high CHB/sandbag sniper parapet walls on front, left & right sides!
 	_add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 2.05), Vector3(4.2, 1.08, 0.22), Color(0.58, 0.54, 0.46))
 	_add_destructible_wall(tower, Vector3(-2.05, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 4.2), Color(0.58, 0.54, 0.46))
@@ -1144,23 +1310,55 @@ func _build_food_cart(origin: Vector3, umbrella_col: Color) -> void:
 	cart.add_child(umb)
 
 func _build_bush_cluster(origin: Vector3) -> void:
+	# Multi-tone layered tropical fern/shrub frond clusters (replaces plain spheres!)
 	var bush := Node3D.new()
 	bush.position = origin
 	add_child(bush)
-	var leaf_mat := StandardMaterial3D.new()
-	leaf_mat.albedo_color = Color(0.16, 0.42, 0.16)
-	leaf_mat.roughness = 0.88
-	for off in [Vector3(0.0, 0.45, 0.0), Vector3(0.45, 0.32, 0.25), Vector3(-0.42, 0.35, -0.22)]:
-		var m := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = randf_range(0.45, 0.68)
-		sm.height = sm.radius * 1.45
-		sm.radial_segments = 7
-		sm.rings = 5
-		m.mesh = sm
-		m.position = off
-		m.material_override = leaf_mat
-		bush.add_child(m)
+	var deep_leaf := StandardMaterial3D.new()
+	deep_leaf.albedo_color = Color(0.12, 0.34, 0.12)
+	deep_leaf.roughness = 0.84
+	var bright_leaf := StandardMaterial3D.new()
+	bright_leaf.albedo_color = Color(0.22, 0.48, 0.16)
+	bright_leaf.roughness = 0.78
+	for i in range(11):
+		var ang := float(i) * (TAU / 11.0) + randf_range(-0.15, 0.15)
+		var is_upper := (i % 2 == 0)
+		var frond := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var flen := randf_range(0.75, 1.15) if not is_upper else randf_range(0.55, 0.88)
+		bm.size = Vector3(0.24, 0.05, flen)
+		frond.mesh = bm
+		frond.material_override = bright_leaf if is_upper else deep_leaf
+		var dist := flen * 0.42
+		frond.position = Vector3(sin(ang) * dist, 0.42 if is_upper else 0.22, cos(ang) * dist)
+		frond.rotation_degrees = Vector3(-28.0 if is_upper else -10.0, rad_to_deg(ang), randf_range(-10.0, 10.0))
+		bush.add_child(frond)
+
+func _build_road_puddle(pos: Vector3, sz: Vector2) -> void:
+	var pud := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = sz
+	pud.mesh = qm
+	pud.rotation_degrees.x = -90.0
+	pud.position = pos
+	pud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.14, 0.19, 0.25, 0.54)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 0.04
+	mat.metallic = 0.28
+	var grad := GradientTexture2D.new()
+	grad.fill = GradientTexture2D.FILL_RADIAL
+	grad.fill_from = Vector2(0.5, 0.5)
+	grad.fill_to = Vector2(0.5, 0.02)
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 1))
+	g.add_point(0.68, Color(1, 1, 1, 0.85))
+	g.set_color(1, Color(1, 1, 1, 0))
+	grad.gradient = g
+	mat.albedo_texture = grad
+	pud.material_override = mat
+	add_child(pud)
 
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()

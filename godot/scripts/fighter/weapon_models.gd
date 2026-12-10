@@ -8,6 +8,14 @@ var _models: Dictionary = {} ## WeaponSlot int -> Node3D
 var _holder: Node3D = null
 var _base_pos: Vector3 = Vector3(0.02, 0.06, 0.02)
 var _base_rot_deg: Vector3 = Vector3(88.0, -18.0, -90.0)
+var _slot_offsets: Dictionary = {
+	1: { "pos": Vector3(0.02, 0.06, 0.02),  "rot": Vector3(88.0, -18.0, -90.0) },
+	2: { "pos": Vector3(0.04, 0.09, 0.05),  "rot": Vector3(86.0, -14.0, -90.0) },
+	3: { "pos": Vector3(0.02, 0.06, 0.02),  "rot": Vector3(88.0, -18.0, -90.0) },
+	4: { "pos": Vector3(0.02, 0.06, 0.03),  "rot": Vector3(88.0, -18.0, -90.0) },
+	5: { "pos": Vector3(0.02, 0.06, 0.02),  "rot": Vector3(88.0, -18.0, -90.0) },
+	6: { "pos": Vector3(0.01, 0.05, 0.08),  "rot": Vector3(89.0, -12.0, -90.0) },
+}
 var _recoil_z: float = 0.0
 var _recoil_pitch: float = 0.0
 var _muzzle_flash: MeshInstance3D = null
@@ -72,6 +80,10 @@ func setup(skeleton: Skeleton3D) -> void:
 	set_weapon_slot(1)
 
 func set_weapon_slot(slot: int) -> void:
+	if _slot_offsets.has(slot):
+		var cfg: Dictionary = _slot_offsets[slot]
+		_base_pos = cfg["pos"]
+		_base_rot_deg = cfg["rot"]
 	cancel_reload()
 	for k in _models.keys():
 		var m: Node3D = _models[k]

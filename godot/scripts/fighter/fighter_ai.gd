@@ -203,11 +203,12 @@ func compute_command(delta: float) -> InputCommand:
 		var p_top: Vector3 = _assigned_perch_route["ramp_top"]
 		if my_pos.y < p_deck.y - 0.75:
 			var entry_xz := Vector2(my_pos.x - p_entry.x, my_pos.z - p_entry.z).length()
+			var deck_xz := Vector2(my_pos.x - p_deck.x, my_pos.z - p_deck.z).length()
 			var mid_pt: Vector3 = _assigned_perch_route["ramp_mid"]
 			var ramp_xz := Vector2(my_pos.x - mid_pt.x, my_pos.z - mid_pt.z).length()
 			if _climbing_ramp and ramp_xz > 7.8 and entry_xz > 3.2:
 				_climbing_ramp = false
-			if _climbing_ramp or entry_xz < 2.6 or (my_pos.y > 0.55 and ramp_xz < 6.8):
+			if _climbing_ramp or entry_xz < 2.8 or (my_pos.y > 0.55 and ramp_xz < 6.8):
 				_climbing_ramp = true
 				var climb_target := p_top if Vector2(my_pos.x - p_top.x, my_pos.z - p_top.z).length() > 1.4 else p_deck
 				var cdir := climb_target - my_pos
@@ -215,6 +216,18 @@ func compute_command(delta: float) -> InputCommand:
 				if cdir.length_squared() > 0.04:
 					cdir = cdir.normalized()
 					cmd.aim_yaw = atan2(-cdir.x, -cdir.z)
+					cmd.move_dir = Vector2(0.0, -1.0)
+					cmd.sprint = true
+				return cmd
+			# Commit to reaching the ramp base when close to the tower instead of crouching underneath it!
+			if deck_xz < 26.0:
+				_set_goal(p_entry)
+				var next_e: Vector3 = _nav_agent.get_next_path_position()
+				var ev: Vector3 = next_e - my_pos
+				ev.y = 0.0
+				if ev.length_squared() > 0.04:
+					var edir := ev.normalized()
+					cmd.aim_yaw = atan2(-edir.x, -edir.z)
 					cmd.move_dir = Vector2(0.0, -1.0)
 					cmd.sprint = true
 				return cmd
@@ -306,6 +319,14 @@ func _find_verified_cover_from(threat_pos: Vector3) -> Vector3:
 			# Bias candidate ring perpendicular & away from the sniper's firing lane
 			var offset: Vector3 = (side * cos(ang) + away * (sin(ang) * 0.75 + 0.35)).normalized() * ring_r
 			var cand := Vector3(clampf(my_pos.x + offset.x, -122.0, 122.0), my_pos.y, clampf(my_pos.z + offset.z, -82.0, 72.0))
+			# Never pick cover directly underneath a sniper watchtower!
+			var under_tower := false
+			for perch in WorldSim.sniper_perches:
+				if Vector2(cand.x - perch.x, cand.z - perch.z).length() < 4.8:
+					under_tower = true
+					break
+			if under_tower:
+				continue
 			# Raycast from candidate eye-height to sniper: if blocked by wall/barrier/Jeepney, it's HARD COVER!
 			var q := PhysicsRayQueryParameters3D.create(cand + Vector3(0.0, 1.15, 0.0), threat_eye)
 			q.collision_mask = 1
