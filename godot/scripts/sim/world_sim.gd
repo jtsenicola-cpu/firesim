@@ -40,9 +40,14 @@ var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: flo
 var _persistent_rubble: Array[Node] = []
 var _persistent_slabs: Array[Node] = []
 var match_blood_decals: Array[Node] = []
+var match_impact_decals: Array[Node] = []
 const MAX_PERSISTENT_RUBBLE: int = 180
 const MAX_PERSISTENT_SLABS: int = 84
 const MAX_MATCH_BLOOD_DECALS: int = 360
+const MAX_MATCH_IMPACT_DECALS: int = 280
+const ImpactDecalShader := preload("res://shaders/impact_decals.gdshader")
+var _bullet_hole_mats: Array[ShaderMaterial] = []
+var _scorch_mats: Array[ShaderMaterial] = []
 const FlameParticleShader := preload("res://shaders/flame_particle.gdshader")
 const SmokeParticleShader := preload("res://shaders/smoke_particle.gdshader")
 var _flame_shader_mat: ShaderMaterial = null
@@ -148,6 +153,73 @@ func clear_match_blood_decals() -> void:
 		if is_instance_valid(d):
 			d.queue_free()
 	match_blood_decals.clear()
+	for idc in match_impact_decals:
+		if is_instance_valid(idc):
+			idc.queue_free()
+	match_impact_decals.clear()
+
+func _register_impact_decal(node: Node) -> void:
+	match_impact_decals.append(node)
+	while match_impact_decals.size() > MAX_MATCH_IMPACT_DECALS:
+		var old: Node = match_impact_decals.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+func _get_impact_mat(is_scorch: bool) -> ShaderMaterial:
+	if _bullet_hole_mats.is_empty():
+		for i in range(4):
+			var bm := ShaderMaterial.new()
+			bm.shader = ImpactDecalShader
+			bm.set_shader_parameter("seed", 1.1 + float(i) * 3.37)
+			bm.set_shader_parameter("decal_type", 0)
+			_bullet_hole_mats.append(bm)
+			var sm := ShaderMaterial.new()
+			sm.shader = ImpactDecalShader
+			sm.set_shader_parameter("seed", 2.7 + float(i) * 4.19)
+			sm.set_shader_parameter("decal_type", 1)
+			_scorch_mats.append(sm)
+	var arr: Array[ShaderMaterial] = _scorch_mats if is_scorch else _bullet_hole_mats
+	return arr[randi() % arr.size()]
+
+func spawn_bullet_hole(pos: Vector3, normal: Vector3, heavy: bool = false) -> void:
+	var root := get_tree().current_scene
+	if root == null or normal.length_squared() < 0.01:
+		return
+	var n := normal.normalized()
+	var m := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	var sz := randf_range(0.24, 0.34) if heavy else randf_range(0.14, 0.22)
+	qm.size = Vector2(sz, sz)
+	m.mesh = qm
+	m.material_override = _get_impact_mat(false)
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(m)
+	m.global_position = pos + n * 0.018
+	var up_ref := Vector3.UP if absf(n.y) < 0.92 else Vector3.FORWARD
+	m.look_at(m.global_position + n, up_ref)
+	m.rotate_object_local(Vector3.FORWARD, randf_range(0.0, TAU))
+	_register_impact_decal(m)
+
+func spawn_blast_scorch(pos: Vector3, radius: float = 4.5) -> void:
+	var root := get_tree().current_scene
+	if root == null or not (root is Node3D):
+		return
+	var space := (root as Node3D).get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(pos + Vector3(0.0, 1.0, 0.0), pos + Vector3(0.0, -5.0, 0.0))
+	q.collision_mask = 1
+	var hit := space.intersect_ray(q)
+	var gy := float(hit.position.y) + 0.022 if hit else maxf(0.022, pos.y + 0.022)
+	var m := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	var sz := clampf(radius * 1.35, 2.4, 7.5)
+	qm.size = Vector2(sz, sz)
+	m.mesh = qm
+	m.material_override = _get_impact_mat(true)
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(m)
+	m.global_position = Vector3(pos.x, gy, pos.z)
+	m.rotation = Vector3(-PI * 0.5, randf_range(0.0, TAU), 0.0)
+	_register_impact_decal(m)
 
 func register_structural_element(elem: Node) -> void:
 	var hid: int = int(elem.get("house_id"))
@@ -424,6 +496,7 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 	explosion_occurred.emit(center, radius)
 	SoundFX.play_3d("explosion", center, 4.0, 0.10, 120)
 	_spawn_explosion_vfx(center, radius)
+	spawn_blast_scorch(center, radius)
 
 	# 0. Carve real 3D blast crater into TerrainDeformer & refresh WaterGrid bed so water pools inside!
 	if _terrain != null and is_instance_valid(_terrain) and center.y < 3.2:

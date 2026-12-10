@@ -91,6 +91,7 @@ var _multi_kill_count: int = 0
 var _multi_kill_timer: float = 0.0
 var _step_timer: float = 0.0
 var _cam_roll: float = 0.0
+var _upper_recoil: float = 0.0
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
@@ -307,6 +308,10 @@ func _process(delta: float) -> void:
 		is_hovering_enemy = bool(hover_info["enemy_hover"])
 	else:
 		is_hovering_enemy = false
+	if _upper_recoil > 0.001:
+		_upper_recoil = lerpf(_upper_recoil, 0.0, clampf(delta * 14.0, 0.0, 1.0))
+	if not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null:
+		_apply_upper_body_aim_offset()
 	if _gore != null:
 		_gore.apply_severed_scales()
 
@@ -854,6 +859,7 @@ func _perform_rifle_shot() -> void:
 		_start_reload()
 	attack_cooldown = 0.145
 	_shake_trauma = minf(1.0, _shake_trauma + 0.12)
+	_upper_recoil = minf(0.24, _upper_recoil + 0.065)
 	SoundFX.play_3d("rifle_shot", global_position + Vector3(0.0, 1.4, 0.0), -2.5 if is_player else -6.0, 0.09, 55)
 	if _weapon_models != null:
 		_weapon_models.trigger_muzzle_flash()
@@ -888,8 +894,10 @@ func _perform_rifle_shot() -> void:
 			else:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
 			_spawn_impact_sparks(res.position, res.normal)
+			WorldSim.spawn_bullet_hole(res.position, res.normal, false)
 		else:
 			_spawn_impact_sparks(res.position, res.normal)
+			WorldSim.spawn_bullet_hole(res.position, res.normal, false)
 	_spawn_tracer_and_muzzle(origin, end_pos)
 
 func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
@@ -944,6 +952,7 @@ func _perform_sniper_shot() -> void:
 		_start_reload()
 	attack_cooldown = 1.25
 	_shake_trauma = minf(1.0, _shake_trauma + 0.34)
+	_upper_recoil = minf(0.32, _upper_recoil + 0.18)
 	SoundFX.play_3d("sniper_shot", global_position + Vector3(0.0, 1.45, 0.0), 1.5 if is_player else -1.5, 0.05, 100)
 	if _weapon_models != null:
 		_weapon_models.trigger_muzzle_flash()
@@ -978,8 +987,10 @@ func _perform_sniper_shot() -> void:
 			else:
 				col.apply_structural_damage(45.0, "bullet", res.position)
 			_spawn_impact_sparks(res.position, res.normal)
+			WorldSim.spawn_bullet_hole(res.position, res.normal, true)
 		else:
 			_spawn_impact_sparks(res.position, res.normal)
+			WorldSim.spawn_bullet_hole(res.position, res.normal, true)
 	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.96, 0.80), 0.024)
 
 func _fire_rpg_rocket() -> void:
@@ -993,6 +1004,7 @@ func _fire_rpg_rocket() -> void:
 	_start_reload()
 	attack_cooldown = 1.65
 	_shake_trauma = minf(1.0, _shake_trauma + 0.45)
+	_upper_recoil = minf(0.35, _upper_recoil + 0.24)
 	SoundFX.play_3d("rpg_launch", global_position + Vector3(0.0, 1.4, 0.0), 1.5)
 	if _weapon_models != null:
 		_weapon_models.trigger_recoil(0.10, 18.0)
@@ -1866,6 +1878,27 @@ func _respawn() -> void:
 	velocity = Vector3.ZERO
 	_current_anim = ""
 	_play_anim("rifle_idle", 0.15, true)
+
+func _apply_upper_body_aim_offset() -> void:
+	# Smooth AAA Upper-Body Vertical Aim-Offset + Firing Recoil Kickback layered over locomotion!
+	if _skeleton == null:
+		return
+	var pitch_rad := clampf(_aim_pitch, -0.72, 0.62)
+	var total_pitch := -pitch_rad - _upper_recoil
+	if absf(total_pitch) < 0.015:
+		return
+	var weights := [
+		["Spine_9", 0.22],
+		["Chest_8", 0.38],
+		["Neck_7",  0.20],
+		["Head_6",  0.20],
+	]
+	for w in weights:
+		var bidx := _skeleton.find_bone(String(w[0]))
+		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+			var cur_q := _skeleton.get_bone_pose_rotation(bidx)
+			var add_q := Quaternion(Vector3.RIGHT, total_pitch * float(w[1]))
+			_skeleton.set_bone_pose_rotation(bidx, cur_q * add_q)
 
 func _update_mocap_animation(cmd: InputCommand) -> void:
 	if _anim_player == null:

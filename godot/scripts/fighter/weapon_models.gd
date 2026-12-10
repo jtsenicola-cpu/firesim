@@ -272,8 +272,13 @@ func _build_assault_rifle(parent: Node3D) -> Node3D:
 	_add_box(root, Vector3(0.0, 0.04, 0.22), Vector3(0.044, 0.105, 0.24), polymer)
 	_add_box(root, Vector3(0.0, -0.045, 0.04), Vector3(0.036, 0.11, 0.045), polymer, Vector3(-18.0, 0.0, 0.0))
 	_rifle_mag = _add_box(root, _rifle_mag_base, Vector3(0.032, 0.17, 0.062), gunmetal, Vector3(14.0, 0.0, 0.0))
-	# Holo optic sight on top rail
+	# Holo optic sight with glowing crimson reticle dot, tactical foregrip & muzzle brake!
+	var holo_dot := _make_mat(Color(1.0, 0.18, 0.14), 0.15, 0.10, Color(1.0, 0.22, 0.16), 3.0)
 	_add_box(root, Vector3(0.0, 0.115, -0.05), Vector3(0.042, 0.048, 0.085), polymer)
+	_add_box(root, Vector3(0.0, 0.118, -0.04), Vector3(0.012, 0.012, 0.012), holo_dot)
+	_add_box(root, Vector3(0.0, 0.095, -0.28), Vector3(0.032, 0.012, 0.26), gunmetal)
+	_add_box(root, Vector3(0.0, -0.015, -0.30), Vector3(0.030, 0.085, 0.036), polymer, Vector3(12.0, 0.0, 0.0))
+	_add_cyl(root, Vector3(0.0, 0.06, -0.63), 0.020, 0.020, 0.055, gunmetal)
 	return root
 
 func _build_rpg_launcher(parent: Node3D) -> Node3D:
@@ -287,8 +292,11 @@ func _build_rpg_launcher(parent: Node3D) -> Node3D:
 	_add_cyl(root, Vector3(0.0, 0.08, -0.05), 0.036, 0.036, 0.96, steel)
 	_add_cyl(root, Vector3(0.0, 0.08, -0.08), 0.046, 0.046, 0.36, wood)
 	_add_cyl(root, Vector3(0.0, 0.08, 0.46), 0.056, 0.034, 0.16, steel)
-	# Pistol grip & foregrip
+	# Pistol grip, foregrip & flip-up iron sights
 	_add_box(root, Vector3(0.0, -0.02, -0.02), Vector3(0.036, 0.12, 0.045), wood, Vector3(-16.0, 0.0, 0.0))
+	_add_box(root, Vector3(0.0, -0.015, 0.16), Vector3(0.032, 0.10, 0.040), steel, Vector3(10.0, 0.0, 0.0))
+	_add_box(root, Vector3(0.0, 0.135, -0.36), Vector3(0.016, 0.055, 0.014), steel)
+	_add_box(root, Vector3(0.0, 0.125, -0.06), Vector3(0.022, 0.042, 0.014), steel)
 	# Iconic PG-7V conical warhead protruding from muzzle! (animated on reload)
 	_rpg_warhead = Node3D.new()
 	root.add_child(_rpg_warhead)
@@ -355,9 +363,14 @@ func _build_sniper_rifle(parent: Node3D) -> Node3D:
 	_add_box(root, Vector3(0.0, 0.035, 0.26), Vector3(0.042, 0.11, 0.26), chassis)
 	_add_cyl(root, Vector3(0.0, 0.065, -0.52), 0.015, 0.014, 0.62, gunmetal)
 	_add_cyl(root, Vector3(0.0, 0.065, -0.86), 0.024, 0.024, 0.22, gunmetal)
-	# High-magnification optical scope mounted on top rail
+	# High-magnification optical scope with elevation turrets, bolt handle, cheek riser & folded bipod!
 	_add_cyl(root, Vector3(0.0, 0.145, -0.10), 0.024, 0.028, 0.34, gunmetal)
 	_add_cyl(root, Vector3(0.0, 0.145, -0.28), 0.028, 0.028, 0.02, lens)
+	_add_cyl(root, Vector3(0.0, 0.178, -0.08), 0.012, 0.012, 0.024, gunmetal, Vector3.ZERO)
+	_add_box(root, Vector3(0.045, 0.065, 0.02), Vector3(0.055, 0.016, 0.016), gunmetal)
+	_add_box(root, Vector3(0.0, 0.088, 0.24), Vector3(0.046, 0.034, 0.15), chassis)
+	for bx in [-0.042, 0.042]:
+		_add_cyl(root, Vector3(bx, 0.012, -0.44), 0.008, 0.008, 0.24, gunmetal)
 	# Magazine & pistol grip
 	_sniper_mag = _add_box(root, _sniper_mag_base, Vector3(0.036, 0.12, 0.075), gunmetal)
 	_add_box(root, Vector3(0.0, -0.045, 0.06), Vector3(0.036, 0.11, 0.045), gunmetal, Vector3(-18.0, 0.0, 0.0))

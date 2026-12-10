@@ -83,6 +83,10 @@ func compute_command(delta: float) -> InputCommand:
 		_cover_pos = Vector3.INF
 		_climbing_ramp = false
 		return cmd
+	# Always finish climbing a ladder once latched (never freeze mid-ladder due to cover/repath interrupts!)
+	if _fighter.is_climbing_ladder:
+		cmd.move_dir = Vector2(0.0, -1.0)
+		return cmd
 	if WorldSim.is_sandbox() and not WorldSim.sandbox_ai_hostile:
 		return cmd
 
