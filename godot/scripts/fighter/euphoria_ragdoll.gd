@@ -7,20 +7,20 @@ extends Node
 
 const BONE_SPECS := [
 	# Anatomical 6DOF limits in DEGREES (Godot 4 PhysicalBone3D converts degrees->radians internally in set()!):
-	# Tight spine/chest/knees prevent jelly folding; wide shoulders (-110..110) let arms drop freely out of T-pose!
+	# Tight axial twist (Y) prevents linear-blend-skinning "candy-wrapper" pinching (skinny arms/waist)!
 	{ "name": "Hips_16",   "child": "Spine_9",   "radius": 0.16, "len": 0.24, "mass": 18.0, "joint": "none" },
-	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.15, "len": 0.24, "mass": 14.0, "joint": "6dof", "lo": Vector3(-16, -12, -14),  "hi": Vector3(20, 12, 14) },
-	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.17, "len": 0.30, "mass": 18.0, "joint": "6dof", "lo": Vector3(-14, -12, -14),  "hi": Vector3(18, 12, 14) },
-	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.075,"len": 0.12, "mass": 2.8,  "joint": "6dof", "lo": Vector3(-22, -28, -18),  "hi": Vector3(26, 28, 18) },
-	{ "name": "Head_6",    "child": "",          "radius": 0.115,"len": 0.22, "mass": 5.0,  "joint": "6dof", "lo": Vector3(-20, -25, -16),  "hi": Vector3(22, 25, 16) },
-	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-105, -85, -105),"hi": Vector3(105, 85, 105) },
-	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-20, -20, -20),  "hi": Vector3(105, 20, 20) },
-	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-105, -85, -105),"hi": Vector3(105, 85, 105) },
-	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-20, -20, -20),  "hi": Vector3(105, 20, 20) },
-	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -22, -28),  "hi": Vector3(32, 22, 24) },
-	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -10, -10),   "hi": Vector3(100, 10, 10) },
-	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -22, -24),  "hi": Vector3(32, 22, 28) },
-	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -10, -10),   "hi": Vector3(100, 10, 10) },
+	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.16, "len": 0.24, "mass": 14.0, "joint": "6dof", "lo": Vector3(-16, -6, -12),   "hi": Vector3(20, 6, 12) },
+	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.21, "len": 0.30, "mass": 18.0, "joint": "6dof", "lo": Vector3(-14, -6, -12),   "hi": Vector3(18, 6, 12) },
+	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.08, "len": 0.12, "mass": 2.8,  "joint": "6dof", "lo": Vector3(-22, -24, -16),  "hi": Vector3(24, 24, 16) },
+	{ "name": "Head_6",    "child": "",          "radius": 0.12, "len": 0.22, "mass": 5.0,  "joint": "6dof", "lo": Vector3(-18, -20, -14),  "hi": Vector3(20, 20, 14) },
+	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.075,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-95, -18, -95),  "hi": Vector3(95, 18, 95) },
+	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.06, "len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-15, -8, -14),   "hi": Vector3(100, 8, 14) },
+	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.075,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-95, -18, -95),  "hi": Vector3(95, 18, 95) },
+	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.06, "len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-15, -8, -14),   "hi": Vector3(100, 8, 14) },
+	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -10, -26),  "hi": Vector3(32, 10, 22) },
+	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-6, -6, -8),     "hi": Vector3(100, 6, 8) },
+	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -10, -22),  "hi": Vector3(32, 10, 26) },
+	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-6, -6, -8),     "hi": Vector3(100, 6, 8) },
 ]
 
 var is_active: bool = false
