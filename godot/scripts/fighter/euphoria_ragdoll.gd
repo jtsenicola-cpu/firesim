@@ -28,6 +28,7 @@ var muscle_strength: float = 0.0
 var _skeleton: Skeleton3D = null
 var _simulator: PhysicalBoneSimulator3D = null
 var _phys_bones: Dictionary = {} ## bone_name -> PhysicalBone3D
+var _bone_indices: Array[int] = []
 var _elapsed: float = 0.0
 var _hit_local_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _brace_side: float = 1.0
@@ -106,9 +107,20 @@ func setup(skeleton: Skeleton3D) -> bool:
 
 		_simulator.add_child(pb)
 		_phys_bones[bname] = pb
+		_bone_indices.append(bone_idx)
 
+	# CRITICAL FIX: soldier.glb's Sketchfab_model has scale=(1.614, 1.614, 1.614).
+	# PhysicsServer3D orthonormalizes PhysicalBone3D transforms to scale=1.0, which divides every
+	# bone's pose scale by 1.614 (shrinking the soldier to 62%!). Restore pose scale = (1,1,1) after sim!
+	_simulator.modification_processed.connect(_restore_bone_scales)
 	_simulator.active = false
 	return _phys_bones.size() > 0
+
+func _restore_bone_scales() -> void:
+	if not is_active or _skeleton == null:
+		return
+	for bidx in _bone_indices:
+		_skeleton.set_bone_pose_scale(bidx, Vector3.ONE)
 
 func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3, is_explosive: bool = false) -> void:
 	if _simulator == null or _phys_bones.is_empty():
