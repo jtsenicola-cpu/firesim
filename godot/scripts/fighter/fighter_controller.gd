@@ -48,6 +48,7 @@ var is_climbing_ladder: bool = false
 var _ladder_route: Dictionary = {}
 var _ladder_phase: float = 0.0
 var _ladder_step_timer: float = 0.0
+var _ladder_cooldown: float = 0.0
 var _cripple_time: float = 0.0
 var _cripple_bleed_decal_timer: float = 0.0
 var _crippled_limb: String = "leg_l"
@@ -313,6 +314,7 @@ func _physics_process(delta: float) -> void:
 		_start_reload()
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
+	_ladder_cooldown = maxf(0.0, _ladder_cooldown - delta)
 	if _multi_kill_timer > 0.0:
 		_multi_kill_timer = maxf(0.0, _multi_kill_timer - delta)
 		if _multi_kill_timer <= 0.0:
@@ -411,7 +413,7 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 		return
 
 	# Auto-latch Player onto a watchtower ladder when walking right up to its base!
-	if is_player and driving_vehicle == null and not is_crippled and cmd.move_dir.y < -0.5:
+	if is_player and _ladder_cooldown <= 0.0 and driving_vehicle == null and not is_crippled and cmd.move_dir.y < -0.5:
 		for lroute in WorldSim.sniper_perch_routes:
 			var lbot: Vector3 = lroute["ladder_bottom"]
 			if global_position.distance_to(lbot) < 1.25 and global_position.y < lbot.y + 1.2:
@@ -1384,7 +1386,7 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
 
 func start_ladder_climb(route: Dictionary) -> void:
-	if is_ko or is_crippled or driving_vehicle != null or route.is_empty():
+	if is_ko or is_crippled or driving_vehicle != null or _ladder_cooldown > 0.0 or route.is_empty():
 		return
 	is_climbing_ladder = true
 	_ladder_route = route
@@ -1393,7 +1395,7 @@ func start_ladder_climb(route: Dictionary) -> void:
 	velocity = Vector3.ZERO
 	var lbot: Vector3 = route["ladder_bottom"]
 	var ltop: Vector3 = route["ladder_top"]
-	var start_y := clampf(global_position.y, lbot.y, ltop.y - 0.25)
+	var start_y := clampf(global_position.y, lbot.y, ltop.y - 0.35)
 	global_position = Vector3(lbot.x, start_y, lbot.z)
 	rotation.y = float(route.get("face_yaw", rotation.y))
 	if _anim_player != null:
@@ -1408,6 +1410,8 @@ func stop_ladder_climb() -> void:
 		return
 	is_climbing_ladder = false
 	_ladder_route = {}
+	_ladder_cooldown = 1.2
+	velocity = Vector3.ZERO
 	if _skeleton != null:
 		_skeleton.reset_bone_poses()
 	if _contact_shadow != null and not is_ko:
@@ -1417,6 +1421,9 @@ func stop_ladder_climb() -> void:
 		var active_vis := WeaponSlot.FISTS if WorldSim.is_melee_only() else weapon_slot
 		_weapon_models.set_weapon_slot(active_vis)
 		_last_visual_slot = active_vis
+	if not is_ko and not is_crippled:
+		_current_anim = ""
+		_play_anim("rifle_idle", 0.10, true)
 
 func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 	if _ladder_route.is_empty() or cmd.jump_pressed:
@@ -1470,13 +1477,12 @@ func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 				var rv: Vector3 = climb_poses[bname]
 				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
 
-	# Reached top -> vault cleanly onto the elevated sniper deck!
-	if climb_input > 0.05 and global_position.y >= ltop.y - 0.08:
-		var onto_deck := ltop.lerp(deck, 0.45)
-		global_position = Vector3(onto_deck.x, deck.y, onto_deck.z)
+	# Reached top -> vault cleanly right onto the sniper watchtower deck center!
+	if climb_input > 0.05 and global_position.y >= ltop.y - 0.12:
+		global_position = Vector3(deck.x, deck.y + 0.12, deck.z)
 		stop_ladder_climb()
 	# Reached bottom while climbing down -> step off cleanly
-	elif climb_input < -0.05 and global_position.y <= lbot.y + 0.06:
+	elif climb_input < -0.05 and global_position.y <= lbot.y + 0.08:
 		global_position = lbot
 		stop_ladder_climb()
 

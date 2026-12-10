@@ -341,16 +341,20 @@ const BloodDecalShader := preload("res://shaders/blood_decal.gdshader")
 
 func _get_blood_decal_mat(is_pool: bool = false) -> ShaderMaterial:
 	if _splash_mats.is_empty():
-		for i in range(6):
+		# 6 distinct procedural blood splatter & pool patterns (types 0..5) x 2 seed variations = 12 unique looks!
+		var splash_types: Array[int] = [0, 2, 3, 4, 0, 2, 3, 4]
+		for i in range(splash_types.size()):
 			var sm := ShaderMaterial.new()
 			sm.shader = BloodDecalShader
 			sm.set_shader_parameter("seed", 1.3 + float(i) * 3.71)
-			sm.set_shader_parameter("is_pool", 0.0)
+			sm.set_shader_parameter("pattern_type", splash_types[i])
 			_splash_mats.append(sm)
+		var pool_types: Array[int] = [1, 4, 5, 1, 5, 4]
+		for i in range(pool_types.size()):
 			var pm := ShaderMaterial.new()
 			pm.shader = BloodDecalShader
 			pm.set_shader_parameter("seed", 2.9 + float(i) * 4.13)
-			pm.set_shader_parameter("is_pool", 1.0)
+			pm.set_shader_parameter("pattern_type", pool_types[i])
 			_pool_mats.append(pm)
 	var arr: Array[ShaderMaterial] = _pool_mats if is_pool else _splash_mats
 	return arr[randi() % arr.size()]
