@@ -29,6 +29,7 @@ enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4,
 signal hit_confirmed(was_kill: bool)
 
 var hp: float = 100.0
+var _time_since_damage: float = 10.0
 var is_ko: bool = false
 var spawn_protection: float = 1.5
 var respawn_timer: float = 0.0
@@ -254,6 +255,10 @@ func _physics_process(delta: float) -> void:
 	grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
+	if not is_ko:
+		_time_since_damage += delta
+		if _time_since_damage >= 5.0 and hp < max_hp and burn_timer <= 0.0:
+			hp = minf(max_hp, hp + 6.5 * delta)
 	if burn_timer > 0.0 and not is_ko:
 		burn_timer = maxf(0.0, burn_timer - delta)
 		take_damage(7.0 * delta, _burn_attacker, Vector3.ZERO, "Fire")
@@ -603,7 +608,50 @@ func _perform_rifle_shot() -> void:
 				hit_confirmed.emit(false)
 			else:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
+			_spawn_impact_sparks(res.position, res.normal)
+		else:
+			_spawn_impact_sparks(res.position, res.normal)
 	_spawn_tracer_and_muzzle(origin, end_pos)
+
+func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var sp := GPUParticles3D.new()
+	sp.one_shot = true
+	sp.explosiveness = 0.95
+	sp.amount = 8
+	sp.lifetime = 0.24
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = normal if normal.length_squared() > 0.1 else Vector3.UP
+	pm.spread = 58.0
+	pm.gravity = Vector3(0.0, -14.0, 0.0)
+	pm.initial_velocity_min = 2.8
+	pm.initial_velocity_max = 6.5
+	pm.scale_min = 0.05
+	pm.scale_max = 0.11
+	var grad := Gradient.new()
+	grad.add_point(0.0, Color(1.0, 0.92, 0.55, 1.0))
+	grad.add_point(1.0, Color(0.95, 0.42, 0.08, 0.0))
+	var gt := GradientTexture1D.new()
+	gt.gradient = grad
+	pm.color_ramp = gt
+	sp.process_material = pm
+	var q := QuadMesh.new()
+	q.size = Vector2(0.14, 0.14)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_texture = WorldSim.get_soft_puff_texture()
+	q.material = mat
+	sp.draw_pass_1 = q
+	root.add_child(sp)
+	sp.global_position = pos + normal * 0.04
+	sp.emitting = true
+	get_tree().create_timer(0.35).timeout.connect(sp.queue_free)
 
 func _fire_rpg_rocket() -> void:
 	attack_cooldown = 1.65
@@ -887,6 +935,7 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	if attacker != null and WorldSim.are_allies(attacker, self):
 		return
 	hp = maxf(0.0, hp - amount)
+	_time_since_damage = 0.0
 	velocity += knockback
 	hit_flash_timer = 0.14
 	_update_hit_flash()
@@ -1149,6 +1198,13 @@ func _setup_team_ring() -> void:
 
 func _on_world_mode_changed(_new_mode: int) -> void:
 	refresh_team_visuals()
+	# When entering 5v5 TDM, deploy Blue Squad to West Base & Red Squad to East Base facing each other!
+	if WorldSim.is_tdm() and not is_ko:
+		var sp := WorldSim.pick_respawn_point(self)
+		global_position = sp
+		velocity = Vector3.ZERO
+		_aim_yaw = -PI * 0.5 if team_id == 0 else PI * 0.5
+		rotation.y = _aim_yaw
 
 func refresh_team_visuals() -> void:
 	var in_tdm := WorldSim.is_tdm()

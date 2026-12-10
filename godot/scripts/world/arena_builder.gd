@@ -6,6 +6,7 @@ extends Node3D
 ## - Baked 3D NavMesh + 1 playable player fighter + 3 NavMesh AI fighters + crosshair/hitmarker HUD
 
 const CrosshairHUDScript := preload("res://scripts/world/crosshair_hud.gd")
+const MinimapHUDScript := preload("res://scripts/world/minimap_hud.gd")
 const DisasterManagerScript := preload("res://scripts/sim/disaster_manager.gd")
 const JeepneyScript := preload("res://scripts/world/jeepney_vehicle.gd")
 const MedkitScript := preload("res://scripts/world/medkit_pickup.gd")
@@ -212,14 +213,18 @@ func _setup_environment_and_sun() -> void:
 	env.sdfgi_enabled = false
 	env.ssao_enabled = true
 	env.ssao_radius = 1.25
-	env.ssao_intensity = 1.15
+	env.ssao_intensity = 1.20
 	env.ssil_enabled = false
 	env.ssr_enabled = false
-	env.glow_enabled = false
+	env.glow_enabled = true
+	env.glow_bloom = 0.14
+	env.glow_intensity = 0.68
+	env.glow_hdr_threshold = 1.12
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.68, 0.78, 0.90)
-	env.fog_density = 0.0018
-	env.fog_sky_affect = 0.20
+	env.fog_light_color = Color(0.76, 0.80, 0.88)
+	env.fog_density = 0.0014
+	env.fog_aerial_perspective = 0.35
+	env.fog_sky_affect = 0.22
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
@@ -228,12 +233,12 @@ func _setup_environment_and_sun() -> void:
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
-	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 1.25
+	sun.light_color = Color(1.0, 0.91, 0.78)
+	sun.light_energy = 1.35
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 240.0
-	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
+	sun.rotation_degrees = Vector3(-28.0, 42.0, 0.0)
 	add_child(sun)
 
 func _setup_nav_region_and_world() -> void:
@@ -381,7 +386,27 @@ func _setup_nav_region_and_world() -> void:
 		lpg.position = lpg_pos
 		add_child(lpg)
 
-	# 14 Fighter Spawn Points across the massive 340m Barangay Town
+	# Opposite-End Team Stronghold Archways (Blue Base at West End, Red Base at East End!)
+	_build_team_base_arch(Vector3(-118.0, 0.0, 9.5), Color(0.14, 0.56, 0.98))
+	_build_team_base_arch(Vector3(118.0, 0.0, 9.5),  Color(0.92, 0.18, 0.16))
+
+	# Opposite-End Team Spawn Pools (5v5 TDM: West End = Blue Squad, East End = Red Squad!)
+	WorldSim.blue_spawn_points = [
+		Vector3(-112.0, 0.2, 9.5),
+		Vector3(-106.0, 0.2, 5.8),
+		Vector3(-106.0, 0.2, 13.2),
+		Vector3(-114.0, 0.2, 14.5),
+		Vector3(-114.0, 0.2, 4.5),
+	]
+	WorldSim.red_spawn_points = [
+		Vector3(112.0, 0.2, 9.5),
+		Vector3(106.0, 0.2, 5.8),
+		Vector3(106.0, 0.2, 13.2),
+		Vector3(114.0, 0.2, 14.5),
+		Vector3(114.0, 0.2, 4.5),
+	]
+
+	# 14 Fighter Spawn Points across the massive 340m Barangay Town (FFA / Melee)
 	WorldSim.spawn_points = [
 		Vector3(0.0, 0.2, 14.0),
 		Vector3(-24.0, 0.2, 13.0),
@@ -407,20 +432,20 @@ func _setup_disasters_and_vehicles() -> void:
 	add_child(_disaster_mgr)
 	_disaster_mgr.disaster_status_changed.connect(_on_disaster_status)
 
-	# 4 Iconic Driveable Filipino Jeepneys parked across the expanded Barangay Town ([E] to drive!)
+	# 4 Iconic Driveable Filipino Jeepneys (including 1 at West Blue Base & 1 at East Red Base!)
 	var j1 := JeepneyScript.new()
-	j1.vehicle_name = "Bayanihan Jeepney"
-	j1.body_color = Color(0.12, 0.42, 0.80)
+	j1.vehicle_name = "Blue Base Bayanihan Jeepney"
+	j1.body_color = Color(0.12, 0.42, 0.84)
 	j1.stripe_color = Color(0.96, 0.80, 0.10)
-	j1.position = Vector3(-22.0, 0.12, 9.5)
+	j1.position = Vector3(-96.0, 0.12, 9.5)
 	j1.rotation_degrees.y = -90.0
 	add_child(j1)
 
 	var j2 := JeepneyScript.new()
-	j2.vehicle_name = "Fiesta Express Jeepney"
-	j2.body_color = Color(0.56, 0.18, 0.76)
+	j2.vehicle_name = "Red Base Fiesta Jeepney"
+	j2.body_color = Color(0.82, 0.16, 0.16)
 	j2.stripe_color = Color(0.98, 0.86, 0.14)
-	j2.position = Vector3(22.0, 0.12, 9.5)
+	j2.position = Vector3(96.0, 0.12, 9.5)
 	j2.rotation_degrees.y = 90.0
 	add_child(j2)
 
@@ -883,6 +908,29 @@ func _build_bungalow_villa(origin: Vector3, wall_col: Color, roof_col: Color, id
 	_add_destructible_slab(villa, Vector3(-1.2, h + 0.18, -0.1), Vector3(8.0, 0.24, 7.6), roof_col, idx, 0, true)
 	_add_destructible_slab(villa, Vector3(3.65, h - 0.04, -0.6), Vector3(3.1, 0.20, 6.0), roof_col.darkened(0.12), idx, 0, true)
 
+func _build_team_base_arch(origin: Vector3, team_col: Color) -> void:
+	# Iconic Barangay Welcome / Team Stronghold Archway spanning the boulevard at West & East ends!
+	var arch := Node3D.new()
+	arch.position = origin
+	_nav_region.add_child(arch)
+	var concrete := PBRMaterials.make_concrete(Color(0.86, 0.86, 0.88))
+	_add_static_box_mat(arch, Vector3(0.0, 3.6, -5.8), Vector3(0.75, 7.2, 0.75), concrete)
+	_add_static_box_mat(arch, Vector3(0.0, 3.6, 5.8),  Vector3(0.75, 7.2, 0.75), concrete)
+	_add_visual_box(arch, Vector3(0.0, 6.9, 0.0), Vector3(0.9, 1.15, 12.6), team_col, 0.45)
+	# Glowing team beacon bar on top of the archway (pops with Filmic Bloom!)
+	var beacon := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.35, 0.25, 11.4)
+	beacon.mesh = bm
+	beacon.position = Vector3(0.0, 7.62, 0.0)
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = team_col.lightened(0.3)
+	bmat.emission_enabled = true
+	bmat.emission = team_col
+	bmat.emission_energy_multiplier = 3.2
+	beacon.material_override = bmat
+	arch.add_child(beacon)
+
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
 	court.position = origin
@@ -1064,6 +1112,11 @@ func _setup_hud() -> void:
 	# Dynamic tactical crosshair + target-hover color + CoD-style X hitmarker
 	_crosshair_hud = CrosshairHUDScript.new()
 	canvas.add_child(_crosshair_hud)
+
+	# Live Battlefield-style Tactical Minimap Radar (Top-Right!)
+	var minimap: Control = MinimapHUDScript.new()
+	minimap.set("player", _player)
+	canvas.add_child(minimap)
 
 	var panel := PanelContainer.new()
 	panel.position = Vector2(20, 20)

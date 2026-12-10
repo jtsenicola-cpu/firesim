@@ -1,0 +1,86 @@
+extends Control
+## Sleek Battlefield-style Tactical Minimap Radar (Top-Right HUD).
+## Displays the 340m Barangay Town road grid, Blue/Red Team Bases, live allies/enemies, fires, and player heading.
+
+const MAP_SIZE: float = 192.0
+const WORLD_SPAN: float = 280.0 ## Covers -140..+140m across the Barangay Town
+
+var player: Node = null
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	offset_left = -(MAP_SIZE + 18.0)
+	offset_top = 14.0
+	offset_right = -18.0
+	offset_bottom = 14.0 + MAP_SIZE
+
+func _process(_delta: float) -> void:
+	queue_redraw()
+
+func _world_to_map(wx: float, wz: float) -> Vector2:
+	var nx := clampf((wx / WORLD_SPAN) + 0.5, 0.04, 0.96)
+	var nz := clampf((wz / WORLD_SPAN) + 0.5, 0.04, 0.96)
+	return Vector2(nx * MAP_SIZE, nz * MAP_SIZE)
+
+func _draw() -> void:
+	var rect := Rect2(Vector2.ZERO, Vector2(MAP_SIZE, MAP_SIZE))
+	# Dark translucent tactical radar background + crisp border
+	draw_rect(rect, Color(0.06, 0.09, 0.13, 0.78), true)
+	draw_rect(rect, Color(0.32, 0.44, 0.56, 0.75), false, 2.0)
+
+	# Road grid (Main Boulevard, North Market St, Central & Side Avenues)
+	var road_col := Color(0.28, 0.32, 0.38, 0.92)
+	var ew_main_y := _world_to_map(0.0, 9.5).y
+	var ew_north_y := _world_to_map(0.0, -52.0).y
+	var ns_c_x := _world_to_map(0.0, 0.0).x
+	var ns_w_x := _world_to_map(-68.0, 0.0).x
+	var ns_e_x := _world_to_map(68.0, 0.0).x
+	draw_line(Vector2(6.0, ew_main_y), Vector2(MAP_SIZE - 6.0, ew_main_y), road_col, 7.0)
+	draw_line(Vector2(18.0, ew_north_y), Vector2(MAP_SIZE - 18.0, ew_north_y), road_col, 4.5)
+	draw_line(Vector2(ns_c_x, 12.0), Vector2(ns_c_x, MAP_SIZE - 12.0), road_col, 6.0)
+	draw_line(Vector2(ns_w_x, 22.0), Vector2(ns_w_x, MAP_SIZE - 22.0), road_col, 4.0)
+	draw_line(Vector2(ns_e_x, 22.0), Vector2(ns_e_x, MAP_SIZE - 22.0), road_col, 4.0)
+
+	# Blue Base (West End) & Red Base (East End) stronghold markers
+	var blue_base := _world_to_map(-108.0, 9.5)
+	var red_base := _world_to_map(108.0, 9.5)
+	draw_circle(blue_base, 8.5, Color(0.14, 0.58, 1.0, 0.32))
+	draw_arc(blue_base, 8.5, 0.0, TAU, 18, Color(0.24, 0.72, 1.0, 0.95), 1.6)
+	draw_circle(red_base, 8.5, Color(0.95, 0.18, 0.18, 0.32))
+	draw_arc(red_base, 8.5, 0.0, TAU, 18, Color(1.0, 0.28, 0.24, 0.95), 1.6)
+
+	# Active fires (orange blips)
+	for fire in get_tree().get_nodes_in_group("fire_hazards"):
+		if is_instance_valid(fire):
+			var fp := (fire as Node3D).global_position
+			draw_circle(_world_to_map(fp.x, fp.z), 3.0, Color(1.0, 0.56, 0.12, 0.9))
+
+	# Driveable Jeepneys (light gray-gold rectangles)
+	for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
+		if is_instance_valid(veh):
+			var vp := (veh as Node3D).global_position
+			var mp := _world_to_map(vp.x, vp.z)
+			draw_rect(Rect2(mp - Vector2(3.5, 2.2), Vector2(7.0, 4.4)), Color(0.92, 0.88, 0.65, 0.9), true)
+
+	# Live fighters (Blue allies, Red enemies, Gold directional player arrow!)
+	for f in WorldSim.fighters:
+		if not is_instance_valid(f) or f.is_ko:
+			continue
+		var p3 := (f as Node3D).global_position
+		var mp := _world_to_map(p3.x, p3.z)
+		if f == player:
+			var yaw: float = float(f.get("_aim_yaw"))
+			var fwd := Vector2(-sin(yaw), -cos(yaw)).normalized()
+			var right := Vector2(-fwd.y, fwd.x)
+			var pts := PackedVector2Array([
+				mp + fwd * 7.5,
+				mp - fwd * 5.0 + right * 4.8,
+				mp - fwd * 5.0 - right * 4.8,
+			])
+			draw_colored_polygon(pts, Color(1.0, 0.86, 0.14, 1.0))
+		else:
+			var is_enemy := (not WorldSim.is_tdm()) or (int(f.get("team_id")) == 1)
+			var blip_col := Color(1.0, 0.22, 0.20, 0.98) if is_enemy else Color(0.18, 0.76, 1.0, 0.98)
+			draw_circle(mp, 4.0, blip_col)
+			draw_arc(mp, 4.0, 0.0, TAU, 12, Color(0.05, 0.07, 0.10, 0.9), 1.0)

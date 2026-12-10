@@ -24,6 +24,8 @@ var spawn_points: Array[Vector3] = [
 	Vector3(-15.0, 0.2, -6.0),
 	Vector3(15.0, 0.2, -6.0),
 ]
+var blue_spawn_points: Array[Vector3] = []
+var red_spawn_points: Array[Vector3] = []
 var scores: Dictionary = {}
 var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 = Red Squad (5 Enemy AI)
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
@@ -351,9 +353,16 @@ func report_kill(killer: Node, victim: Node, weapon_label: String = "Fists") -> 
 	kill_recorded.emit(killer_name, victim_name, weapon_label)
 
 func pick_respawn_point(exclude_fighter: Node = null) -> Vector3:
-	var best_pos: Vector3 = spawn_points[0]
+	var pool: Array[Vector3] = spawn_points
+	if is_tdm() and exclude_fighter != null and is_instance_valid(exclude_fighter):
+		var tid: int = int(exclude_fighter.get("team_id"))
+		if tid == 0 and not blue_spawn_points.is_empty():
+			pool = blue_spawn_points
+		elif tid == 1 and not red_spawn_points.is_empty():
+			pool = red_spawn_points
+	var best_pos: Vector3 = pool[0]
 	var best_min_dist: float = -1.0
-	for sp in spawn_points:
+	for sp in pool:
 		var min_d: float = 999.0
 		for f in fighters:
 			if f == exclude_fighter or not is_instance_valid(f) or f.is_ko:
