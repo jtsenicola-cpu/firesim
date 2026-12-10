@@ -24,8 +24,8 @@ func _ready() -> void:
 	_cam = Camera3D.new()
 	_cam.name = "SandboxCamera"
 	_cam.fov = 65.0
-	_cam.position = Vector3(0.0, 16.5, 24.0)
-	_cam.rotation = Vector3(_pitch, _yaw, 0.0)
+	_cam.position = Vector3(0.0, 29.0, 46.0)
+	_cam.rotation = Vector3(-0.56, _yaw, 0.0)
 	add_child(_cam)
 
 func set_sandbox_active(enabled: bool) -> void:

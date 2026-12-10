@@ -75,11 +75,16 @@ func _check_cli_screenshot() -> void:
 		elif arg == "--test-thermal-furniture":
 			test_thermal_furn = true
 	var test_flames_closeup: bool = OS.get_cmdline_user_args().has("--test-flames-closeup")
+	var test_village: bool = OS.get_cmdline_user_args().has("--test-village")
 	if out_path == "":
 		return
 	for _i in range(10):
 		await get_tree().process_frame
-	if test_flames_closeup:
+	if test_village:
+		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
+		for _s in range(12):
+			await get_tree().process_frame
+	elif test_flames_closeup:
 		WorldSim.set_mode(WorldSim.GameMode.SANDBOX)
 		for _s in range(6):
 			await get_tree().process_frame
@@ -220,7 +225,7 @@ func _setup_environment_and_sun() -> void:
 	sun.light_energy = 1.25
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 85.0
+	sun.directional_shadow_max_distance = 155.0
 	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
 	add_child(sun)
 
@@ -253,65 +258,114 @@ func _setup_nav_region_and_world() -> void:
 		_on_disaster_status("FLASHOVER in House %d Floor %d! Ventilation reignited the room!" % [hid + 1, fl + 1])
 	)
 
-	# Yellow boulevard center dashes & 3 pedestrian zebra crosswalks
-	for i in range(-10, 11):
-		_add_visual_box(_nav_region, Vector3(float(i) * 4.4, 0.048, 7.5), Vector3(2.1, 0.01, 0.15), Color(0.95, 0.80, 0.12), 0.78)
-	for cx in [-16.0, 0.0, 16.0]:
+	# Yellow center dashes & zebra crosswalks on BOTH Main Boulevard (E-W) and Cross Avenue (N-S)!
+	for i in range(-18, 19):
+		var dx := float(i) * 4.4
+		if absf(dx) > 4.5:
+			_add_visual_box(_nav_region, Vector3(dx, 0.048, 7.5), Vector3(2.1, 0.01, 0.15), Color(0.95, 0.80, 0.12), 0.78)
+	for j in range(-12, 13):
+		var dz := float(j) * 4.4
+		if dz < 2.0 or dz > 13.0:
+			_add_visual_box(_nav_region, Vector3(0.0, 0.048, dz), Vector3(0.15, 0.01, 2.1), Color(0.95, 0.80, 0.12), 0.78)
+	# 4 crosswalks around the central intersection + 2 outer boulevard crosswalks
+	for cx in [-28.0, -6.2, 6.2, 28.0]:
 		for bi in range(6):
 			_add_visual_box(_nav_region, Vector3(cx, 0.052, 4.9 + bi * 1.05), Vector3(2.1, 0.01, 0.42), Color(0.88, 0.90, 0.92), 0.88)
+	for cz in [1.4, 13.6]:
+		for bi in range(6):
+			_add_visual_box(_nav_region, Vector3(-2.6 + bi * 1.05, 0.052, cz), Vector3(0.42, 0.01, 2.1), Color(0.88, 0.90, 0.92), 0.88)
 
-	# 4 distinct 2-story destructible Barangay houses along the north side of the boulevard
-	var house_specs := [
-		{ "pos": Vector3(-16.5, 0.0, -1.6), "wall": Color(0.86, 0.80, 0.66), "roof": Color(0.18, 0.30, 0.52) },
-		{ "pos": Vector3(-5.5, 0.0, -1.6), "wall": Color(0.88, 0.76, 0.68), "roof": Color(0.54, 0.22, 0.18) },
-		{ "pos": Vector3(5.5, 0.0, -1.6), "wall": Color(0.74, 0.84, 0.78), "roof": Color(0.16, 0.42, 0.38) },
-		{ "pos": Vector3(16.5, 0.0, -1.6), "wall": Color(0.82, 0.78, 0.72), "roof": Color(0.32, 0.28, 0.44) },
+	# =========================================================================
+	# 12 FURNISHED DESTRUCTIBLE BUILDINGS ACROSS 4 VILLAGE TYPES (~3x MAP!)
+	# =========================================================================
+	# Type A: 4 Three-Story Barangay Rowhouses along the North Boulevard (hid 0..3)
+	var rowhouse_specs := [
+		{ "pos": Vector3(-34.0, 0.0, -1.6), "wall": Color(0.86, 0.80, 0.66), "roof": Color(0.18, 0.30, 0.52) },
+		{ "pos": Vector3(-22.5, 0.0, -1.6), "wall": Color(0.88, 0.76, 0.68), "roof": Color(0.54, 0.22, 0.18) },
+		{ "pos": Vector3(16.0, 0.0, -1.6),  "wall": Color(0.74, 0.84, 0.78), "roof": Color(0.16, 0.42, 0.38) },
+		{ "pos": Vector3(27.5, 0.0, -1.6),  "wall": Color(0.82, 0.78, 0.72), "roof": Color(0.32, 0.28, 0.44) },
 	]
-	for idx in range(house_specs.size()):
-		var hs: Dictionary = house_specs[idx]
+	for idx in range(rowhouse_specs.size()):
+		var hs: Dictionary = rowhouse_specs[idx]
 		_build_barangay_house(hs.pos, hs.wall, hs.roof, idx)
 
-	# Barangay Basketball Court on the south side of the boulevard
-	_build_basketball_court(Vector3(0.0, 0.0, 19.5))
+	# Type B: 3 Sari-Sari Corner Stores & Carenderias (striped awnings, shelves, counters & tables!)
+	_build_sari_sari_store(Vector3(-10.8, 0.0, -1.6), Color(0.94, 0.84, 0.54), Color(0.62, 0.20, 0.16), Color(0.86, 0.18, 0.16), 4, 0.0)
+	_build_sari_sari_store(Vector3(10.8, 0.0, -15.5), Color(0.72, 0.88, 0.86), Color(0.16, 0.38, 0.56), Color(0.14, 0.46, 0.82), 5, -90.0)
+	_build_sari_sari_store(Vector3(-11.2, 0.0, 17.2), Color(0.92, 0.76, 0.64), Color(0.52, 0.28, 0.16), Color(0.92, 0.58, 0.12), 6, 180.0)
 
-	# Streetlamps, tropical coconut palms, fiesta banderitas, utility power lines, CHB barriers & Red LPG tanks
-	var pole_xs: Array[float] = [-22.0, -11.0, 0.0, 11.0, 22.0]
-	for lx in pole_xs:
+	# Type C: Grand 2-Story Barangay Hall / Civic Center Landmark (pillared colonnade + flagpole!)
+	_build_barangay_hall(Vector3(-14.2, 0.0, -21.0), Color(0.92, 0.90, 0.84), Color(0.14, 0.28, 0.54), 7, 0.0)
+
+	# Type D: 4 Rural Concrete Bungalow Villas (L-shaped veranda porch, carport & furnished rooms!)
+	_build_bungalow_villa(Vector3(41.5, 0.0, -2.0),  Color(0.90, 0.85, 0.76), Color(0.58, 0.26, 0.18), 8, 0.0)
+	_build_bungalow_villa(Vector3(-47.5, 0.0, -2.0), Color(0.78, 0.84, 0.74), Color(0.18, 0.40, 0.26), 9, 0.0)
+	_build_bungalow_villa(Vector3(15.0, 0.0, 18.2),  Color(0.88, 0.82, 0.70), Color(0.24, 0.36, 0.52), 10, 180.0)
+	_build_bungalow_villa(Vector3(29.5, 0.0, 18.2),  Color(0.88, 0.78, 0.76), Color(0.48, 0.20, 0.26), 11, 180.0)
+
+	# Barangay Basketball Court in the South-West Village Plaza (right beside the Carenderia!)
+	_build_basketball_court(Vector3(-28.5, 0.0, 21.8))
+
+	# Extended Streetlamps, Fiesta Banderitas & Catenary Power Lines along the entire boulevard!
+	var pole_xs_west: Array[float] = [-52.0, -40.0, -28.0, -16.0, -6.0]
+	var pole_xs_east: Array[float] = [6.0, 16.0, 28.0, 40.0, 52.0]
+	for lx in pole_xs_west:
 		_build_streetlamp(Vector3(lx, 0.10, 3.55))
-	_build_barangay_banderitas_and_wires(pole_xs)
+	for lx in pole_xs_east:
+		_build_streetlamp(Vector3(lx, 0.10, 3.55))
+	_build_barangay_banderitas_and_wires(pole_xs_west)
+	_build_barangay_banderitas_and_wires(pole_xs_east)
+	# Also span fiesta banderitas straight across the central intersection!
+	_build_barangay_banderitas_and_wires([-6.0, 6.0])
+
+	# 20 Swaying Destructible Coconut Palm Trees scattered across the entire village!
 	for tpos in [
-		Vector3(-25.0, 0.0, 1.0), Vector3(-24.0, 0.0, 15.0),
-		Vector3(25.0, 0.0, 1.0), Vector3(24.0, 0.0, 15.0),
-		Vector3(-12.5, 0.0, 16.5), Vector3(12.5, 0.0, 16.5),
-		Vector3(-10.0, 0.0, -9.5), Vector3(10.0, 0.0, -9.5),
+		Vector3(-56.0, 0.0, 0.5), Vector3(-54.0, 0.0, 15.5),
+		Vector3(-40.5, 0.0, 15.5), Vector3(-40.5, 0.0, -11.0),
+		Vector3(-26.5, 0.0, -10.5), Vector3(-18.5, 0.0, 16.0),
+		Vector3(-7.0, 0.0, -11.5), Vector3(-7.0, 0.0, 27.0),
+		Vector3(8.0, 0.0, 26.5), Vector3(8.0, 0.0, -25.0),
+		Vector3(20.5, 0.0, -11.0), Vector3(34.5, 0.0, -10.5),
+		Vector3(50.5, 0.0, 0.5), Vector3(48.0, 0.0, 16.5),
+		Vector3(38.5, 0.0, 17.0), Vector3(22.5, 0.0, 28.5),
+		Vector3(-25.0, 0.0, -29.0), Vector3(-3.5, 0.0, -32.0),
+		Vector3(16.0, 0.0, -26.5), Vector3(-39.0, 0.0, 28.0),
 	]:
 		_build_tropical_tree(tpos)
 
-	# Destructible CHB street cover walls along the boulevard
-	for chb_x in [-11.5, 11.5]:
-		_add_destructible_wall(_nav_region, Vector3(chb_x, 0.65, 10.6), Vector3(2.8, 1.3, 0.26), Color(0.56, 0.56, 0.54))
+	# 6 Destructible CHB tactical cover walls around the village streets & intersection
+	for chb_pos in [
+		Vector3(-26.0, 0.65, 10.6), Vector3(-11.5, 0.65, 10.6),
+		Vector3(11.5, 0.65, 10.6),  Vector3(26.0, 0.65, 10.6),
+		Vector3(-3.2, 0.65, -9.5),  Vector3(3.2, 0.65, 22.0),
+	]:
+		_add_destructible_wall(_nav_region, chb_pos, Vector3(2.8, 1.3, 0.26), Color(0.56, 0.56, 0.54))
 
-	# 6 Shootable Explosive Red LPG Tanks near houses, alleys & court!
+	# 12 Shootable Explosive Red LPG Tanks spread across stores, houses, alleys & plaza!
 	for lpg_pos in [
-		Vector3(-12.2, 0.10, 2.3),
-		Vector3(-1.2, 0.10, 2.3),
-		Vector3(9.8, 0.10, 2.3),
-		Vector3(20.8, 0.10, 2.3),
-		Vector3(-8.5, 0.10, 12.2),
-		Vector3(8.5, 0.10, 12.2),
+		Vector3(-38.5, 0.10, 2.3), Vector3(-28.0, 0.10, 2.3),
+		Vector3(-15.2, 0.10, 2.3), Vector3(-6.8, 0.10, 2.3),
+		Vector3(11.5, 0.10, 2.3),  Vector3(22.0, 0.10, 2.3),
+		Vector3(34.5, 0.10, 2.3),  Vector3(-16.5, 0.10, 12.2),
+		Vector3(8.5, 0.10, 12.2),  Vector3(22.5, 0.10, 12.2),
+		Vector3(-7.0, 0.10, -16.5), Vector3(7.0, 0.10, -15.0),
 	]:
 		var lpg := ExplosiveProp.new()
 		lpg.position = lpg_pos
 		add_child(lpg)
 
-	# Update spawn points across the expanded 4-house neighborhood
+	# 10 Fighter Spawn Points across the expanded 3x Barangay Village
 	WorldSim.spawn_points = [
 		Vector3(0.0, 0.2, 11.2),
-		Vector3(-16.5, 0.2, 10.5),
-		Vector3(16.5, 0.2, 10.5),
-		Vector3(-11.0, 0.2, -7.8),
-		Vector3(11.0, 0.2, -7.8),
-		Vector3(0.0, 0.2, 18.0),
+		Vector3(-18.5, 0.2, 10.5),
+		Vector3(18.5, 0.2, 10.5),
+		Vector3(-36.0, 0.2, 10.5),
+		Vector3(36.0, 0.2, 10.5),
+		Vector3(-2.0, 0.2, -14.0),
+		Vector3(-14.0, 0.2, -12.5),
+		Vector3(12.0, 0.2, -9.5),
+		Vector3(-28.5, 0.2, 16.5),
+		Vector3(22.0, 0.2, 13.5),
 	]
 
 	_nav_region.bake_navigation_mesh(true)
@@ -322,12 +376,12 @@ func _setup_disasters_and_vehicles() -> void:
 	add_child(_disaster_mgr)
 	_disaster_mgr.disaster_status_changed.connect(_on_disaster_status)
 
-	# 2 Iconic Driveable Filipino Jeepneys parked along Barangay Boulevard ([E] to drive!)
+	# 3 Iconic Driveable Filipino Jeepneys parked across Barangay Boulevard & Cross Avenue ([E] to drive!)
 	var j1 := JeepneyScript.new()
 	j1.vehicle_name = "Bayanihan Jeepney"
 	j1.body_color = Color(0.12, 0.42, 0.80)
 	j1.stripe_color = Color(0.96, 0.80, 0.10)
-	j1.position = Vector3(-9.5, 0.12, 7.6)
+	j1.position = Vector3(-16.5, 0.12, 7.6)
 	j1.rotation_degrees.y = -90.0
 	add_child(j1)
 
@@ -335,23 +389,33 @@ func _setup_disasters_and_vehicles() -> void:
 	j2.vehicle_name = "Fiesta Express Jeepney"
 	j2.body_color = Color(0.56, 0.18, 0.76)
 	j2.stripe_color = Color(0.98, 0.86, 0.14)
-	j2.position = Vector3(11.5, 0.12, 7.6)
+	j2.position = Vector3(17.5, 0.12, 7.6)
 	j2.rotation_degrees.y = 90.0
 	add_child(j2)
 
-	# 4 Respawning First-Aid Medkits
+	var j3 := JeepneyScript.new()
+	j3.vehicle_name = "Barangay Patrol Jeepney"
+	j3.body_color = Color(0.12, 0.52, 0.34)
+	j3.stripe_color = Color(0.96, 0.84, 0.16)
+	j3.position = Vector3(0.0, 0.12, -14.5)
+	j3.rotation_degrees.y = 0.0
+	add_child(j3)
+
+	# 6 Respawning First-Aid Medkits across the village
 	for mpos in [
-		Vector3(-19.0, 0.12, 11.8),
-		Vector3(19.0, 0.12, 11.8),
-		Vector3(0.0, 0.12, 19.5),
-		Vector3(0.0, 0.12, -7.2),
+		Vector3(-32.0, 0.12, 11.8),
+		Vector3(-10.0, 0.12, 11.8),
+		Vector3(22.0, 0.12, 11.8),
+		Vector3(-28.5, 0.12, 21.8),
+		Vector3(-14.2, 0.12, -14.5),
+		Vector3(10.0, 0.12, -8.5),
 	]:
 		var mk := MedkitScript.new()
 		mk.position = mpos
 		add_child(mk)
 
-	# 2 Tactical Starter Fire Hazards (extinguishable with [4] Watergun or Flash Flood!)
-	for fpos in [Vector3(-13.2, 0.08, 4.2), Vector3(14.0, 0.08, 4.2)]:
+	# 3 Tactical Starter Fire Hazards (extinguishable with [4] Watergun or Flash Flood!)
+	for fpos in [Vector3(-20.0, 0.08, 4.2), Vector3(18.5, 0.08, 4.2), Vector3(-2.5, 0.08, -11.0)]:
 		var fh := FireHazardScript.new()
 		add_child(fh)
 		fh.setup(fpos, 1.0, null)
@@ -528,6 +592,256 @@ func _spawn_furniture(house: Node3D, kind: String, local_pos: Vector3, accent_co
 	house.add_child(prop)
 	prop.setup_furniture(kind, accent_col, hid, fl)
 
+func _build_sari_sari_store(origin: Vector3, wall_col: Color, roof_col: Color, awning_col: Color, idx: int, yaw_deg: float = 0.0) -> void:
+	# Type B: 1-Story Filipino Sari-Sari Corner Store & Carenderia (striped awning, counter, stocked shelves & tables!)
+	var shop := Node3D.new()
+	shop.position = origin
+	shop.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(shop)
+
+	var concrete_mat := PBRMaterials.make_concrete(Color(0.60, 0.58, 0.54))
+	var trim_col := Color(0.95, 0.94, 0.90)
+	var h := 3.1
+	var wy := h * 0.5 + 0.08
+
+	_add_static_box_mat(shop, Vector3(0.0, 0.06, 0.0), Vector3(7.6, 0.12, 5.8), concrete_mat)
+	# 4 RC corner columns
+	for cpos in [Vector3(-3.65, wy, -2.75), Vector3(3.65, wy, -2.75), Vector3(-3.65, wy, 2.75), Vector3(3.65, wy, 2.75)]:
+		var p := _add_destructible_wall(shop, cpos, Vector3(0.32, h, 0.32), wall_col.darkened(0.10), idx, 0)
+		p.can_carve = false
+		p.max_hp = 135.0
+		p.hp = 135.0
+
+	# Back, left, right load-bearing walls
+	_add_destructible_wall(shop, Vector3(0.0, wy, -2.75), Vector3(7.4, h, 0.22), wall_col, idx, 0)
+	_add_destructible_wall(shop, Vector3(-3.65, wy, 0.0), Vector3(0.22, h, 5.5), wall_col, idx, 0)
+	_add_destructible_wall(shop, Vector3(3.65, wy, 0.0), Vector3(0.22, h, 5.5), wall_col, idx, 0)
+
+	# Front storefront: wide service counter opening on left (-0.9) + entry door on right (+2.25)
+	var fl := _add_destructible_wall(shop, Vector3(-3.1, wy, 2.75), Vector3(1.1, h, 0.22), wall_col, idx, 0)
+	var counter_wall := _add_destructible_wall(shop, Vector3(-0.85, 0.62, 2.75), Vector3(3.3, 1.08, 0.26), wall_col.darkened(0.06), idx, 0)
+	var front_lintel := _add_destructible_wall(shop, Vector3(-0.85, 2.74, 2.75), Vector3(3.3, 0.72, 0.22), wall_col, idx, 0)
+	var shop_glass := _add_shatterable_window(shop, Vector3(-0.85, 1.78, 2.75), Vector3(3.2, 1.22, 0.08))
+	var counter_top := _add_visual_box(shop, Vector3(-0.85, 1.18, 2.86), Vector3(3.5, 0.08, 0.42), Color(0.46, 0.30, 0.16), 0.78)
+	WorldSim.register_house_decor(idx, 0, shop_glass, counter_wall)
+	WorldSim.register_house_decor(idx, 0, counter_top, counter_wall)
+
+	var mid_p := _add_destructible_wall(shop, Vector3(1.15, wy, 2.75), Vector3(0.8, h, 0.22), wall_col, idx, 0)
+	var door_lint := _add_destructible_wall(shop, Vector3(2.25, 2.76, 2.75), Vector3(1.38, 0.68, 0.22), wall_col, idx, 0)
+	var fr := _add_destructible_wall(shop, Vector3(3.3, wy, 2.75), Vector3(0.75, h, 0.22), wall_col, idx, 0)
+	var door := HouseDoor.new()
+	door.position = Vector3(2.25, 0.12, 2.75)
+	shop.add_child(door)
+	WorldSim.register_house_decor(idx, 0, door, door_lint)
+
+	# Iconic striped sari-sari storefront awning (bound to front lintel!)
+	for si in range(7):
+		var sx := -2.85 + float(si) * 0.92
+		var stripe_col := awning_col if (si % 2 == 0) else trim_col
+		var aw := _add_visual_box(shop, Vector3(sx, 2.52, 3.42), Vector3(0.90, 0.09, 1.35), stripe_col, 0.68)
+		aw.rotation_degrees.x = 18.0
+		WorldSim.register_house_decor(idx, 0, aw, front_lintel)
+		_front_facade_nodes.append(aw)
+
+	# Signboard above awning
+	var sign_board := _add_visual_box(shop, Vector3(-0.3, 3.22, 2.94), Vector3(4.6, 0.54, 0.12), awning_col.darkened(0.12), 0.55)
+	WorldSim.register_house_decor(idx, 0, sign_board, front_lintel)
+	for fn in [fl, counter_wall, front_lintel, shop_glass, counter_top, mid_p, door_lint, fr, door, sign_board]:
+		_front_facade_nodes.append(fn)
+
+	# Furnished Interior: stocked back shelves + colorful goods + physical FurnitureProp tables & dresser!
+	var shelf := _add_visual_box(shop, Vector3(-0.4, 1.15, -2.25), Vector3(4.8, 2.05, 0.45), Color(0.52, 0.34, 0.18), 0.84)
+	WorldSim.register_house_decor(idx, 0, shelf)
+	var goods_cols := [Color(0.88, 0.22, 0.18), Color(0.95, 0.78, 0.12), Color(0.18, 0.56, 0.86), Color(0.22, 0.70, 0.34)]
+	for gi in range(8):
+		var g := _add_visual_box(shop, Vector3(-2.4 + float(gi) * 0.62, 1.05 + float(gi % 2) * 0.62, -2.02), Vector3(0.36, 0.28, 0.26), goods_cols[gi % goods_cols.size()], 0.65)
+		WorldSim.register_house_decor(idx, 0, g)
+	_spawn_furniture(shop, "dining_table", Vector3(-1.4, 0.18, 0.35), awning_col, idx, 0)
+	_spawn_furniture(shop, "coffee_table", Vector3(1.5, 0.18, -0.35), awning_col, idx, 0)
+	_spawn_furniture(shop, "dresser", Vector3(2.9, 0.18, -1.85), awning_col, idx, 0)
+
+	# Destructible overhanging corrugated roof slab
+	_add_destructible_slab(shop, Vector3(0.0, h + 0.18, 0.15), Vector3(8.4, 0.24, 6.6), roof_col, idx, 0, true)
+
+func _build_barangay_hall(origin: Vector3, wall_col: Color, roof_col: Color, idx: int, yaw_deg: float = 0.0) -> void:
+	# Type C: Grand 2-Story Barangay Hall / Civic Center Landmark (pillared front colonnade, flagpole & meeting halls!)
+	var hall := Node3D.new()
+	hall.position = origin
+	hall.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(hall)
+
+	var concrete_mat := PBRMaterials.make_concrete(Color(0.62, 0.61, 0.58))
+	var trim_col := Color(0.94, 0.94, 0.96)
+	var gold_col := Color(0.92, 0.74, 0.18)
+	var floor_h := 3.1
+
+	# Wide civic foundation + front steps
+	_add_static_box_mat(hall, Vector3(0.0, 0.08, 0.5), Vector3(12.8, 0.16, 9.2), concrete_mat)
+	# Floor 2 destructible concrete slab + interior staircase
+	var f2_slab := _add_destructible_slab(hall, Vector3(1.1, floor_h + 0.10, -0.4), Vector3(10.0, 0.20, 7.2), Color(0.62, 0.60, 0.56), idx, 0, false)
+	var stair := StaticBody3D.new()
+	stair.position = Vector3(-4.8, floor_h * 0.5 + 0.08, 0.0)
+	stair.rotation_degrees.x = 34.0
+	var sm := MeshInstance3D.new()
+	var sb := BoxMesh.new()
+	sb.size = Vector3(1.5, 0.18, 5.1)
+	sm.mesh = sb
+	sm.material_override = PBRMaterials.make_concrete(Color(0.54, 0.48, 0.42))
+	stair.add_child(sm)
+	var sc := CollisionShape3D.new()
+	var ss := BoxShape3D.new()
+	ss.size = sb.size
+	sc.shape = ss
+	stair.add_child(sc)
+	hall.add_child(stair)
+	WorldSim.register_house_decor(idx, 0, stair)
+
+	# 4 Destructible Front Colonnade Porch Columns + Upper Porch Balcony Slab!
+	for px in [-5.2, -2.0, 2.0, 5.2]:
+		var col_p := _add_destructible_wall(hall, Vector3(px, floor_h * 0.5 + 0.12, 4.65), Vector3(0.42, floor_h, 0.42), trim_col, idx, 0)
+		col_p.can_carve = false
+		col_p.max_hp = 155.0
+		col_p.hp = 155.0
+	_add_destructible_slab(hall, Vector3(0.0, floor_h + 0.14, 3.95), Vector3(12.2, 0.22, 2.0), trim_col.darkened(0.08), idx, 0, false)
+
+	# Philippine-inspired Barangay Flagpole in front of the civic plaza!
+	var fp := _add_visual_box(hall, Vector3(5.6, 3.4, 5.6), Vector3(0.10, 6.6, 0.10), Color(0.75, 0.78, 0.82), 0.35)
+	var flag_blue := _add_visual_box(hall, Vector3(6.35, 6.25, 5.6), Vector3(1.4, 0.38, 0.04), Color(0.08, 0.28, 0.72), 0.75)
+	var flag_red := _add_visual_box(hall, Vector3(6.35, 5.87, 5.6), Vector3(1.4, 0.38, 0.04), Color(0.82, 0.14, 0.16), 0.75)
+	var flag_sun := _add_visual_box(hall, Vector3(5.82, 6.06, 5.6), Vector3(0.36, 0.74, 0.05), gold_col, 0.65)
+	for fn in [fp, flag_blue, flag_red, flag_sun]:
+		WorldSim.register_house_decor(idx, 0, fn)
+
+	for f in range(2):
+		var by := float(f) * floor_h + 0.12
+		var wy := by + floor_h * 0.5
+		# 4 RC corner columns per floor
+		for cpos in [Vector3(-6.05, wy, -3.95), Vector3(6.05, wy, -3.95), Vector3(-6.05, wy, 3.15), Vector3(6.05, wy, 3.15)]:
+			var p := _add_destructible_wall(hall, cpos, Vector3(0.40, floor_h, 0.40), wall_col.darkened(0.10), idx, f)
+			p.can_carve = false
+			p.max_hp = 160.0
+			p.hp = 160.0
+		# Back, left, right load-bearing walls
+		_add_destructible_wall(hall, Vector3(0.0, wy, -3.95), Vector3(12.2, floor_h, 0.24), wall_col, idx, f)
+		_add_destructible_wall(hall, Vector3(-6.05, wy, -0.4), Vector3(0.24, floor_h, 7.1), wall_col, idx, f)
+		_add_destructible_wall(hall, Vector3(6.05, wy, -0.4), Vector3(0.24, floor_h, 7.1), wall_col, idx, f)
+
+		# Front facade: grand center doorway (Floor 1) or center window (Floor 2) + wide side windows
+		var w_l := _add_destructible_wall(hall, Vector3(-5.1, wy, 3.15), Vector3(1.8, floor_h, 0.24), wall_col, idx, f)
+		var w_r := _add_destructible_wall(hall, Vector3(5.1, wy, 3.15), Vector3(1.8, floor_h, 0.24), wall_col, idx, f)
+		_front_facade_nodes.append(w_l)
+		_front_facade_nodes.append(w_r)
+		for wx in [-3.1, 3.1]:
+			var sw := _add_destructible_wall(hall, Vector3(wx, by + 0.55, 3.15), Vector3(2.2, 1.0, 0.24), wall_col, idx, f)
+			var lw := _add_destructible_wall(hall, Vector3(wx, by + 2.72, 3.15), Vector3(2.2, 0.74, 0.24), wall_col, idx, f)
+			var win := _add_shatterable_window(hall, Vector3(wx, by + 1.72, 3.15), Vector3(2.14, 1.34, 0.10))
+			WorldSim.register_house_decor(idx, f, win, sw)
+			for fn in [sw, lw, win]:
+				_front_facade_nodes.append(fn)
+		var c_l := _add_destructible_wall(hall, Vector3(-1.35, wy, 3.15), Vector3(1.3, floor_h, 0.24), wall_col, idx, f)
+		var c_r := _add_destructible_wall(hall, Vector3(1.35, wy, 3.15), Vector3(1.3, floor_h, 0.24), wall_col, idx, f)
+		_front_facade_nodes.append(c_l)
+		_front_facade_nodes.append(c_r)
+		if f == 0:
+			var dl := _add_destructible_wall(hall, Vector3(0.0, by + 2.74, 3.15), Vector3(1.45, 0.70, 0.24), wall_col, idx, f)
+			var door := HouseDoor.new()
+			door.position = Vector3(0.0, 0.14, 3.15)
+			hall.add_child(door)
+			WorldSim.register_house_decor(idx, f, door, dl)
+			_front_facade_nodes.append(dl)
+			_front_facade_nodes.append(door)
+			# Floor 1 Town Meeting Hall Furniture!
+			var podium := _add_visual_box(hall, Vector3(0.0, by + 0.55, -2.85), Vector3(2.6, 1.0, 0.8), Color(0.42, 0.26, 0.14), 0.78)
+			WorldSim.register_house_decor(idx, 0, podium)
+			_spawn_furniture(hall, "dining_table", Vector3(-2.4, by + 0.08, -0.5), roof_col, idx, 0)
+			_spawn_furniture(hall, "dining_table", Vector3(2.4, by + 0.08, -0.5), roof_col, idx, 0)
+			_spawn_furniture(hall, "sofa", Vector3(3.6, by + 0.08, 1.65), roof_col, idx, 0)
+		else:
+			var sw2 := _add_destructible_wall(hall, Vector3(0.0, by + 0.55, 3.15), Vector3(1.5, 1.0, 0.24), wall_col, idx, f)
+			var lw2 := _add_destructible_wall(hall, Vector3(0.0, by + 2.72, 3.15), Vector3(1.5, 0.74, 0.24), wall_col, idx, f)
+			var win2 := _add_shatterable_window(hall, Vector3(0.0, by + 1.72, 3.15), Vector3(1.44, 1.34, 0.10))
+			WorldSim.register_house_decor(idx, f, win2, sw2)
+			for fn in [sw2, lw2, win2]:
+				_front_facade_nodes.append(fn)
+			# Floor 2 Captain's Office & Conference Hall Furniture!
+			_spawn_furniture(hall, "dining_table", Vector3(0.8, by + 0.08, -0.8), gold_col, idx, 1)
+			_spawn_furniture(hall, "sofa", Vector3(-2.2, by + 0.08, -2.4), roof_col, idx, 1)
+			_spawn_furniture(hall, "dresser", Vector3(4.6, by + 0.08, -2.6), roof_col, idx, 1)
+			var part := _add_destructible_wall(hall, Vector3(2.8, by + 1.48, -0.8), Vector3(0.16, 2.94, 4.2), Color(0.92, 0.90, 0.86), idx, 1)
+			part.is_load_bearing = false
+			WorldSim.register_house_decor(idx, 1, part, f2_slab)
+
+	# Grand overhanging civic roof + gold pediment trim
+	var roof_y := floor_h * 2.0 + 0.24
+	var roof := _add_destructible_slab(hall, Vector3(0.0, roof_y, -0.2), Vector3(13.2, 0.26, 8.4), roof_col, idx, 1, true)
+	var crest := _add_visual_box(hall, Vector3(0.0, roof_y + 0.28, 3.92), Vector3(4.8, 0.42, 0.18), gold_col, 0.48)
+	WorldSim.register_house_decor(idx, 1, crest, roof)
+
+func _build_bungalow_villa(origin: Vector3, wall_col: Color, roof_col: Color, idx: int, yaw_deg: float = 0.0) -> void:
+	# Type D: 1-Story Filipino Suburban Bungalow Villa (covered veranda porch, side carport & furnished home!)
+	var villa := Node3D.new()
+	villa.position = origin
+	villa.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(villa)
+
+	var concrete_mat := PBRMaterials.make_concrete(Color(0.60, 0.58, 0.54))
+	var trim_col := Color(0.93, 0.92, 0.88)
+	var h := 3.1
+	var wy := h * 0.5 + 0.08
+
+	# Main house + porch + side carport concrete foundation
+	_add_static_box_mat(villa, Vector3(0.0, 0.06, 0.0), Vector3(10.6, 0.12, 7.6), concrete_mat)
+
+	# 4 RC corner columns around main living enclosure (x: -4.8..+2.2, z: -3.4..+2.0)
+	for cpos in [Vector3(-4.8, wy, -3.4), Vector3(2.2, wy, -3.4), Vector3(-4.8, wy, 2.0), Vector3(2.2, wy, 2.0)]:
+		var p := _add_destructible_wall(villa, cpos, Vector3(0.34, h, 0.34), wall_col.darkened(0.10), idx, 0)
+		p.can_carve = false
+		p.max_hp = 140.0
+		p.hp = 140.0
+	# 2 Front Porch Pillars + 2 Side Carport Pillars
+	for px in [Vector3(-4.6, wy, 3.55), Vector3(-1.2, wy, 3.55), Vector3(4.85, wy, -3.2), Vector3(4.85, wy, 2.0)]:
+		var pp := _add_destructible_wall(villa, px, Vector3(0.30, h, 0.30), trim_col, idx, 0)
+		pp.can_carve = false
+		pp.max_hp = 125.0
+		pp.hp = 125.0
+
+	# Low decorative CHB veranda porch railing wall
+	_add_destructible_wall(villa, Vector3(-2.9, 0.55, 3.55), Vector3(3.2, 0.92, 0.20), wall_col.darkened(0.08), idx, 0)
+
+	# Main load-bearing walls (Back, Left, Right)
+	_add_destructible_wall(villa, Vector3(-1.3, wy, -3.4), Vector3(7.0, h, 0.22), wall_col, idx, 0)
+	_add_destructible_wall(villa, Vector3(-4.8, wy, -0.7), Vector3(0.22, h, 5.4), wall_col, idx, 0)
+	_add_destructible_wall(villa, Vector3(2.2, wy, -0.7), Vector3(0.22, h, 5.4), wall_col, idx, 0)
+
+	# Front facade: wide living-room window on left (-3.0) + entry door on right (+0.5)
+	var fl := _add_destructible_wall(villa, Vector3(-4.35, wy, 2.0), Vector3(0.9, h, 0.22), wall_col, idx, 0)
+	var sw := _add_destructible_wall(villa, Vector3(-2.8, 0.58, 2.0), Vector3(2.2, 0.98, 0.22), wall_col, idx, 0)
+	var lw := _add_destructible_wall(villa, Vector3(-2.8, 2.74, 2.0), Vector3(2.2, 0.72, 0.22), wall_col, idx, 0)
+	var win := _add_shatterable_window(villa, Vector3(-2.8, 1.72, 2.0), Vector3(2.14, 1.32, 0.10))
+	WorldSim.register_house_decor(idx, 0, win, sw)
+	var mid := _add_destructible_wall(villa, Vector3(-1.05, wy, 2.0), Vector3(1.3, h, 0.22), wall_col, idx, 0)
+	var dl := _add_destructible_wall(villa, Vector3(0.45, 2.74, 2.0), Vector3(1.42, 0.72, 0.22), wall_col, idx, 0)
+	var fr := _add_destructible_wall(villa, Vector3(1.65, wy, 2.0), Vector3(1.1, h, 0.22), wall_col, idx, 0)
+	var door := HouseDoor.new()
+	door.position = Vector3(0.45, 0.12, 2.0)
+	villa.add_child(door)
+	WorldSim.register_house_decor(idx, 0, door, dl)
+	for fn in [fl, sw, lw, win, mid, dl, fr, door]:
+		_front_facade_nodes.append(fn)
+
+	# Interior bedroom partition + rich physical FurnitureProp home interior!
+	var part := _add_destructible_wall(villa, Vector3(-1.3, wy, -1.65), Vector3(0.16, h - 0.1, 3.2), Color(0.92, 0.90, 0.86), idx, 0)
+	part.is_load_bearing = false
+	_spawn_furniture(villa, "sofa", Vector3(-3.0, 0.18, 0.45), roof_col, idx, 0)
+	_spawn_furniture(villa, "coffee_table", Vector3(-3.0, 0.18, -0.75), roof_col, idx, 0)
+	_spawn_furniture(villa, "bed", Vector3(0.45, 0.18, -2.05), roof_col, idx, 0)
+	_spawn_furniture(villa, "dresser", Vector3(-4.1, 0.18, -2.45), roof_col, idx, 0)
+	_spawn_furniture(villa, "dining_table", Vector3(0.55, 0.18, 0.35), roof_col, idx, 0)
+
+	# Stepped 2-level destructible bungalow roof (main house + lower carport/veranda extension!)
+	_add_destructible_slab(villa, Vector3(-1.2, h + 0.18, -0.1), Vector3(8.0, 0.24, 7.6), roof_col, idx, 0, true)
+	_add_destructible_slab(villa, Vector3(3.65, h - 0.04, -0.6), Vector3(3.1, 0.20, 6.0), roof_col.darkened(0.12), idx, 0, true)
+
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
 	court.position = origin
@@ -677,10 +991,12 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 
 func _spawn_fighters() -> void:
 	var configs := [
-		{ "name": "Vanguard (You)", "player": true, "pos": Vector3(0.0, 0.2, 11.2), "col": Color(0.98, 0.80, 0.08) },
-		{ "name": "Apex", "player": false, "pos": Vector3(-16.5, 0.2, 0.2), "col": Color(0.13, 0.83, 0.93) },
-		{ "name": "Viper", "player": false, "pos": Vector3(5.5, 0.2, 0.2), "col": Color(0.96, 0.25, 0.37) },
-		{ "name": "Nova", "player": false, "pos": Vector3(16.5, 0.2, 10.5), "col": Color(0.20, 0.83, 0.60) },
+		{ "name": "Vanguard (You)", "player": true,  "pos": Vector3(0.0, 0.2, 11.2),   "col": Color(0.98, 0.80, 0.08) },
+		{ "name": "Apex",           "player": false, "pos": Vector3(-22.5, 0.2, 4.5), "col": Color(0.13, 0.83, 0.93) },
+		{ "name": "Viper",          "player": false, "pos": Vector3(16.0, 0.2, 4.5),  "col": Color(0.96, 0.25, 0.37) },
+		{ "name": "Nova",           "player": false, "pos": Vector3(26.0, 0.2, 11.2), "col": Color(0.20, 0.83, 0.60) },
+		{ "name": "Blaze",          "player": false, "pos": Vector3(-14.0, 0.2, -13.0),"col": Color(0.98, 0.45, 0.14) },
+		{ "name": "Ghost",          "player": false, "pos": Vector3(-28.0, 0.2, 16.5),"col": Color(0.72, 0.42, 0.96) },
 	]
 	for cfg in configs:
 		var f := FighterController.new()

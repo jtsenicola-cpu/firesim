@@ -7,7 +7,7 @@ extends Node3D
 
 signal flashover_triggered(house_id: int, floor_index: int)
 
-const HOUSE_CENTERS_X := [-16.5, -5.5, 5.5, 16.5]
+const HOUSE_CENTERS_X := [-34.0, -22.5, 16.0, 27.5]
 const HOUSE_CENTER_Z: float = -1.6
 const FLOOR_HEIGHT: float = 3.0
 const AMBIENT_TEMP: float = 22.0

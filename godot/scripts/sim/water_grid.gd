@@ -5,16 +5,16 @@ extends Node3D
 ## or Flash Flood [F3] physically spreads, flows downhill into blast craters, pools, extinguishes fires,
 ## and drives wading/swimming currents & buoyancy!
 
-const NX: int = 44
-const NZ: int = 44
-const MIN_X: float = -32.0
-const MAX_X: float = 32.0
-const MIN_Z: float = -18.0
-const MAX_Z: float = 36.0
+const NX: int = 56
+const NZ: int = 56
+const MIN_X: float = -64.0
+const MAX_X: float = 64.0
+const MIN_Z: float = -52.0
+const MAX_Z: float = 56.0
 const CELL_X: float = (MAX_X - MIN_X) / float(NX)
 const CELL_Z: float = (MAX_Z - MIN_Z) / float(NZ)
 
-const HOUSE_CENTERS_X := [-16.5, -5.5, 5.5, 16.5]
+const HOUSE_CENTERS_X := [-34.0, -22.5, 16.0, 27.5]
 const HOUSE_CENTER_Z: float = -1.6
 const FLOOR_HEIGHT: float = 3.0
 

@@ -4,8 +4,8 @@ extends StaticBody3D
 ## Uses a subdivided ArrayMesh + live HeightMapShape3D collision covering the entire Barangay arena
 ## (grass, sidewalks, and asphalt boulevard baked into vertex colors so blasts carve straight through the road!).
 
-const GRID_RES: int = 72 ## 72x72 cells (~1.53m spacing over 110m arena)
-const WORLD_SIZE: float = 110.0
+const GRID_RES: int = 96 ## 96x96 cells (~2.08m spacing over 200m expanded Barangay village!)
+const WORLD_SIZE: float = 200.0
 const HALF_SIZE: float = WORLD_SIZE * 0.5
 const MAX_CRATER_DEPTH: float = -2.4
 
@@ -50,18 +50,28 @@ func _init_grid() -> void:
 			var col := grass_col
 			var grain := 0.94 + 0.12 * sin(wx * 1.7 + wz * 2.3) * cos(wx * 0.9 - wz * 1.4)
 
-			# Bake asphalt boulevard (z: 3.6..11.4) and sidewalks (z: 2.1..3.6 & 11.4..12.9) into terrain
-			if wz >= 3.6 and wz <= 11.4:
+			# Bake intersecting Barangay road network:
+			# 1) Main East-West Barangay Boulevard (z: 3.6..11.4, x: -82..82)
+			# 2) North-South Cross Avenue (x: -3.9..3.9, z: -58..58)
+			var on_ew_road := (wz >= 3.6 and wz <= 11.4 and absf(wx) <= 82.0)
+			var on_ns_road := (wx >= -3.9 and wx <= 3.9 and absf(wz) <= 58.0)
+			var on_ew_walk := ((wz >= 2.1 and wz < 3.6) or (wz > 11.4 and wz <= 12.9)) and absf(wx) <= 82.0
+			var on_ns_walk := ((wx >= -5.4 and wx < -3.9) or (wx > 3.9 and wx <= 5.4)) and absf(wz) <= 58.0
+
+			if on_ew_road or on_ns_road:
 				h = 0.02
 				col = asphalt_col * (0.92 + 0.10 * grain)
-			elif (wz >= 2.1 and wz < 3.6) or (wz > 11.4 and wz <= 12.9):
+			elif on_ew_walk or on_ns_walk:
 				h = 0.09
 				col = sidewalk_col * (0.95 + 0.08 * grain)
-			elif (wz >= 1.7 and wz < 2.1) or (wz > 12.9 and wz <= 13.3):
-				h = 0.04
-				col = curb_col
 			else:
 				col = grass_col * grain
+				# Gentle natural tropical valley hills around the outer perimeter (r > 66m)
+				var edge_dist := maxf(absf(wx), absf(wz)) - 66.0
+				if edge_dist > 0.0:
+					var t_hill := clampf(edge_dist / 32.0, 0.0, 1.0)
+					h = t_hill * t_hill * (2.6 + 1.4 * sin(wx * 0.08) * cos(wz * 0.08))
+					col = grass_col.darkened(t_hill * 0.14) * grain
 
 			_heights[idx] = h
 			_base_heights[idx] = h
