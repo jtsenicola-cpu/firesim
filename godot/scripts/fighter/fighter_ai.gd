@@ -26,6 +26,9 @@ var _strafe_timer: float = 0.0
 var _burst_timer: float = 0.65
 var _burst_firing: bool = true
 var _cover_reenter_cd: float = 0.0
+var _door_check_timer: float = 0.0
+var _los_check_timer: float = 0.0
+var _cached_los: bool = false
 var _stuck_timer: float = 0.0
 var _last_pos: Vector3 = Vector3.ZERO
 
@@ -124,10 +127,13 @@ func compute_command(delta: float) -> InputCommand:
 		_strafe_timer = randf_range(0.85, 2.0)
 		_strafe_dir = -_strafe_dir
 
-	# Automatically open any closed house door right in front of the AI
-	for door in get_tree().get_nodes_in_group("house_doors"):
-		if is_instance_valid(door) and (door as Node3D).global_position.distance_to(my_pos) <= 2.6 and not door.is_open:
-			door.open_door()
+	# Throttled door-open check (4 Hz instead of 60 Hz across all 9 AI!)
+	_door_check_timer -= delta
+	if _door_check_timer <= 0.0:
+		_door_check_timer = 0.25
+		for door in get_tree().get_nodes_in_group("house_doors"):
+			if is_instance_valid(door) and (door as Node3D).global_position.distance_to(my_pos) <= 2.6 and not door.is_open:
+				door.open_door()
 
 	# ANTI-SNIPER / OPEN-GROUND SUPPRESSION DETECTION!
 	# Trigger immediate cover-seeking if sniped or taking long-range fire in the open without hard cover!
@@ -198,10 +204,16 @@ func compute_command(delta: float) -> InputCommand:
 	var target_dist := 999.0
 	var to_target := Vector3.ZERO
 	var has_los := false
+	_los_check_timer -= delta
 	if _target != null and is_instance_valid(_target) and not _target.is_ko:
 		to_target = _target.global_position - my_pos
 		target_dist = to_target.length()
-		has_los = _has_line_of_sight(_target)
+		if _los_check_timer <= 0.0:
+			_los_check_timer = 0.14
+			_cached_los = _has_line_of_sight(_target)
+		has_los = _cached_los
+	else:
+		_cached_los = false
 
 	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies across the map!
 	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.y >= (_assigned_perch.y - 1.0) and my_pos.distance_to(_assigned_perch) < 3.0

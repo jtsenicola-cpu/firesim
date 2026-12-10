@@ -228,8 +228,8 @@ func _setup_environment_and_sun() -> void:
 	env.ambient_light_energy = 0.52
 	env.sdfgi_enabled = false
 	env.ssao_enabled = true
-	env.ssao_radius = 1.65
-	env.ssao_intensity = 1.65
+	env.ssao_radius = 1.35
+	env.ssao_intensity = 1.35
 	env.ssil_enabled = false
 	env.ssr_enabled = false
 	env.glow_enabled = true
@@ -258,7 +258,8 @@ func _setup_environment_and_sun() -> void:
 	sun.light_energy = 1.52
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 240.0
+	sun.directional_shadow_max_distance = 145.0
+	sun.directional_shadow_fade_start = 0.80
 	sun.rotation_degrees = Vector3(-24.0, 38.0, 0.0)
 	add_child(sun)
 	_build_horizon_mountains_and_clouds()
@@ -327,7 +328,7 @@ func _build_horizon_mountains_and_clouds() -> void:
 	# 3. Sunlit Floating Atmospheric Dust Motes across the central Barangay
 	var motes := GPUParticles3D.new()
 	motes.name = "AtmosphericDustMotes"
-	motes.amount = 90
+	motes.amount = 45
 	motes.lifetime = 8.0
 	motes.preprocess = 4.0
 	var mp := ParticleProcessMaterial.new()
@@ -1314,6 +1315,7 @@ func _build_bush_cluster(origin: Vector3) -> void:
 		var dist := flen * 0.42
 		frond.position = Vector3(sin(ang) * dist, 0.42 if is_upper else 0.22, cos(ang) * dist)
 		frond.rotation_degrees = Vector3(-28.0 if is_upper else -10.0, rad_to_deg(ang), randf_range(-10.0, 10.0))
+		frond.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		bush.add_child(frond)
 
 func _build_road_puddle(pos: Vector3, sz: Vector2) -> void:
@@ -1421,6 +1423,7 @@ func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
 			flag.material_override = flag_mats[(i * flags_count + fi) % flag_mats.size()]
 			flag.position = Vector3(fx, fy, 4.2)
 			flag.rotation_degrees = Vector3(0.0, 0.0, 180.0)
+			flag.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(flag)
 
 	# Warm golden-hour streetlamp light pools along the central intersection boulevard
@@ -1444,6 +1447,7 @@ func _add_catenary_seg(p0: Vector3, p1: Vector3, thick: float, mat: Material) ->
 	bm.size = Vector3(thick, thick, seg_len + 0.02)
 	m.mesh = bm
 	m.material_override = mat
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(m)
 	m.global_position = p0.lerp(p1, 0.5)
 	m.look_at(p1, Vector3.UP)

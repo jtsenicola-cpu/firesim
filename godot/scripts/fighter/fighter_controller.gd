@@ -422,8 +422,9 @@ func _input(event: InputEvent) -> void:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	elif event is InputEventMouseMotion:
 		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
-			_aim_yaw -= event.relative.x * 0.0030
-			_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0025, -0.85, 0.65)
+			var sens_mult := 0.36 if (is_aiming_ads and weapon_slot == WeaponSlot.SNIPER) else (0.68 if is_aiming_ads else 1.0)
+			_aim_yaw -= event.relative.x * 0.0030 * sens_mult
+			_aim_pitch = clampf(_aim_pitch - event.relative.y * 0.0025 * sens_mult, -0.85, 0.65)
 
 func set_player_camera_active(enabled: bool) -> void:
 	if _camera != null:
@@ -447,7 +448,7 @@ func _process(delta: float) -> void:
 			_aim_pitch = clampf(_aim_pitch + key_pitch * 1.6 * delta, -0.85, 0.65)
 		is_aiming_ads = Input.is_action_pressed("secondary_action")
 		if _camera != null:
-			var ads_fov := 26.0 if weapon_slot == WeaponSlot.SNIPER else 48.0
+			var ads_fov := 13.0 if weapon_slot == WeaponSlot.SNIPER else 48.0
 			var horiz_spd := Vector2(velocity.x, velocity.z).length()
 			var sprint_boost := 6.0 if (not is_aiming_ads and (slide_timer > 0.0 or (is_on_floor() and horiz_spd > walk_speed + 0.8))) else 0.0
 			var target_fov := ads_fov if is_aiming_ads else (68.0 + sprint_boost)
@@ -2388,13 +2389,17 @@ func _apply_upper_body_aim_offset() -> void:
 		_add_bone_delta("ShinR_14",  Vector3(_foot_r_lift * 2.35, 0.0, 0.0))
 
 func _update_per_foot_ground_ik(delta: float) -> void:
-	# Independent dual-foot raycast Ground IK + dynamic pelvis drop for curbs, stairs & collapsed rubble!
+	# Independent dual-foot raycast Ground IK (run for player + nearby AI only to save physics raycasts!)
 	var h_spd := Vector2(velocity.x, velocity.z).length()
 	if not is_on_floor() or slide_timer > 0.0 or h_spd > 4.2 or _skeleton == null:
 		_hip_ik_drop = lerpf(_hip_ik_drop, 0.0, clampf(delta * 10.0, 0.0, 1.0))
 		_foot_l_lift = lerpf(_foot_l_lift, 0.0, clampf(delta * 12.0, 0.0, 1.0))
 		_foot_r_lift = lerpf(_foot_r_lift, 0.0, clampf(delta * 12.0, 0.0, 1.0))
 		return
+	if not is_player:
+		var cam := get_viewport().get_camera_3d()
+		if cam == null or cam.global_position.distance_squared_to(global_position) > 900.0:
+			return
 	var l_idx := _resolve_bone_idx("FootL_10")
 	var r_idx := _resolve_bone_idx("FootR_13")
 	if l_idx < 0 or r_idx < 0:
