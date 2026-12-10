@@ -111,6 +111,18 @@ var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
 var _anim_player: AnimationPlayer = null
+var _anim_tree: AnimationTree = null
+var _loco_blend_vec: Vector2 = Vector2.ZERO
+var _upper_aim_blend: float = 0.0
+var _crouch_blend: float = 0.0
+var _hip_ik_drop: float = 0.0
+var _foot_l_lift: float = 0.0
+var _foot_r_lift: float = 0.0
+var _grenade_anim_timer: float = 0.0
+var _vault_anim_timer: float = 0.0
+var _door_push_timer: float = 0.0
+var _stumble_timer: float = 0.0
+var _stumble_dir: float = 1.0
 var _model_root: Node3D = null
 var _camera_pivot: Node3D = null
 var _spring_arm: SpringArm3D = null
@@ -193,6 +205,8 @@ func _setup_soldier_model() -> void:
 		_skeleton = _find_skeleton(inst)
 		if _skeleton != null:
 			_is_mixamo_rig = (_skeleton.find_bone("mixamorig_Hips") >= 0)
+			if not _is_mixamo_rig and _anim_player != null:
+				_setup_animation_tree(inst)
 			_ragdoll = EuphoriaRagdollScript.new()
 			_ragdoll.name = "EuphoriaRagdoll"
 			add_child(_ragdoll)
@@ -218,6 +232,89 @@ func _setup_soldier_model() -> void:
 		fallback.material_override = mat
 		_model_root.add_child(fallback)
 		_meshes.append(fallback)
+
+func _setup_animation_tree(model_inst: Node3D) -> void:
+	# Continuous 360-degree 2D BlendSpace locomotion + upper-body aiming/reload mask + smooth crouch blend!
+	if _anim_player == null or _skeleton == null:
+		return
+	var tree := AnimationTree.new()
+	tree.name = "FighterAnimTree"
+	model_inst.add_child(tree)
+	tree.anim_player = tree.get_path_to(_anim_player)
+
+	var root := AnimationNodeBlendTree.new()
+
+	var bs := AnimationNodeBlendSpace2D.new()
+	bs.blend_mode = AnimationNodeBlendSpace2D.BLEND_MODE_INTERPOLATED
+	bs.min_space = Vector2(-1.1, -1.1)
+	bs.max_space = Vector2(1.1, 1.1)
+	var pts := [
+		[Vector2(0.0, 0.0),   "rifle_idle"],
+		[Vector2(0.0, 1.0),   "rifle_run_forward"],
+		[Vector2(0.7, 0.7),   "rifle_run_forward_right"],
+		[Vector2(-0.7, 0.7),  "rifle_run_forward_left"],
+		[Vector2(1.0, 0.0),   "rifle_run_right"],
+		[Vector2(-1.0, 0.0),  "rifle_run_left"],
+		[Vector2(0.0, -1.0),  "rifle_run_backward"],
+		[Vector2(0.7, -0.7),  "rifle_run_backward_right"],
+		[Vector2(-0.7, -0.7), "rifle_run_backward_left"],
+	]
+	for pt in pts:
+		var matched := _resolve_anim_name(String(pt[1]))
+		if matched != "":
+			var an := AnimationNodeAnimation.new()
+			an.animation = matched
+			var anim_res := _anim_player.get_animation(matched)
+			if anim_res != null:
+				anim_res.loop_mode = Animation.LOOP_LINEAR
+			bs.add_blend_point(an, pt[0])
+
+	var loco_scale := AnimationNodeTimeScale.new()
+	var upper_anim := AnimationNodeAnimation.new()
+	var aim_clip := _resolve_anim_name("rifle_idle_aiming")
+	if aim_clip != "":
+		upper_anim.animation = aim_clip
+		var ares := _anim_player.get_animation(aim_clip)
+		if ares != null:
+			ares.loop_mode = Animation.LOOP_LINEAR
+
+	var upper_blend := AnimationNodeBlend2.new()
+	upper_blend.filter_enabled = true
+	var skel_rel := String(model_inst.get_path_to(_skeleton))
+	for ub in ["Spine_9", "Chest_8", "Neck_7", "Head_6", "ArmL_2", "ForeL_1", "HandL_0", "ArmR_5", "ForeR_4", "HandR_3"]:
+		if _skeleton.find_bone(ub) >= 0:
+			upper_blend.set_filter_path(NodePath(skel_rel + ":" + ub), true)
+
+	var crouch_anim := AnimationNodeAnimation.new()
+	var cr_clip := _resolve_anim_name("rifle_idle_crouching")
+	if cr_clip != "":
+		crouch_anim.animation = cr_clip
+		var cres := _anim_player.get_animation(cr_clip)
+		if cres != null:
+			cres.loop_mode = Animation.LOOP_LINEAR
+	var crouch_blend := AnimationNodeBlend2.new()
+
+	root.add_node("loco", bs, Vector2(-420, -40))
+	root.add_node("loco_scale", loco_scale, Vector2(-220, -40))
+	root.add_node("upper_aim", upper_anim, Vector2(-220, 140))
+	root.add_node("upper_blend", upper_blend, Vector2(-20, 20))
+	root.add_node("crouch_anim", crouch_anim, Vector2(-20, 200))
+	root.add_node("crouch_blend", crouch_blend, Vector2(180, 60))
+
+	root.connect_node("loco_scale", 0, "loco")
+	root.connect_node("upper_blend", 0, "loco_scale")
+	root.connect_node("upper_blend", 1, "upper_aim")
+	root.connect_node("crouch_blend", 0, "upper_blend")
+	root.connect_node("crouch_blend", 1, "crouch_anim")
+	root.connect_node("output", 0, "crouch_blend")
+
+	tree.tree_root = root
+	tree.active = true
+	_anim_tree = tree
+
+func _set_anim_tree_active(enabled: bool) -> void:
+	if _anim_tree != null and _anim_tree.active != enabled:
+		_anim_tree.active = enabled
 
 func _load_mixamo_fbx_animations(inst: Node3D) -> void:
 	if _anim_player == null:
@@ -380,11 +477,20 @@ func _process(delta: float) -> void:
 		_punch_timer = maxf(0.0, _punch_timer - delta)
 	if _brake_timer > 0.0:
 		_brake_timer = maxf(0.0, _brake_timer - delta)
+	if _grenade_anim_timer > 0.0:
+		_grenade_anim_timer = maxf(0.0, _grenade_anim_timer - delta)
+	if _vault_anim_timer > 0.0:
+		_vault_anim_timer = maxf(0.0, _vault_anim_timer - delta)
+	if _door_push_timer > 0.0:
+		_door_push_timer = maxf(0.0, _door_push_timer - delta)
+	if _stumble_timer > 0.0:
+		_stumble_timer = maxf(0.0, _stumble_timer - delta)
 	if not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null:
 		if _is_mixamo_rig and _mixamo_anim_cache.is_empty():
 			_update_procedural_mixamo_pose(delta)
+		_update_per_foot_ground_ik(delta)
 		if _model_root != null:
-			_model_root.position.y = -_landing_absorb * 0.22
+			_model_root.position.y = -_landing_absorb * 0.22 + _hip_ik_drop
 			_model_root.rotation_degrees.x = lerpf(_model_root.rotation_degrees.x, _slope_tilt.x, clampf(delta * 10.0, 0.0, 1.0))
 			_model_root.rotation_degrees.z = lerpf(_model_root.rotation_degrees.z, _slope_tilt.y, clampf(delta * 10.0, 0.0, 1.0))
 		_apply_upper_body_aim_offset()
@@ -537,6 +643,7 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 		global_position = driving_vehicle.get_driver_seat_world_pos()
 		rotation.y = (driving_vehicle as Node3D).rotation.y
 		velocity = Vector3.ZERO
+		_set_anim_tree_active(false)
 		_play_anim("rifle_idle_crouching", 0.16, true)
 		return
 
@@ -598,6 +705,7 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				if sp.intersect_ray(low_q) and not sp.intersect_ray(hi_q):
 					vault_boost = 1.28
 					velocity += wish_dir * 3.8
+					_vault_anim_timer = 0.44
 			velocity.y = jump_velocity * vault_boost
 	_was_on_floor = is_on_floor()
 
@@ -810,10 +918,11 @@ func _try_interact_world() -> void:
 			if _contact_shadow != null:
 				_contact_shadow.visible = false
 			return
-	# 2. Otherwise toggle nearby house door
+	# 2. Otherwise toggle nearby house door (with physical Door-Push hand animation!)
 	for door in get_tree().get_nodes_in_group("house_doors"):
 		if (door as Node3D).global_position.distance_to(global_position) <= 2.9:
 			door.toggle_door()
+			_door_push_timer = 0.34
 			return
 
 func _exit_vehicle() -> void:
@@ -1146,6 +1255,7 @@ func _fire_rpg_rocket() -> void:
 
 func _throw_frag_grenade() -> void:
 	grenade_cooldown = 2.4
+	_grenade_anim_timer = 0.44
 	var root := get_tree().current_scene
 	if root == null:
 		return
@@ -1435,9 +1545,12 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	hit_flash_timer = 0.14
 	_update_hit_flash()
 
-	# GTA VI Live Directional Bullet Hit-Flinch (jolts the exact struck shoulder/head/torso while alive!)
+	# GTA VI Live Directional Bullet Hit-Flinch + Explosion Shockwave Stumble!
 	if hp > 0.0 and not is_crippled and amount >= 5.0 and weapon != "Fire" and weapon != "Bleed Out":
 		_trigger_directional_flinch(hit_pos)
+		if weapon == "RPG" or weapon == "Grenade" or weapon == "LPG" or weapon == "C4" or weapon == "Explosion" or weapon == "Jeepney":
+			_stumble_timer = 0.58
+			_stumble_dir = -1.0 if randf() < 0.5 else 1.0
 
 	# Permanent ground blood splatter decal on every bullet / melee / blast hit (persists until end of match!)
 	if _gore != null and amount >= 6.0 and weapon != "Fire" and weapon != "Bleed Out":
@@ -1462,6 +1575,7 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	if hp <= 0.0:
 		stop_ladder_climb()
 		exit_cover()
+		_set_anim_tree_active(false)
 		var was_crippled := is_crippled
 		is_crippled = false
 		if was_crippled and _model_root != null:
@@ -1709,6 +1823,7 @@ func _update_cover_state(cmd: InputCommand, delta: float) -> bool:
 	_cover_lean_offset = _cover_lean_offset.lerp(target_lean, clampf(delta * 12.0, 0.0, 1.0))
 
 	if is_peeking_cover:
+		_set_anim_tree_active(false)
 		rotation.y = lerp_angle(rotation.y, _aim_yaw, clampf(16.0 * delta, 0.0, 1.0))
 		if absf(slide_input) > 0.15:
 			_play_anim("rifle_run_right" if slide_input > 0.0 else "rifle_run_left", 0.12, true, 0.58)
@@ -1725,6 +1840,7 @@ func _update_cover_state(cmd: InputCommand, delta: float) -> bool:
 				WeaponSlot.FLAMETHROWER: _fire_flamethrower_stream()
 				WeaponSlot.GRAVITY_GUN: _fire_gravity_gun_launch()
 	else:
+		_set_anim_tree_active(false)
 		# Hunkered safely behind cover — animate real sideways shimmy when moving along the wall!
 		var wall_yaw := atan2(-cover_normal.x, -cover_normal.z)
 		rotation.y = lerp_angle(rotation.y, wall_yaw, clampf(12.0 * delta, 0.0, 1.0))
@@ -1757,6 +1873,7 @@ func start_ladder_climb(route: Dictionary) -> void:
 	var start_y := clampf(global_position.y, lbot.y, ltop.y - 0.35)
 	global_position = Vector3(lbot.x, start_y, lbot.z)
 	rotation.y = float(route.get("face_yaw", rotation.y))
+	_set_anim_tree_active(false)
 	if _anim_player != null:
 		_anim_player.stop()
 	if _weapon_models != null:
@@ -1918,6 +2035,7 @@ func _update_procedural_mixamo_pose(delta: float) -> void:
 func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
 	stop_ladder_climb()
 	exit_cover()
+	_set_anim_tree_active(false)
 	is_crippled = true
 	_cripple_time = 0.0
 	_cripple_bleed_decal_timer = 0.8
@@ -2200,6 +2318,80 @@ func _apply_upper_body_aim_offset() -> void:
 		var f_env := sin(clampf(_flinch_timer / maxf(0.01, _flinch_duration), 0.0, 1.0) * PI)
 		_add_bone_delta(_flinch_bone, _flinch_rot * f_env)
 
+	# 3. Interactive World & Combat Action Animations (Grenade Wind-Up, Barrier Vault, Door-Push, Shockwave Stumble!)
+	if _grenade_anim_timer > 0.0:
+		var gp := 1.0 - clampf(_grenade_anim_timer / 0.44, 0.0, 1.0)
+		if gp < 0.42:
+			var w := sin((gp / 0.42) * PI * 0.5)
+			_add_bone_delta("Chest_8", Vector3(-0.18 * w, -0.52 * w, 0.0))
+			_add_bone_delta("ArmR_5",  Vector3(-1.35 * w, -0.35 * w, 0.35 * w))
+			_add_bone_delta("ForeR_4", Vector3(0.85 * w, 0.0, 0.0))
+		else:
+			var f := sin(((gp - 0.42) / 0.58) * PI)
+			_add_bone_delta("Chest_8", Vector3(0.24 * f, 0.58 * f, 0.0))
+			_add_bone_delta("ArmR_5",  Vector3(0.55 * f, 0.35 * f, -0.25 * f))
+	if _vault_anim_timer > 0.0:
+		var vp := sin(clampf(_vault_anim_timer / 0.44, 0.0, 1.0) * PI)
+		_add_bone_delta("Spine_9",   Vector3(0.32 * vp, 0.0, 0.0))
+		_add_bone_delta("ArmL_2",    Vector3(-0.78 * vp, 0.20 * vp, -0.15 * vp))
+		_add_bone_delta("ThighL_12", Vector3(-0.72 * vp, 0.0, 0.0))
+		_add_bone_delta("ShinL_11",  Vector3(1.15 * vp, 0.0, 0.0))
+		_add_bone_delta("ThighR_15", Vector3(-0.58 * vp, 0.0, 0.0))
+		_add_bone_delta("ShinR_14",  Vector3(0.95 * vp, 0.0, 0.0))
+	if _door_push_timer > 0.0:
+		var dp := sin(clampf(_door_push_timer / 0.34, 0.0, 1.0) * PI)
+		_add_bone_delta("Chest_8", Vector3(0.14 * dp, -0.24 * dp, 0.0))
+		_add_bone_delta("ArmR_5",  Vector3(-0.88 * dp, 0.15 * dp, 0.0))
+		_add_bone_delta("ForeR_4", Vector3(-0.35 * dp, 0.0, 0.0))
+	if _stumble_timer > 0.0:
+		var st := clampf(_stumble_timer / 0.58, 0.0, 1.0)
+		var osc := sin((1.0 - st) * 14.0) * st
+		_add_bone_delta("Spine_9", Vector3(-0.26 * st, osc * 0.25, _stumble_dir * 0.28 * st))
+		_add_bone_delta("Chest_8", Vector3(-0.22 * st, -osc * 0.30, _stumble_dir * 0.22 * st))
+		_add_bone_delta("ArmL_2",  Vector3(-0.65 * st + osc * 0.45, 0.0, -0.55 * st))
+		_add_bone_delta("ArmR_5",  Vector3(-0.65 * st - osc * 0.45, 0.0, 0.55 * st))
+
+	# 4. Per-Foot Ground IK knee flexion on curbs, stairs & rubble slabs!
+	if _foot_l_lift > 0.02:
+		_add_bone_delta("ThighL_12", Vector3(-_foot_l_lift * 1.45, 0.0, 0.0))
+		_add_bone_delta("ShinL_11",  Vector3(_foot_l_lift * 2.35, 0.0, 0.0))
+	if _foot_r_lift > 0.02:
+		_add_bone_delta("ThighR_15", Vector3(-_foot_r_lift * 1.45, 0.0, 0.0))
+		_add_bone_delta("ShinR_14",  Vector3(_foot_r_lift * 2.35, 0.0, 0.0))
+
+func _update_per_foot_ground_ik(delta: float) -> void:
+	# Independent dual-foot raycast Ground IK + dynamic pelvis drop for curbs, stairs & collapsed rubble!
+	var h_spd := Vector2(velocity.x, velocity.z).length()
+	if not is_on_floor() or slide_timer > 0.0 or h_spd > 4.2 or _skeleton == null:
+		_hip_ik_drop = lerpf(_hip_ik_drop, 0.0, clampf(delta * 10.0, 0.0, 1.0))
+		_foot_l_lift = lerpf(_foot_l_lift, 0.0, clampf(delta * 12.0, 0.0, 1.0))
+		_foot_r_lift = lerpf(_foot_r_lift, 0.0, clampf(delta * 12.0, 0.0, 1.0))
+		return
+	var l_idx := _resolve_bone_idx("FootL_10")
+	var r_idx := _resolve_bone_idx("FootR_13")
+	if l_idx < 0 or r_idx < 0:
+		return
+	var space := get_world_3d().direct_space_state
+	var l_pos := _skeleton.global_transform * _skeleton.get_bone_global_pose(l_idx).origin
+	var r_pos := _skeleton.global_transform * _skeleton.get_bone_global_pose(r_idx).origin
+	var ql := PhysicsRayQueryParameters3D.create(Vector3(l_pos.x, global_position.y + 0.55, l_pos.z), Vector3(l_pos.x, global_position.y - 0.45, l_pos.z))
+	ql.collision_mask = 1
+	ql.exclude = [self]
+	var qr := PhysicsRayQueryParameters3D.create(Vector3(r_pos.x, global_position.y + 0.55, r_pos.z), Vector3(r_pos.x, global_position.y - 0.45, r_pos.z))
+	qr.collision_mask = 1
+	qr.exclude = [self]
+	var hl := space.intersect_ray(ql)
+	var hr := space.intersect_ray(qr)
+	var dl := clampf(float(hl.position.y) - global_position.y, -0.26, 0.34) if hl else 0.0
+	var dr := clampf(float(hr.position.y) - global_position.y, -0.26, 0.34) if hr else 0.0
+	var min_d := minf(dl, dr)
+	var target_drop := clampf(min_d, -0.24, 0.0)
+	var target_l := clampf(dl - target_drop, 0.0, 0.34)
+	var target_r := clampf(dr - target_drop, 0.0, 0.34)
+	_hip_ik_drop = lerpf(_hip_ik_drop, target_drop, clampf(delta * 12.0, 0.0, 1.0))
+	_foot_l_lift = lerpf(_foot_l_lift, target_l, clampf(delta * 14.0, 0.0, 1.0))
+	_foot_r_lift = lerpf(_foot_r_lift, target_r, clampf(delta * 14.0, 0.0, 1.0))
+
 func _add_bone_delta(bname: String, delta_euler: Vector3) -> void:
 	if _skeleton == null:
 		return
@@ -2216,11 +2408,32 @@ func _update_mocap_animation(cmd: InputCommand) -> void:
 	if _is_mixamo_rig and _mixamo_anim_cache.is_empty():
 		return
 	if not is_on_floor():
+		_set_anim_tree_active(false)
 		_play_anim("pistol_jump", 0.12, false)
 		return
 
 	var horiz := Vector3(velocity.x, 0.0, velocity.z)
 	var spd := horiz.length()
+
+	# Continuous 360-degree AnimationTree BlendSpace2D + Upper-Body Aim/Reload Mask + Crouch Blend!
+	if _anim_tree != null:
+		_set_anim_tree_active(true)
+		var local_v := global_transform.basis.inverse() * horiz
+		var norm_spd := clampf(spd / maxf(1.0, walk_speed), 0.0, 1.0)
+		var target_vec := Vector2.ZERO
+		if spd > 0.20:
+			var dir2 := Vector2(local_v.x, -local_v.z).normalized()
+			target_vec = dir2 * norm_spd
+		_loco_blend_vec = _loco_blend_vec.lerp(target_vec, 0.22)
+		_anim_tree.set("parameters/loco/blend_position", _loco_blend_vec)
+		_anim_tree.set("parameters/loco_scale/scale", clampf(spd / 4.4, 0.72, 1.38) if spd > 0.35 else 1.0)
+		var want_upper := 0.78 if (cmd.secondary_held or reload_timer > 0.0) else 0.0
+		_upper_aim_blend = lerpf(_upper_aim_blend, want_upper, 0.20)
+		_anim_tree.set("parameters/upper_blend/blend_amount", _upper_aim_blend)
+		var want_crouch := 1.0 if (cmd.crouch or slide_timer > 0.0) else 0.0
+		_crouch_blend = lerpf(_crouch_blend, want_crouch, 0.20)
+		_anim_tree.set("parameters/crouch_blend/blend_amount", _crouch_blend)
+		return
 	if spd < 0.45:
 		if reload_timer > 0.0:
 			var reload_clip := _find_exact_anim("reload")
