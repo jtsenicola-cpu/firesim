@@ -335,29 +335,25 @@ func _spawn_head_burst(world_pos: Vector3, dir: Vector3) -> void:
 				chunk.queue_free()
 		)
 
-static var _shared_blood_mat: StandardMaterial3D = null
+static var _splash_mats: Array[ShaderMaterial] = []
+static var _pool_mats: Array[ShaderMaterial] = []
+const BloodDecalShader := preload("res://shaders/blood_decal.gdshader")
 
-func _get_blood_decal_mat() -> StandardMaterial3D:
-	if _shared_blood_mat != null:
-		return _shared_blood_mat
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.34, 0.012, 0.012, 0.90)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.roughness = 0.10
-	mat.metallic = 0.12
-	var grad := GradientTexture2D.new()
-	grad.fill = GradientTexture2D.FILL_RADIAL
-	grad.fill_from = Vector2(0.5, 0.5)
-	grad.fill_to = Vector2(0.5, 0.02)
-	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 1))
-	g.add_point(0.58, Color(1, 1, 1, 0.94))
-	g.add_point(0.82, Color(1, 1, 1, 0.45))
-	g.set_color(1, Color(1, 1, 1, 0))
-	grad.gradient = g
-	mat.albedo_texture = grad
-	_shared_blood_mat = mat
-	return _shared_blood_mat
+func _get_blood_decal_mat(is_pool: bool = false) -> ShaderMaterial:
+	if _splash_mats.is_empty():
+		for i in range(6):
+			var sm := ShaderMaterial.new()
+			sm.shader = BloodDecalShader
+			sm.set_shader_parameter("seed", 1.3 + float(i) * 3.71)
+			sm.set_shader_parameter("is_pool", 0.0)
+			_splash_mats.append(sm)
+			var pm := ShaderMaterial.new()
+			pm.shader = BloodDecalShader
+			pm.set_shader_parameter("seed", 2.9 + float(i) * 4.13)
+			pm.set_shader_parameter("is_pool", 1.0)
+			_pool_mats.append(pm)
+	var arr: Array[ShaderMaterial] = _pool_mats if is_pool else _splash_mats
+	return arr[randi() % arr.size()]
 
 func _raycast_ground_y(world_pos: Vector3) -> float:
 	var root := get_tree().current_scene
@@ -368,66 +364,50 @@ func _raycast_ground_y(world_pos: Vector3) -> float:
 	q.collision_mask = 1
 	var hit := space.intersect_ray(q)
 	if hit:
-		return float(hit.position.y) + 0.028
-	return maxf(0.028, world_pos.y + 0.028)
+		return float(hit.position.y) + 0.024
+	return maxf(0.024, world_pos.y + 0.024)
 
 func spawn_hit_blood_splatter(world_pos: Vector3, shot_dir: Vector3 = Vector3.ZERO, heavy: bool = false) -> void:
-	# Permanent organic multi-drop blood spatter on the floor/street/roof until the end of the match!
+	# Permanent organic wet-blood splatter decal on the floor/street/roof until the end of the match!
 	var root := get_tree().current_scene
 	if root == null:
 		return
 	var gy := _raycast_ground_y(world_pos)
 	var push := Vector3(shot_dir.x, 0.0, shot_dir.z)
+	var yaw := randf_range(0.0, TAU)
 	if push.length_squared() > 0.01:
-		push = push.normalized() * randf_range(0.25, 0.95)
+		yaw = atan2(push.x, push.z)
+		push = push.normalized() * randf_range(0.25, 0.90)
 	var center := Vector3(world_pos.x + push.x, gy, world_pos.z + push.z)
 
-	var cluster := Node3D.new()
-	root.add_child(cluster)
-	cluster.global_position = center
-	var mat := _get_blood_decal_mat()
-	var drop_count := 4 if heavy else 2
-	for di in range(drop_count):
-		var drop := MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		var r := randf_range(0.32, 0.68) if di == 0 else randf_range(0.14, 0.34)
-		if heavy:
-			r *= 1.35
-		qm.size = Vector2(r * 2.0, r * 2.0 * randf_range(0.72, 1.28))
-		drop.mesh = qm
-		drop.material_override = mat
-		drop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var off := Vector3.ZERO if di == 0 else Vector3(randf_range(-0.48, 0.48), float(di) * 0.001, randf_range(-0.48, 0.48))
-		drop.position = off
-		drop.rotation_degrees = Vector3(-90.0, randf_range(0.0, 360.0), 0.0)
-		cluster.add_child(drop)
-	WorldSim.register_blood_decal(cluster)
+	var decal := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	var sz := randf_range(1.35, 2.05) if heavy else randf_range(0.85, 1.35)
+	qm.size = Vector2(sz, sz * randf_range(0.95, 1.30))
+	decal.mesh = qm
+	decal.material_override = _get_blood_decal_mat(false)
+	decal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(decal)
+	decal.global_position = center
+	decal.rotation = Vector3(-PI * 0.5, yaw, 0.0)
+	WorldSim.register_blood_decal(decal)
 
 func spawn_blood_pool(ground_pos: Vector3, radius: float = 1.25) -> void:
-	# Permanent expanding wet crimson pool (stays on the battlefield until match reset!)
+	# Permanent expanding glossy wet crimson blood pool (persists until match reset!)
 	var root := get_tree().current_scene
 	if root == null:
 		return
 	var gy := _raycast_ground_y(ground_pos)
-	var cluster := Node3D.new()
-	root.add_child(cluster)
-	cluster.global_position = Vector3(ground_pos.x, gy, ground_pos.z)
-	var mat := _get_blood_decal_mat()
-
-	# Main irregular pool + 2 satellite lobes for organic wet-blood silhouette
-	for i in range(3):
-		var pool := MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		var rad := radius if i == 0 else radius * randf_range(0.42, 0.65)
-		qm.size = Vector2(rad * 2.0, rad * 2.0 * randf_range(0.82, 1.18))
-		pool.mesh = qm
-		pool.material_override = mat
-		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		pool.position = Vector3.ZERO if i == 0 else Vector3(randf_range(-0.55, 0.55), float(i) * 0.001, randf_range(-0.55, 0.55))
-		pool.rotation_degrees = Vector3(-90.0, randf_range(0.0, 360.0), 0.0)
-		cluster.add_child(pool)
-
-	cluster.scale = Vector3(0.24, 1.0, 0.24)
-	var tw := cluster.create_tween()
-	tw.tween_property(cluster, "scale", Vector3.ONE, 1.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	WorldSim.register_blood_decal(cluster)
+	var pool := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(radius * 2.2, radius * 2.2)
+	pool.mesh = qm
+	pool.material_override = _get_blood_decal_mat(true)
+	pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(pool)
+	pool.global_position = Vector3(ground_pos.x, gy, ground_pos.z)
+	pool.rotation = Vector3(-PI * 0.5, randf_range(0.0, TAU), 0.0)
+	pool.scale = Vector3(0.22, 0.22, 1.0)
+	var tw := pool.create_tween()
+	tw.tween_property(pool, "scale", Vector3.ONE, 1.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	WorldSim.register_blood_decal(pool)

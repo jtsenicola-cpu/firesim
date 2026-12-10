@@ -200,17 +200,18 @@ func compute_command(delta: float) -> InputCommand:
 	if not melee_only and not _assigned_perch_route.is_empty():
 		var p_deck: Vector3 = _assigned_perch_route["deck"]
 		var p_entry: Vector3 = _assigned_perch_route["ramp_entry"]
+		var p_mid: Vector3 = _assigned_perch_route["ramp_mid"]
 		var p_top: Vector3 = _assigned_perch_route["ramp_top"]
 		if my_pos.y < p_deck.y - 0.75:
 			var entry_xz := Vector2(my_pos.x - p_entry.x, my_pos.z - p_entry.z).length()
 			var deck_xz := Vector2(my_pos.x - p_deck.x, my_pos.z - p_deck.z).length()
-			var mid_pt: Vector3 = _assigned_perch_route["ramp_mid"]
-			var ramp_xz := Vector2(my_pos.x - mid_pt.x, my_pos.z - mid_pt.z).length()
-			if _climbing_ramp and ramp_xz > 7.8 and entry_xz > 3.2:
+			var ramp_xz := Vector2(my_pos.x - p_mid.x, my_pos.z - p_mid.z).length()
+			if _climbing_ramp and ramp_xz > 8.2 and entry_xz > 3.5:
 				_climbing_ramp = false
-			if _climbing_ramp or entry_xz < 2.8 or (my_pos.y > 0.55 and ramp_xz < 6.8):
+			# ONLY start climbing from the actual ramp entry (never from jumping near the side!)
+			if _climbing_ramp or entry_xz < 2.8:
 				_climbing_ramp = true
-				var climb_target := p_top if Vector2(my_pos.x - p_top.x, my_pos.z - p_top.z).length() > 1.4 else p_deck
+				var climb_target := p_mid if my_pos.y < p_mid.y - 0.3 else (p_top if Vector2(my_pos.x - p_top.x, my_pos.z - p_top.z).length() > 1.4 else p_deck)
 				var cdir := climb_target - my_pos
 				cdir.y = 0.0
 				if cdir.length_squared() > 0.04:
@@ -219,9 +220,10 @@ func compute_command(delta: float) -> InputCommand:
 					cmd.move_dir = Vector2(0.0, -1.0)
 					cmd.sprint = true
 				return cmd
-			# Commit to reaching the ramp base when close to the tower instead of crouching underneath it!
-			if deck_xz < 26.0:
-				_set_goal(p_entry)
+			# Commit to reaching the ramp base when close to the tower (only update NavMesh target if changed!)
+			if deck_xz < 28.0:
+				if not _has_move_goal or _move_goal.distance_to(p_entry) > 1.0:
+					_set_goal(p_entry)
 				var next_e: Vector3 = _nav_agent.get_next_path_position()
 				var ev: Vector3 = next_e - my_pos
 				ev.y = 0.0

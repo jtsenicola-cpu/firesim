@@ -1186,6 +1186,10 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	tower.add_child(ramp)
 	# Flush ground entry landing pad so NavMesh connects 100% cleanly from terrain to ramp!
 	_add_static_box_mat(tower, Vector3(0.0, 0.08, -12.6), Vector3(3.0, 0.16, 2.2), deck_mat)
+	# Solid timber/concrete support blocks underneath the ramp so NOBODY can walk or get trapped under the ramp!
+	_add_static_box_mat(tower, Vector3(0.0, 1.55, -3.4), Vector3(2.45, 3.10, 2.9), bunker_base_mat)
+	_add_static_box_mat(tower, Vector3(0.0, 0.95, -6.4), Vector3(2.45, 1.90, 3.2), bunker_base_mat)
+	_add_static_box_mat(tower, Vector3(0.0, 0.42, -9.4), Vector3(2.45, 0.84, 3.0), bunker_base_mat)
 
 	# Handcrafted watchtower architectural details: ramp handrails, non-slip wooden cleats, X-bracing & sandbags!
 	var dark_wood := Color(0.32, 0.22, 0.14)
