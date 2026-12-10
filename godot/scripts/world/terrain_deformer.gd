@@ -4,8 +4,8 @@ extends StaticBody3D
 ## Uses a subdivided ArrayMesh + live HeightMapShape3D collision covering the entire Barangay arena
 ## (grass, sidewalks, and asphalt boulevard baked into vertex colors so blasts carve straight through the road!).
 
-const GRID_RES: int = 96 ## 96x96 cells (~2.08m spacing over 200m expanded Barangay village!)
-const WORLD_SIZE: float = 200.0
+const GRID_RES: int = 112 ## 112x112 cells (~3.0m spacing over 340m Barangay town!)
+const WORLD_SIZE: float = 340.0
 const HALF_SIZE: float = WORLD_SIZE * 0.5
 const MAX_CRATER_DEPTH: float = -2.4
 
@@ -50,28 +50,33 @@ func _init_grid() -> void:
 			var col := grass_col
 			var grain := 0.94 + 0.12 * sin(wx * 1.7 + wz * 2.3) * cos(wx * 0.9 - wz * 1.4)
 
-			# Bake intersecting Barangay road network:
-			# 1) Main East-West Barangay Boulevard (z: 3.6..11.4, x: -82..82)
-			# 2) North-South Cross Avenue (x: -3.9..3.9, z: -58..58)
-			var on_ew_road := (wz >= 3.6 and wz <= 11.4 and absf(wx) <= 82.0)
-			var on_ns_road := (wx >= -3.9 and wx <= 3.9 and absf(wz) <= 58.0)
-			var on_ew_walk := ((wz >= 2.1 and wz < 3.6) or (wz > 11.4 and wz <= 12.9)) and absf(wx) <= 82.0
-			var on_ns_walk := ((wx >= -5.4 and wx < -3.9) or (wx > 3.9 and wx <= 5.4)) and absf(wz) <= 58.0
+			# Bake full multi-block Barangay Town road network:
+			# 1) Main East-West Barangay Boulevard (z: 4.5..14.5, x: -140..140)
+			# 2) North Market Street (z: -56..-48, x: -120..120)
+			# 3) Central Cross Avenue (x: -5.0..5.0, z: -115..115)
+			# 4) West & East Side Avenues (x: -72..-64 & 64..72, z: -100..100)
+			var on_ew_main := (wz >= 4.5 and wz <= 14.5 and absf(wx) <= 140.0)
+			var on_ew_north := (wz >= -56.0 and wz <= -48.0 and absf(wx) <= 120.0)
+			var on_ns_center := (wx >= -5.0 and wx <= 5.0 and absf(wz) <= 115.0)
+			var on_ns_sides := ((wx >= -72.0 and wx <= -64.0) or (wx >= 64.0 and wx <= 72.0)) and absf(wz) <= 100.0
 
-			if on_ew_road or on_ns_road:
+			var on_walk_ew := ((wz >= 2.5 and wz < 4.5) or (wz > 14.5 and wz <= 16.5)) and absf(wx) <= 140.0
+			var on_walk_ns := ((wx >= -6.8 and wx < -5.0) or (wx > 5.0 and wx <= 6.8)) and absf(wz) <= 115.0
+
+			if on_ew_main or on_ew_north or on_ns_center or on_ns_sides:
 				h = 0.02
 				col = asphalt_col * (0.92 + 0.10 * grain)
-			elif on_ew_walk or on_ns_walk:
+			elif on_walk_ew or on_walk_ns:
 				h = 0.09
 				col = sidewalk_col * (0.95 + 0.08 * grain)
 			else:
 				col = grass_col * grain
-				# Gentle natural tropical valley hills around the outer perimeter (r > 66m)
-				var edge_dist := maxf(absf(wx), absf(wz)) - 66.0
+				# Gentle natural tropical valley hills around the outer town perimeter (r > 124m)
+				var edge_dist := maxf(absf(wx), absf(wz)) - 124.0
 				if edge_dist > 0.0:
-					var t_hill := clampf(edge_dist / 32.0, 0.0, 1.0)
-					h = t_hill * t_hill * (2.6 + 1.4 * sin(wx * 0.08) * cos(wz * 0.08))
-					col = grass_col.darkened(t_hill * 0.14) * grain
+					var t_hill := clampf(edge_dist / 44.0, 0.0, 1.0)
+					h = t_hill * t_hill * (4.5 + 2.2 * sin(wx * 0.05) * cos(wz * 0.05))
+					col = grass_col.darkened(t_hill * 0.16) * grain
 
 			_heights[idx] = h
 			_base_heights[idx] = h

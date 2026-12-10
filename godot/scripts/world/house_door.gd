@@ -10,7 +10,7 @@ var _pivot: Node3D = null
 func _ready() -> void:
 	add_to_group("house_doors")
 	_pivot = Node3D.new()
-	_pivot.position = Vector3(-0.58, 0.0, 0.0)
+	_pivot.position = Vector3(-0.87, 0.0, 0.0)
 	add_child(_pivot)
 
 	var body := StaticBody3D.new()
@@ -18,9 +18,9 @@ func _ready() -> void:
 	body.collision_mask = 0 # Visual/raycast door; NavMesh paths smoothly through the open frame
 	var mesh := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(1.16, 2.25, 0.08)
+	box.size = Vector3(1.74, 3.38, 0.10)
 	mesh.mesh = box
-	mesh.position = Vector3(0.58, 1.125, 0.0)
+	mesh.position = Vector3(0.87, 1.69, 0.0)
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = Color(0.24, 0.16, 0.12)
 	mat.roughness = 0.62
@@ -30,9 +30,9 @@ func _ready() -> void:
 	# Brass door handle
 	var handle := MeshInstance3D.new()
 	var hbox := BoxMesh.new()
-	hbox.size = Vector3(0.14, 0.04, 0.16)
+	hbox.size = Vector3(0.18, 0.05, 0.20)
 	handle.mesh = hbox
-	handle.position = Vector3(1.02, 1.05, 0.0)
+	handle.position = Vector3(1.52, 1.48, 0.0)
 	var hmat := StandardMaterial3D.new()
 	hmat.albedo_color = Color(0.85, 0.68, 0.25)
 	hmat.metallic = 0.85
