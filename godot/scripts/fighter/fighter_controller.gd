@@ -1747,9 +1747,14 @@ func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l
 	if _weapon_models != null:
 		_weapon_models.set_weapon_slot(0)
 	if _body_collider != null:
+		var cap := _body_collider.shape as CapsuleShape3D
+		if cap != null:
+			cap.height = 0.72
 		_body_collider.position = Vector3(0.0, 0.36, 0.0)
+	if _contact_shadow != null:
+		_contact_shadow.visible = false
 	if _model_root != null:
-		_model_root.position = Vector3(0.0, 0.24, 0.0)
+		_model_root.position = Vector3(0.0, 0.14, 0.0)
 		_model_root.rotation_degrees = Vector3(-84.0, 0.0, 0.0)
 
 func _update_crippled_flailing(delta: float) -> void:
@@ -1772,7 +1777,7 @@ func _update_crippled_flailing(delta: float) -> void:
 	var side_bias := -18.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 18.0
 	if _model_root != null:
 		var writhe_roll := side_bias + sin(t * 3.8) * 11.0 + sin(t * 8.2) * 3.0
-		_model_root.position = Vector3(sin(t * 2.6) * 0.05, 0.22, cos(t * 2.2) * 0.04)
+		_model_root.position = Vector3(sin(t * 2.6) * 0.05, 0.14, cos(t * 2.2) * 0.04)
 		_model_root.rotation_degrees = Vector3(-84.0 + heave * 5.0, 0.0, writhe_roll)
 
 	if _skeleton != null:
@@ -1859,6 +1864,9 @@ func _respawn() -> void:
 	if _skeleton != null:
 		_skeleton.reset_bone_poses()
 	if _body_collider != null:
+		var cap := _body_collider.shape as CapsuleShape3D
+		if cap != null:
+			cap.height = 1.76
 		_body_collider.position = Vector3(0.0, 0.88, 0.0)
 		_body_collider.disabled = false
 	if _contact_shadow != null:
