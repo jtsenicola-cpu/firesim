@@ -92,6 +92,13 @@ var _multi_kill_timer: float = 0.0
 var _step_timer: float = 0.0
 var _cam_roll: float = 0.0
 var _upper_recoil: float = 0.0
+var _gta_time: float = 0.0
+var _gta_bank: float = 0.0
+var _gta_lean: float = 0.0
+var _prev_body_yaw: float = 0.0
+var _was_on_floor: bool = true
+var _air_fall_speed: float = 0.0
+var _landing_absorb: float = 0.0
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
@@ -310,7 +317,12 @@ func _process(delta: float) -> void:
 		is_hovering_enemy = false
 	if _upper_recoil > 0.001:
 		_upper_recoil = lerpf(_upper_recoil, 0.0, clampf(delta * 14.0, 0.0, 1.0))
+	_gta_time += delta
+	if _landing_absorb > 0.001:
+		_landing_absorb = lerpf(_landing_absorb, 0.0, clampf(delta * 8.5, 0.0, 1.0))
 	if not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null:
+		if _model_root != null:
+			_model_root.position.y = -_landing_absorb * 0.22
 		_apply_upper_body_aim_offset()
 	if _gore != null:
 		_gore.apply_severed_scales()
@@ -491,26 +503,39 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 			velocity.x *= 1.15
 			velocity.z *= 1.15
 	else:
+		# GTA V/VI Weighted Momentum: deliberate start acceleration & natural plant-and-stop braking!
 		var target_speed := crouch_speed if cmd.crouch else (sprint_speed if cmd.sprint else walk_speed)
-		var accel := 12.0 if is_on_floor() else 4.0
+		var is_braking := wish_dir.length_squared() < 0.01
+		var accel := (9.2 if is_braking else 7.2) if is_on_floor() else 3.2
 		velocity.x = lerpf(velocity.x, wish_dir.x * target_speed, clampf(accel * delta, 0.0, 1.0))
 		velocity.z = lerpf(velocity.z, wish_dir.z * target_speed, clampf(accel * delta, 0.0, 1.0))
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
-	elif cmd.jump_pressed:
-		# Dynamic Vault boost if jumping right into low cover/CHB barrier
-		var vault_boost := 1.0
-		if wish_dir.length_squared() > 0.1:
-			var sp := get_world_3d().direct_space_state
-			var low_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 0.65, 0), global_position + Vector3(0, 0.65, 0) + wish_dir * 1.15)
-			low_q.exclude = [self]
-			var hi_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 1.55, 0), global_position + Vector3(0, 1.55, 0) + wish_dir * 1.15)
-			hi_q.exclude = [self]
-			if sp.intersect_ray(low_q) and not sp.intersect_ray(hi_q):
-				vault_boost = 1.28
-				velocity += wish_dir * 3.8
-		velocity.y = jump_velocity * vault_boost
+		_air_fall_speed = maxf(_air_fall_speed, -velocity.y)
+	else:
+		if not _was_on_floor and _air_fall_speed > 4.2:
+			# GTA Heavy Landing Knee-Absorb + Camera Thump + Boot Impact SFX!
+			var impact := clampf((_air_fall_speed - 3.5) / 9.0, 0.25, 1.0)
+			_landing_absorb = maxf(_landing_absorb, impact)
+			if is_player:
+				_shake_trauma = minf(1.0, _shake_trauma + impact * 0.24)
+			SoundFX.play_3d("footstep", global_position + Vector3(0.0, 0.1, 0.0), -4.5 if is_player else -12.0, 0.12, 120)
+		_air_fall_speed = 0.0
+		if cmd.jump_pressed:
+			# Dynamic Vault boost if jumping right into low cover/CHB barrier
+			var vault_boost := 1.0
+			if wish_dir.length_squared() > 0.1:
+				var sp := get_world_3d().direct_space_state
+				var low_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 0.65, 0), global_position + Vector3(0, 0.65, 0) + wish_dir * 1.15)
+				low_q.exclude = [self]
+				var hi_q := PhysicsRayQueryParameters3D.create(global_position + Vector3(0, 1.55, 0), global_position + Vector3(0, 1.55, 0) + wish_dir * 1.15)
+				hi_q.exclude = [self]
+				if sp.intersect_ray(low_q) and not sp.intersect_ray(hi_q):
+					vault_boost = 1.28
+					velocity += wish_dir * 3.8
+			velocity.y = jump_velocity * vault_boost
+	_was_on_floor = is_on_floor()
 
 	# Shallow-water wading, flow current, fire extinguishing & waist-deep swimming buoyancy (ground + upper floors)!
 	var water_sample := WorldSim.sample_water_at(global_position.x, global_position.z, global_position.y)
@@ -527,11 +552,25 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 			if global_position.y < target_y:
 				velocity.y = maxf(velocity.y, (target_y - global_position.y) * 9.0)
 
-	# Rotate body smoothly toward aim direction (or travel direction when sprinting)
+	# GTA-style body rotation: faces travel direction smoothly when running freely,
+	# snaps crisply to crosshair aim when aiming (RMB) or firing (LMB)!
+	var combat_aiming := cmd.secondary_held or cmd.primary_held or cmd.primary_pressed or (attack_cooldown > 0.02)
 	var face_yaw := _aim_yaw
-	if not cmd.secondary_held and wish_dir.length_squared() > 0.04 and not is_player:
+	if not combat_aiming and wish_dir.length_squared() > 0.04:
 		face_yaw = atan2(-wish_dir.x, -wish_dir.z)
-	rotation.y = lerp_angle(rotation.y, face_yaw, clampf(12.0 * delta, 0.0, 1.0))
+	var turn_rate := 16.5 if combat_aiming else 7.8
+	var prev_y := rotation.y
+	rotation.y = lerp_angle(rotation.y, face_yaw, clampf(turn_rate * delta, 0.0, 1.0))
+
+	# Compute GTA corner turn-banking & sprint forward lean!
+	var yaw_vel := wrapf(rotation.y - prev_y, -PI, PI) / maxf(0.001, delta)
+	var h_spd := Vector2(velocity.x, velocity.z).length()
+	var spd_norm := clampf(h_spd / maxf(1.0, sprint_speed), 0.0, 1.0)
+	var target_bank := clampf(yaw_vel * 0.065 * spd_norm, -0.26, 0.26)
+	var target_lean := spd_norm * 0.14 if (not combat_aiming and not cmd.crouch) else 0.0
+	_gta_bank = lerpf(_gta_bank, target_bank, clampf(delta * 8.0, 0.0, 1.0))
+	_gta_lean = lerpf(_gta_lean, target_lean, clampf(delta * 7.0, 0.0, 1.0))
+	_prev_body_yaw = rotation.y
 
 	move_and_slide()
 
@@ -1879,30 +1918,47 @@ func _respawn() -> void:
 	_play_anim("rifle_idle", 0.15, true)
 
 func _apply_upper_body_aim_offset() -> void:
-	# Smooth AAA Upper-Body Vertical Aim-Offset + Cover Corner Lean + Firing Recoil Kickback!
+	# GTA V/VI Upper-Body Layering:
+	# - Corner sprint-banking & forward momentum lean
+	# - Natural over-the-shoulder Head-Look tracking toward camera aim yaw
+	# - Subtle organic idle breathing & landing knee-absorb torso dip
+	# - Vertical Aim-Offset + Cover Corner Lean + Firing Recoil Kickback
 	if _skeleton == null:
 		return
+	var h_spd := Vector2(velocity.x, velocity.z).length()
 	var pitch_rad := clampf(_aim_pitch, -0.72, 0.62)
-	var total_pitch := -pitch_rad - _upper_recoil
-	var cover_roll := 0.0
+	var total_pitch := -pitch_rad - _upper_recoil + _gta_lean + _landing_absorb * 0.24
+	var cover_roll := _gta_bank
+
+	# Subtle GTA idle breathing & relaxed weight-shift when standing still
+	var idle_breath := 0.0
+	var idle_sway := 0.0
+	if h_spd < 0.35 and not is_aiming_ads and not is_in_cover:
+		idle_breath = sin(_gta_time * 2.1) * 0.028
+		idle_sway = sin(_gta_time * 1.15) * 0.032
+		total_pitch += idle_breath
+		cover_roll += idle_sway
+
+	# Natural GTA over-the-shoulder Head-Look toward camera direction!
+	var head_look_yaw := clampf(wrapf(_aim_yaw - rotation.y, -PI, PI), -0.62, 0.62)
 	if is_in_cover:
 		if is_peeking_cover and cover_type == "high":
-			cover_roll = -0.32 * _cover_peek_side # Visibly lean upper torso out around the wall edge!
+			cover_roll = -0.32 * _cover_peek_side
 		elif not is_peeking_cover:
-			total_pitch = 0.24 # Tuck shoulder & head tightly against wall/low cover!
-	if absf(total_pitch) < 0.015 and absf(cover_roll) < 0.015:
-		return
+			total_pitch = 0.24
+			cover_roll = 0.0
+
 	var weights := [
-		["Spine_9", 0.22, 0.45],
-		["Chest_8", 0.38, 0.55],
-		["Neck_7",  0.20, 0.0],
-		["Head_6",  0.20, 0.0],
+		["Spine_9", 0.22, 0.45, 0.0],
+		["Chest_8", 0.38, 0.55, 0.12],
+		["Neck_7",  0.20, 0.0,  0.42],
+		["Head_6",  0.20, 0.0,  0.46],
 	]
 	for w in weights:
 		var bidx := _skeleton.find_bone(String(w[0]))
 		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
 			var cur_q := _skeleton.get_bone_pose_rotation(bidx)
-			var add_q := Quaternion.from_euler(Vector3(total_pitch * float(w[1]), 0.0, cover_roll * float(w[2])))
+			var add_q := Quaternion.from_euler(Vector3(total_pitch * float(w[1]), head_look_yaw * float(w[3]), cover_roll * float(w[2])))
 			_skeleton.set_bone_pose_rotation(bidx, cur_q * add_q)
 
 func _update_mocap_animation(cmd: InputCommand) -> void:
@@ -1955,7 +2011,7 @@ func _update_mocap_animation(cmd: InputCommand) -> void:
 	else:
 		clip = "rifle_run_right" if right >= 0.0 else "rifle_run_left"
 
-	_play_anim(clip, 0.14, true, clampf(spd / 5.4, 0.72, 1.45))
+	_play_anim(clip, 0.24, true, clampf(spd / 4.6, 0.68, 1.38))
 
 func _play_anim(clip_name: String, blend: float = 0.16, loop: bool = true, speed_scale: float = 1.0) -> void:
 	if _anim_player == null:
