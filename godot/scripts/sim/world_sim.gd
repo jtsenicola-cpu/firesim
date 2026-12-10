@@ -12,7 +12,7 @@ signal wall_breached(world_pos: Vector3)
 signal explosion_occurred(world_pos: Vector3, radius: float)
 signal building_collapsed(house_id: int, floor_index: int)
 
-var mode: int = GameMode.DEATHMATCH
+var mode: int = GameMode.TDM
 var sandbox_ai_hostile: bool = false
 var kill_limit: int = 20
 var fighters: Array[Node] = []

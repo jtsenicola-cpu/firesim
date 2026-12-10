@@ -35,8 +35,8 @@ const BLDG_SCALE: float = 1.5
 var _bldg_scale: float = 1.0
 
 func _ready() -> void:
-	# Default to Deathmatch so player can test Rifle, RPG-7 wall breaches, Grenades & LPG tanks right away ([M] toggles Melee)
-	WorldSim.set_mode(WorldSim.GameMode.DEATHMATCH)
+	# Default to 5v5 Team Deathmatch with opposite-end bases & tactical squad roles!
+	WorldSim.set_mode(WorldSim.GameMode.TDM)
 	_setup_environment_and_sun()
 	_setup_nav_region_and_world()
 	_setup_disasters_and_vehicles()
@@ -395,11 +395,13 @@ func _setup_nav_region_and_world() -> void:
 
 	# 18 Scattered Weapon Pickups across the 340m town (everyone spawns with Fists only!)
 	var loot_table := [
-		# Near West Blue Base & East Red Base (quick initial rifles!)
+		# Near West Blue Base & East Red Base (quick initial rifles, RPGs & base Snipers!)
 		{ "pos": Vector3(-102.0, 0.1, 12.0), "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-98.0, 0.1, 4.2),   "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
 		{ "pos": Vector3(-90.0, 0.1, 6.0),   "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
 		{ "pos": Vector3(-84.0, 0.1, 14.5),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
 		{ "pos": Vector3(102.0, 0.1, 12.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(98.0, 0.1, 4.2),    "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
 		{ "pos": Vector3(90.0, 0.1, 6.0),    "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
 		{ "pos": Vector3(84.0, 0.1, 14.5),   "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
 		# Central Boulevard, Stores, Alleys & Civic Plaza
@@ -958,7 +960,7 @@ func _build_bungalow_villa(origin: Vector3, wall_col: Color, roof_col: Color, id
 	_add_destructible_slab(villa, Vector3(3.65, h - 0.04, -0.6), Vector3(3.1, 0.20, 6.0), roof_col.darkened(0.12), idx, 0, true)
 
 func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
-	# Elevated 5.4m Barangay Sniper Watchtower with walkable NavMesh ramp, parapet cover & Sniper Rifle pickup!
+	# Elevated 4.2m Barangay Sniper Watchtower with wide, seamless 21-deg NavMesh ramp, parapet cover & Sniper Rifle!
 	var tower := Node3D.new()
 	tower.position = origin
 	tower.rotation_degrees.y = yaw_deg
@@ -966,20 +968,20 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 
 	var wood_mat := PBRMaterials.make_concrete(Color(0.46, 0.34, 0.22))
 	var deck_mat := PBRMaterials.make_concrete(Color(0.54, 0.44, 0.32))
-	var plat_h := 5.2
+	var plat_h := 4.2
 	# 4 corner timber/steel support posts
-	for px in [-1.8, 1.8]:
-		for pz in [-1.8, 1.8]:
+	for px in [-2.0, 2.0]:
+		for pz in [-2.0, 2.0]:
 			_add_static_box_mat(tower, Vector3(px, plat_h * 0.5, pz), Vector3(0.28, plat_h, 0.28), wood_mat)
-	# Elevated sniper deck
-	_add_static_box_mat(tower, Vector3(0.0, plat_h, 0.0), Vector3(4.0, 0.24, 4.0), deck_mat)
-	# Walkable gentle sloped ramp (26 deg — AI climbs straight up onto the perch!)
+	# Wide elevated sniper deck (4.4m x 4.4m — plenty of NavMesh margin for AI snipers!)
+	_add_static_box_mat(tower, Vector3(0.0, plat_h, 0.0), Vector3(4.4, 0.28, 4.4), deck_mat)
+	# Wide 2.6m gentle 21-deg ramp with seamless overlap into deck & ground landing pad!
 	var ramp := StaticBody3D.new()
-	ramp.position = Vector3(0.0, plat_h * 0.5 - 0.1, -6.4)
-	ramp.rotation_degrees.x = -26.0
+	ramp.position = Vector3(0.0, plat_h * 0.5, -6.9)
+	ramp.rotation_degrees.x = -21.0
 	var rm := MeshInstance3D.new()
 	var rb := BoxMesh.new()
-	rb.size = Vector3(1.85, 0.20, 11.4)
+	rb.size = Vector3(2.6, 0.24, 12.2)
 	rm.mesh = rb
 	rm.material_override = deck_mat
 	ramp.add_child(rm)
@@ -989,17 +991,19 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	rc.shape = rs
 	ramp.add_child(rc)
 	tower.add_child(ramp)
+	# Flush ground entry landing pad so NavMesh connects 100% cleanly from terrain to ramp!
+	_add_static_box_mat(tower, Vector3(0.0, 0.08, -12.6), Vector3(3.0, 0.16, 2.2), deck_mat)
 
 	# Destructible chest-high CHB/sandbag sniper parapet walls on front, left & right sides!
-	_add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 1.88), Vector3(3.8, 1.08, 0.22), Color(0.58, 0.54, 0.46))
-	_add_destructible_wall(tower, Vector3(-1.88, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 3.8), Color(0.58, 0.54, 0.46))
-	_add_destructible_wall(tower, Vector3(1.88, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 3.8), Color(0.58, 0.54, 0.46))
+	_add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 2.05), Vector3(4.2, 1.08, 0.22), Color(0.58, 0.54, 0.46))
+	_add_destructible_wall(tower, Vector3(-2.05, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 4.2), Color(0.58, 0.54, 0.46))
+	_add_destructible_wall(tower, Vector3(2.05, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 4.2), Color(0.58, 0.54, 0.46))
 	# Lightweight corrugated roof canopy above the sniper nest
-	_add_visual_box(tower, Vector3(-1.8, plat_h + 1.6, 1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
-	_add_visual_box(tower, Vector3(1.8, plat_h + 1.6, 1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
-	_add_visual_box(tower, Vector3(-1.8, plat_h + 1.6, -1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
-	_add_visual_box(tower, Vector3(1.8, plat_h + 1.6, -1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
-	_add_visual_box(tower, Vector3(0.0, plat_h + 3.15, 0.0), Vector3(4.5, 0.16, 4.5), Color(0.28, 0.38, 0.32), 0.72)
+	_add_visual_box(tower, Vector3(-2.0, plat_h + 1.6, 2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(2.0, plat_h + 1.6, 2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(-2.0, plat_h + 1.6, -2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(2.0, plat_h + 1.6, -2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(0.0, plat_h + 3.15, 0.0), Vector3(4.9, 0.16, 4.9), Color(0.28, 0.38, 0.32), 0.72)
 
 	# Guaranteed Sniper Rifle pickup right on the elevated perch!
 	var sniper_wp: Area3D = WeaponPickupScript.new()
@@ -1181,33 +1185,34 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 	return mesh
 
 func _spawn_fighters() -> void:
-	# 10 Fighters (5v5 Squads in TDM: 5 Blue Allies [team 0] vs 5 Red Enemies [team 1]!)
+	# 10 Fighters (5v5 Default TDM): Opposite-End Bases + 5 Distinct Tactical Roles per Squad!
 	var configs := [
-		# BLUE SQUAD (Team 0)
-		{ "name": "Vanguard (You)", "player": true,  "team": 0, "pos": Vector3(0.0, 0.2, 14.2),     "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Apex",           "player": false, "team": 0, "pos": Vector3(-10.5, 0.2, 13.5),   "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Nova",           "player": false, "team": 0, "pos": Vector3(-24.0, 0.2, 13.5),   "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Ghost",          "player": false, "team": 0, "pos": Vector3(-36.0, 0.2, 18.0),   "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Echo",           "player": false, "team": 0, "pos": Vector3(11.5, 0.2, 14.5),    "col": Color(0.16, 0.68, 1.0) },
-		# RED SQUAD (Team 1 — Red Uniforms in TDM!)
-		{ "name": "Viper",          "player": false, "team": 1, "pos": Vector3(-4.0, 0.2, 1.5),     "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Blaze",          "player": false, "team": 1, "pos": Vector3(6.5, 0.2, 2.5),      "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Titan",          "player": false, "team": 1, "pos": Vector3(22.0, 0.2, 5.5),     "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Reaper",         "player": false, "team": 1, "pos": Vector3(-16.0, 0.2, -14.0),  "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Havoc",          "player": false, "team": 1, "pos": Vector3(16.0, 0.2, -14.0),   "col": Color(0.96, 0.22, 0.22) },
+		# BLUE SQUAD (Team 0 — West End Base)
+		{ "name": "Vanguard (You)", "player": true,  "team": 0, "role": "assault",     "pos": Vector3(-112.0, 0.2, 9.5),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Apex",           "player": false, "team": 0, "role": "north_flank", "pos": Vector3(-108.0, 0.2, 5.2),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Nova",           "player": false, "team": 0, "role": "south_flank", "pos": Vector3(-108.0, 0.2, 13.8), "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Ghost",          "player": false, "team": 0, "role": "sniper",      "pos": Vector3(-113.0, 0.2, 4.5),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Echo",           "player": false, "team": 0, "role": "demo",        "pos": Vector3(-113.0, 0.2, 14.5), "col": Color(0.16, 0.68, 1.0) },
+		# RED SQUAD (Team 1 — East End Base, Red Uniforms!)
+		{ "name": "Viper",          "player": false, "team": 1, "role": "assault",     "pos": Vector3(112.0, 0.2, 9.5),   "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Blaze",          "player": false, "team": 1, "role": "north_flank", "pos": Vector3(108.0, 0.2, 5.2),   "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Titan",          "player": false, "team": 1, "role": "south_flank", "pos": Vector3(108.0, 0.2, 13.8),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Reaper",         "player": false, "team": 1, "role": "sniper",      "pos": Vector3(113.0, 0.2, 4.5),   "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Havoc",          "player": false, "team": 1, "role": "demo",        "pos": Vector3(113.0, 0.2, 14.5),  "col": Color(0.96, 0.22, 0.22) },
 	]
 	for cfg in configs:
 		var f := FighterController.new()
 		f.fighter_name = cfg.name
 		f.is_player = cfg.player
 		f.team_id = int(cfg.team)
+		f.ai_role = String(cfg.role)
 		f.accent_color = cfg.col
 		f.position = cfg.pos
 		add_child(f)
 		if cfg.player:
 			_player = f
 			_player.weapon_picked_up.connect(func(wlabel: String) -> void:
-				_on_disaster_status("EQUIPPED %s! (Press [1]-[7] to switch)" % wlabel.to_upper())
+				_on_disaster_status("EQUIPPED %s! (Max 2 weapons — [1]-[7] to switch)" % wlabel.to_upper())
 			)
 
 func _setup_hud() -> void:

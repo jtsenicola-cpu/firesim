@@ -6,6 +6,7 @@ extends CharacterBody3D
 @export var fighter_name: String = "Vanguard"
 @export var is_player: bool = false
 @export var team_id: int = 0 ## 0 = Blue Squad (Allies), 1 = Red Squad (Enemies)
+@export var ai_role: String = "assault" ## assault | north_flank | south_flank | sniper | demo
 @export var accent_color: Color = Color(0.98, 0.80, 0.08)
 @export var max_hp: float = 100.0
 @export var walk_speed: float = 5.2
@@ -48,8 +49,11 @@ var driving_vehicle: Node = null
 var _grav_held_body: RigidBody3D = null
 var grapple_cooldown: float = 0.0
 var _death_handoff_token: int = 0
+const MAX_CARRIED_WEAPONS: int = 2
+
 var weapon_slot: int = WeaponSlot.FISTS
-var unlocked_weapons: Dictionary = { 0: true } ## Spawn with Fists ONLY; scavenge weapons across the map!
+var unlocked_weapons: Dictionary = { 0: true } ## Fists [0] always available + max 2 scavenged weapons!
+var carried_weapons: Array[int] = [] ## Ordered list of up to 2 scavenged WeaponSlot ints
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
 var _shake_trauma: float = 0.0
@@ -94,6 +98,10 @@ func _ready() -> void:
 		add_child(_ai_brain)
 	weapon_slot = WeaponSlot.FISTS
 	unlocked_weapons = { 0: true }
+	carried_weapons.clear()
+	if WorldSim.is_tdm():
+		_aim_yaw = -PI * 0.5 if team_id == 0 else PI * 0.5
+		rotation.y = _aim_yaw
 	_setup_team_ring()
 	WorldSim.mode_changed.connect(_on_world_mode_changed)
 	refresh_team_visuals()
@@ -478,8 +486,23 @@ func has_any_ranged_weapon() -> bool:
 	return false
 
 func grant_weapon(slot: int, label: String) -> bool:
-	if has_weapon(slot):
+	if slot == WeaponSlot.FISTS or has_weapon(slot):
 		return false
+	# Enforce max 2 carried weapons (Fists [1] is always free):
+	# - AI stops picking up once full (unless a Sniper role is swapping for a Sniper Rifle!)
+	# - Player swaps out their currently equipped weapon (or oldest carried weapon) seamlessly!
+	if carried_weapons.size() >= MAX_CARRIED_WEAPONS:
+		if not is_player:
+			if ai_role == "sniper" and slot == WeaponSlot.SNIPER:
+				var drop_s: int = carried_weapons.pop_front()
+				unlocked_weapons.erase(drop_s)
+			else:
+				return false
+		else:
+			var drop_slot: int = weapon_slot if (weapon_slot != WeaponSlot.FISTS and carried_weapons.has(weapon_slot)) else carried_weapons[0]
+			carried_weapons.erase(drop_slot)
+			unlocked_weapons.erase(drop_slot)
+	carried_weapons.append(slot)
 	unlocked_weapons[slot] = true
 	if not WorldSim.is_melee_only():
 		weapon_slot = slot
@@ -496,9 +519,9 @@ func get_inventory_hud_text() -> String:
 	if has_weapon(WeaponSlot.FLAMETHROWER): tags.append("[5] Flamer")
 	if has_weapon(WeaponSlot.GRAVITY_GUN): tags.append("[6] GravGun")
 	if has_weapon(WeaponSlot.SNIPER): tags.append("[7] Sniper")
-	if tags.size() == 1:
-		return "[1] Fists (Scavenge weapons around town!)"
-	return " | ".join(tags)
+	if carried_weapons.is_empty():
+		return "[1] Fists (0/2 Weapons — Scavenge around town!)"
+	return "%d/%d Weapons: %s" % [carried_weapons.size(), MAX_CARRIED_WEAPONS, " | ".join(tags)]
 
 func get_weapon_label() -> String:
 	if WorldSim.is_melee_only() or weapon_slot == WeaponSlot.FISTS:
@@ -1117,6 +1140,7 @@ func _respawn() -> void:
 	_time_since_damage = 10.0
 	spawn_protection = 1.5
 	unlocked_weapons = { 0: true }
+	carried_weapons.clear()
 	weapon_slot = WeaponSlot.FISTS
 	if _ragdoll != null:
 		_ragdoll.deactivate()
