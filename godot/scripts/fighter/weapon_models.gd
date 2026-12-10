@@ -34,20 +34,33 @@ var _bolt_racked: bool = false
 func setup(skeleton: Skeleton3D) -> void:
 	if skeleton == null:
 		return
-	var hand_idx := skeleton.find_bone("HandR_3")
-	if hand_idx < 0:
+	var target_hand := "mixamorig_RightHand"
+	if skeleton.find_bone(target_hand) < 0:
+		target_hand = "HandR_3"
+	if skeleton.find_bone(target_hand) < 0:
 		return
+	var is_mixamo := (target_hand == "mixamorig_RightHand")
 	name = "HeldWeaponAttachment"
-	bone_name = "HandR_3"
+	bone_name = target_hand
 	skeleton.add_child(self)
 
-	# Compensate for Sketchfab_model's 1.614x scale so weapons are exact real-world meters!
+	# Compensate for Sketchfab_model's 1.614x scale (or 1.0 for Mixamo Ch15!) so weapons are exact real-world meters!
 	var holder := Node3D.new()
 	holder.name = "WeaponHolder"
 	_holder = holder
 	var inv_s := 1.0 / maxf(0.1, skeleton.global_transform.basis.get_scale().x)
 	holder.scale = Vector3.ONE * clampf(inv_s, 0.52, 1.05)
-	# Orient weapon neatly into HandR_3's tactical grip aiming forward downrange in soldier.glb's rifle poses
+	if is_mixamo:
+		_slot_offsets = {
+			1: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
+			2: { "pos": Vector3(0.02, 0.10, 0.06), "rot": Vector3(-84.0, 0.0, -90.0) },
+			3: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
+			4: { "pos": Vector3(0.0, 0.08, 0.05),  "rot": Vector3(-86.0, 0.0, -90.0) },
+			5: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
+			6: { "pos": Vector3(0.0, 0.07, 0.09),  "rot": Vector3(-88.0, 0.0, -90.0) },
+		}
+		_base_pos = _slot_offsets[1]["pos"]
+		_base_rot_deg = _slot_offsets[1]["rot"]
 	holder.position = _base_pos
 	holder.rotation_degrees = _base_rot_deg
 	add_child(holder)

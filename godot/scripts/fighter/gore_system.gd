@@ -14,8 +14,17 @@ const LIMB_CHAINS := {
 	"leg_r": { "root": "ThighR_15", "parent": "Hips_16", "bones": ["ThighR_15", "ShinR_14", "FootR_13"], "len": 0.78, "rad": 0.085,"col": Color(0.20, 0.18, 0.15) },
 }
 
+const MIXAMO_LIMB_CHAINS := {
+	"head":  { "root": "mixamorig_Head",      "parent": "mixamorig_Neck",   "bones": ["mixamorig_Head", "mixamorig_HeadTop_End"],                          "len": 0.24, "rad": 0.11, "col": Color(0.55, 0.10, 0.08) },
+	"arm_l": { "root": "mixamorig_LeftArm",   "parent": "mixamorig_Spine2", "bones": ["mixamorig_LeftArm", "mixamorig_LeftForeArm", "mixamorig_LeftHand"], "len": 0.56, "rad": 0.065,"col": Color(0.24, 0.30, 0.18) },
+	"arm_r": { "root": "mixamorig_RightArm",  "parent": "mixamorig_Spine2", "bones": ["mixamorig_RightArm", "mixamorig_RightForeArm", "mixamorig_RightHand"], "len": 0.56, "rad": 0.065,"col": Color(0.24, 0.30, 0.18) },
+	"leg_l": { "root": "mixamorig_LeftUpLeg", "parent": "mixamorig_Hips",   "bones": ["mixamorig_LeftUpLeg", "mixamorig_LeftLeg", "mixamorig_LeftFoot"],   "len": 0.78, "rad": 0.085,"col": Color(0.20, 0.18, 0.15) },
+	"leg_r": { "root": "mixamorig_RightUpLeg","parent": "mixamorig_Hips",   "bones": ["mixamorig_RightUpLeg", "mixamorig_RightLeg", "mixamorig_RightFoot"],"len": 0.78, "rad": 0.085,"col": Color(0.20, 0.18, 0.15) },
+}
+
 var _skeleton: Skeleton3D = null
 var _ragdoll: Node = null
+var _active_chains: Dictionary = LIMB_CHAINS
 var severed_limbs: Dictionary = {} ## limb_key -> true
 var severed_bone_indices: Dictionary = {} ## bone_idx -> true
 var _stump_nodes: Array[Node] = []
@@ -23,6 +32,10 @@ var _stump_nodes: Array[Node] = []
 func setup(skeleton: Skeleton3D, ragdoll: Node) -> void:
 	_skeleton = skeleton
 	_ragdoll = ragdoll
+	if _skeleton != null and _skeleton.find_bone("mixamorig_Hips") >= 0:
+		_active_chains = MIXAMO_LIMB_CHAINS
+	else:
+		_active_chains = LIMB_CHAINS
 
 func is_limb_severed(limb_key: String) -> bool:
 	return bool(severed_limbs.get(limb_key, false))
@@ -37,10 +50,10 @@ func detect_limb_from_hit(hit_world_pos: Vector3, is_explosive: bool, is_lethal:
 	if hit_world_pos.is_finite():
 		var best_limb := ""
 		var best_dist := 0.52 if not is_explosive else 0.75
-		for lkey in LIMB_CHAINS.keys():
+		for lkey in _active_chains.keys():
 			if is_limb_severed(lkey):
 				continue
-			var spec: Dictionary = LIMB_CHAINS[lkey]
+			var spec: Dictionary = _active_chains[lkey]
 			for bname in spec["bones"]:
 				var bidx := _skeleton.find_bone(String(bname))
 				if bidx < 0:
@@ -64,9 +77,9 @@ func detect_limb_from_hit(hit_world_pos: Vector3, is_explosive: bool, is_lethal:
 	return ""
 
 func sever_limb(limb_key: String, impulse_dir: Vector3, body_origin: Vector3) -> void:
-	if _skeleton == null or not LIMB_CHAINS.has(limb_key) or is_limb_severed(limb_key):
+	if _skeleton == null or not _active_chains.has(limb_key) or is_limb_severed(limb_key):
 		return
-	var spec: Dictionary = LIMB_CHAINS[limb_key]
+	var spec: Dictionary = _active_chains[limb_key]
 	severed_limbs[limb_key] = true
 
 	var root_idx := _skeleton.find_bone(String(spec["root"]))

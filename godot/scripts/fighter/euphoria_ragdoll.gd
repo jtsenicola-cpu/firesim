@@ -23,7 +23,24 @@ const BONE_SPECS := [
 	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-6, -6, -8),     "hi": Vector3(100, 6, 8) },
 ]
 
+const MIXAMO_BONE_SPECS := [
+	{ "name": "mixamorig_Hips",          "child": "mixamorig_Spine",        "radius": 0.16, "len": 0.22, "mass": 18.0, "joint": "none" },
+	{ "name": "mixamorig_Spine",         "child": "mixamorig_Spine2",       "radius": 0.16, "len": 0.26, "mass": 14.0, "joint": "6dof", "lo": Vector3(-16, -6, -12),   "hi": Vector3(20, 6, 12) },
+	{ "name": "mixamorig_Spine2",        "child": "mixamorig_Neck",         "radius": 0.20, "len": 0.26, "mass": 18.0, "joint": "6dof", "lo": Vector3(-14, -6, -12),   "hi": Vector3(18, 6, 12) },
+	{ "name": "mixamorig_Neck",          "child": "mixamorig_Head",         "radius": 0.08, "len": 0.10, "mass": 2.8,  "joint": "6dof", "lo": Vector3(-22, -24, -16),  "hi": Vector3(24, 24, 16) },
+	{ "name": "mixamorig_Head",          "child": "",                       "radius": 0.12, "len": 0.22, "mass": 5.0,  "joint": "6dof", "lo": Vector3(-18, -20, -14),  "hi": Vector3(20, 20, 14) },
+	{ "name": "mixamorig_LeftArm",       "child": "mixamorig_LeftForeArm",  "radius": 0.075,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-95, -18, -95),  "hi": Vector3(95, 18, 95) },
+	{ "name": "mixamorig_LeftForeArm",   "child": "mixamorig_LeftHand",     "radius": 0.06, "len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-15, -8, -14),   "hi": Vector3(100, 8, 14) },
+	{ "name": "mixamorig_RightArm",      "child": "mixamorig_RightForeArm", "radius": 0.075,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-95, -18, -95),  "hi": Vector3(95, 18, 95) },
+	{ "name": "mixamorig_RightForeArm",  "child": "mixamorig_RightHand",    "radius": 0.06, "len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-15, -8, -14),   "hi": Vector3(100, 8, 14) },
+	{ "name": "mixamorig_LeftUpLeg",     "child": "mixamorig_LeftLeg",      "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -10, -26),  "hi": Vector3(32, 10, 22) },
+	{ "name": "mixamorig_LeftLeg",       "child": "mixamorig_LeftFoot",     "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-6, -6, -8),     "hi": Vector3(100, 6, 8) },
+	{ "name": "mixamorig_RightUpLeg",    "child": "mixamorig_RightLeg",     "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -10, -22),  "hi": Vector3(32, 10, 26) },
+	{ "name": "mixamorig_RightLeg",      "child": "mixamorig_RightFoot",    "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-6, -6, -8),     "hi": Vector3(100, 6, 8) },
+]
+
 var is_active: bool = false
+var _is_mixamo: bool = false
 var muscle_strength: float = 0.0
 var _skeleton: Skeleton3D = null
 var _simulator: PhysicalBoneSimulator3D = null
@@ -40,11 +57,13 @@ func setup(skeleton: Skeleton3D) -> bool:
 	if skeleton == null:
 		return false
 	_skeleton = skeleton
+	_is_mixamo = (_skeleton.find_bone("mixamorig_Hips") >= 0)
 	_simulator = PhysicalBoneSimulator3D.new()
 	_simulator.name = "EuphoriaBoneSimulator"
 	_skeleton.add_child(_simulator)
 
-	for spec in BONE_SPECS:
+	var active_specs: Array = MIXAMO_BONE_SPECS if _is_mixamo else BONE_SPECS
+	for spec in active_specs:
 		var bname: String = spec["name"]
 		var bone_idx := _skeleton.find_bone(bname)
 		if bone_idx < 0:
@@ -112,7 +131,7 @@ func setup(skeleton: Skeleton3D) -> bool:
 		_phys_bones[bname] = pb
 		_bone_indices.append(bone_idx)
 		_rest_positions[bone_idx] = _skeleton.get_bone_rest(bone_idx).origin
-		if bname == "Hips_16":
+		if bname == "Hips_16" or bname == "mixamorig_Hips":
 			_hips_idx = bone_idx
 
 	# CRITICAL FIX:
@@ -185,11 +204,13 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 			p.linear_velocity += coherent_vel
 		if closest_pb != null:
 			closest_pb.angular_velocity += recoil_axis * clampf(kick_speed * 0.85, 1.8, 4.2)
-		if _phys_bones.has("Chest_8"):
-			(_phys_bones["Chest_8"] as PhysicalBone3D).angular_velocity += recoil_axis * clampf(kick_speed * 0.55, 1.2, 2.8)
+		var chest_key := "mixamorig_Spine2" if _is_mixamo else "Chest_8"
+		if _phys_bones.has(chest_key):
+			(_phys_bones[chest_key] as PhysicalBone3D).angular_velocity += recoil_axis * clampf(kick_speed * 0.55, 1.2, 2.8)
 
 	# Subtle organic limb-relaxation angular velocity so arms & knees never freeze stiff
-	for limb_name in ["ArmL_2", "ArmR_5", "ForeL_1", "ForeR_4", "ShinL_11", "ShinR_14"]:
+	var relax_limbs: Array = ["mixamorig_LeftArm", "mixamorig_RightArm", "mixamorig_LeftForeArm", "mixamorig_RightForeArm", "mixamorig_LeftLeg", "mixamorig_RightLeg"] if _is_mixamo else ["ArmL_2", "ArmR_5", "ForeL_1", "ForeR_4", "ShinL_11", "ShinR_14"]
+	for limb_name in relax_limbs:
 		if _phys_bones.has(limb_name):
 			var lpb := _phys_bones[limb_name] as PhysicalBone3D
 			lpb.angular_velocity += Vector3(randf_range(-1.8, 1.8), randf_range(-1.4, 1.4), randf_range(-1.8, 1.8))
@@ -209,34 +230,32 @@ func _physics_process(delta: float) -> void:
 	# Smooth 0.95s neuromuscular consciousness decay: active bracing -> visible limp exhale on the ground!
 	muscle_strength = clampf(1.0 - (_elapsed / 0.95), 0.0, 1.0)
 
-	var hips_pb: PhysicalBone3D = _phys_bones.get("Hips_16", null)
+	var hips_pb: PhysicalBone3D = _phys_bones.get("mixamorig_Hips" if _is_mixamo else "Hips_16", null)
 	var hips_basis: Basis = hips_pb.global_transform.basis.orthonormalized() if hips_pb != null else Basis.IDENTITY
 	var hips_up: Vector3 = hips_basis.y
-	var hips_fwd: Vector3 = -hips_basis.z
 
 	# 1. TRUE EUPHORIA ACTIVE MUSCLE REACTIONS (pure rotational torque ONLY — zero linear bone stretching!)
 	if muscle_strength > 0.05:
 		var m := muscle_strength
-		# Head/Neck protective chin-tuck (pure angular rotation — keeps head tucked without stretching neck!)
-		var head_pb: PhysicalBone3D = _phys_bones.get("Head_6", null)
+		var head_pb: PhysicalBone3D = _phys_bones.get("mixamorig_Head" if _is_mixamo else "Head_6", null)
 		if head_pb != null:
 			head_pb.angular_velocity += hips_basis.x * (2.6 * m * delta)
-		# Chest/Spine subtle involuntary recoil curl around the wound
-		var chest_pb: PhysicalBone3D = _phys_bones.get("Chest_8", null)
+		var chest_pb: PhysicalBone3D = _phys_bones.get("mixamorig_Spine2" if _is_mixamo else "Chest_8", null)
 		if chest_pb != null:
 			chest_pb.angular_velocity += hips_basis.x * (2.0 * m * delta) + hips_up * (1.4 * _brace_side * m * delta)
-		# Protective arm-brace: shoulders & forearms curl organically toward chest/ground (pure torque!)
-		for arm_info in [["ArmL_2", -1.0], ["ArmR_5", 1.0]]:
+		var arm_pairs: Array = [["mixamorig_LeftArm", -1.0], ["mixamorig_RightArm", 1.0]] if _is_mixamo else [["ArmL_2", -1.0], ["ArmR_5", 1.0]]
+		for arm_info in arm_pairs:
 			var apb: PhysicalBone3D = _phys_bones.get(arm_info[0], null)
 			if apb != null:
 				var side: float = float(arm_info[1])
 				apb.angular_velocity += hips_basis.x * (2.4 * m * delta) + hips_up * (1.6 * side * m * delta)
-		for fore_name in ["ForeL_1", "ForeR_4"]:
+		var fore_names: Array = ["mixamorig_LeftForeArm", "mixamorig_RightForeArm"] if _is_mixamo else ["ForeL_1", "ForeR_4"]
+		for fore_name in fore_names:
 			var fpb: PhysicalBone3D = _phys_bones.get(fore_name, null)
 			if fpb != null:
 				fpb.angular_velocity += hips_basis.x * (3.2 * m * delta)
-		# Natural knee flexion so legs bend organically as the body crumples
-		for shin_name in ["ShinL_11", "ShinR_14"]:
+		var shin_names: Array = ["mixamorig_LeftLeg", "mixamorig_RightLeg"] if _is_mixamo else ["ShinL_11", "ShinR_14"]
+		for shin_name in shin_names:
 			var spb: PhysicalBone3D = _phys_bones.get(shin_name, null)
 			if spb != null:
 				spb.angular_velocity += hips_basis.x * (2.4 * m * delta)

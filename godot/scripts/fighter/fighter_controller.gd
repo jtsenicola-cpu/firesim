@@ -125,8 +125,12 @@ var _contact_shadow: MeshInstance3D = null
 var _weapon_models: Node = null
 var _last_visual_slot: int = -1
 var _skeleton: Skeleton3D = null
+var _is_mixamo_rig: bool = false
+var _mixamo_gait_phase: float = 0.0
 var _ragdoll: Node = null
 var _gore: Node = null
+static var _mixamo_anim_cache: Dictionary = {} ## clip_stem -> Animation (loaded once from res://assets/animations/*.fbx)
+static var _mixamo_cache_loaded: bool = false
 
 func _ready() -> void:
 	hp = max_hp
@@ -172,16 +176,23 @@ func _setup_soldier_model() -> void:
 	_model_root.name = "ModelRoot"
 	add_child(_model_root)
 
-	var packed: PackedScene = load("res://assets/models/soldier.glb")
+	# Prefer native Mixamo Ch15 character (fighter.fbx) for 1-to-1 Mixamo FBX animation support; fallback to soldier.glb!
+	var packed: PackedScene = load("res://assets/animations/fighter.fbx")
+	var using_fbx := (packed != null)
+	if packed == null:
+		packed = load("res://assets/models/soldier.glb")
 	if packed != null:
 		var inst: Node3D = packed.instantiate()
-		inst.rotation.y = model_yaw_offset
+		inst.rotation.y = (PI + model_yaw_offset) if using_fbx else model_yaw_offset
 		_model_root.add_child(inst)
 		_anim_player = _find_animation_player(inst)
+		if using_fbx:
+			_load_mixamo_fbx_animations(inst)
 		_strip_horizontal_root_motion(_anim_player)
 		_collect_meshes(inst)
 		_skeleton = _find_skeleton(inst)
 		if _skeleton != null:
+			_is_mixamo_rig = (_skeleton.find_bone("mixamorig_Hips") >= 0)
 			_ragdoll = EuphoriaRagdollScript.new()
 			_ragdoll.name = "EuphoriaRagdoll"
 			add_child(_ragdoll)
@@ -195,7 +206,7 @@ func _setup_soldier_model() -> void:
 			_weapon_models.set_weapon_slot(weapon_slot)
 			_last_visual_slot = weapon_slot
 	else:
-		# Clean fallback capsule if GLB is missing
+		# Clean fallback capsule if GLB/FBX is missing
 		var fallback := MeshInstance3D.new()
 		var cm := CapsuleMesh.new()
 		cm.radius = 0.34
@@ -207,6 +218,41 @@ func _setup_soldier_model() -> void:
 		fallback.material_override = mat
 		_model_root.add_child(fallback)
 		_meshes.append(fallback)
+
+func _load_mixamo_fbx_animations(inst: Node3D) -> void:
+	if _anim_player == null:
+		_anim_player = AnimationPlayer.new()
+		_anim_player.name = "AnimationPlayer"
+		inst.add_child(_anim_player)
+	if not _mixamo_cache_loaded:
+		_mixamo_cache_loaded = true
+		var dir := DirAccess.open("res://assets/animations")
+		if dir != null:
+			dir.list_dir_begin()
+			var fname := dir.get_next()
+			while fname != "":
+				if not dir.current_is_dir() and fname.to_lower().ends_with(".fbx") and fname.to_lower() != "fighter.fbx":
+					var p: PackedScene = load("res://assets/animations/" + fname)
+					if p != null:
+						var tmp := p.instantiate()
+						var tap := _find_animation_player(tmp)
+						if tap != null:
+							for aname in tap.get_animation_list():
+								var src := tap.get_animation(aname)
+								if src != null and src.get_track_count() > 4:
+									var stem := fname.get_basename().to_lower()
+									_mixamo_anim_cache[stem] = src.duplicate()
+									break
+						tmp.queue_free()
+				fname = dir.get_next()
+			dir.list_dir_end()
+	if not _mixamo_anim_cache.is_empty():
+		var lib := AnimationLibrary.new()
+		for stem in _mixamo_anim_cache.keys():
+			lib.add_animation(String(stem), (_mixamo_anim_cache[stem] as Animation).duplicate())
+		if _anim_player.has_animation_library("mixamo"):
+			_anim_player.remove_animation_library("mixamo")
+		_anim_player.add_animation_library("mixamo", lib)
 
 func _setup_contact_shadow() -> void:
 	# Grounded ambient contact shadow under boots (UE5 grounded feel)
@@ -335,6 +381,8 @@ func _process(delta: float) -> void:
 	if _brake_timer > 0.0:
 		_brake_timer = maxf(0.0, _brake_timer - delta)
 	if not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null:
+		if _is_mixamo_rig and _mixamo_anim_cache.is_empty():
+			_update_procedural_mixamo_pose(delta)
 		if _model_root != null:
 			_model_root.position.y = -_landing_absorb * 0.22
 			_model_root.rotation_degrees.x = lerpf(_model_root.rotation_degrees.x, _slope_tilt.x, clampf(delta * 10.0, 0.0, 1.0))
@@ -1796,16 +1844,78 @@ func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 		stop_ladder_climb()
 		global_position = lbot
 
+const BONE_TO_MIXAMO := {
+	"Hips_16":   "mixamorig_Hips",
+	"Spine_9":   "mixamorig_Spine",
+	"Chest_8":   "mixamorig_Spine2",
+	"Neck_7":    "mixamorig_Neck",
+	"Head_6":    "mixamorig_Head",
+	"ArmL_2":    "mixamorig_LeftArm",
+	"ForeL_1":   "mixamorig_LeftForeArm",
+	"HandL_0":   "mixamorig_LeftHand",
+	"ArmR_5":    "mixamorig_RightArm",
+	"ForeR_4":   "mixamorig_RightForeArm",
+	"HandR_3":   "mixamorig_RightHand",
+	"ThighL_12": "mixamorig_LeftUpLeg",
+	"ShinL_11":  "mixamorig_LeftLeg",
+	"FootL_10":  "mixamorig_LeftFoot",
+	"ThighR_15": "mixamorig_RightUpLeg",
+	"ShinR_14":  "mixamorig_RightLeg",
+	"FootR_13":  "mixamorig_RightFoot",
+}
+
+func _resolve_bone_idx(bname: String) -> int:
+	if _skeleton == null:
+		return -1
+	if _is_mixamo_rig and BONE_TO_MIXAMO.has(bname):
+		return _skeleton.find_bone(String(BONE_TO_MIXAMO[bname]))
+	return _skeleton.find_bone(bname)
+
 func _apply_rest_relative_poses(poses: Dictionary) -> void:
-	# Applies anatomical delta Euler rotations ON TOP OF each bone's true rest pose (prevents pretzel-flipped limbs!)
+	# Applies anatomical delta Euler rotations ON TOP OF each bone's true rest pose (works on both Mixamo & soldier.glb!)
 	if _skeleton == null:
 		return
 	for bname in poses.keys():
-		var bidx := _skeleton.find_bone(String(bname))
+		var bidx := _resolve_bone_idx(String(bname))
 		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
 			var rest_q := _skeleton.get_bone_rest(bidx).basis.get_rotation_quaternion()
 			var delta_v: Vector3 = poses[bname]
 			_skeleton.set_bone_pose_rotation(bidx, rest_q * Quaternion.from_euler(delta_v))
+
+func _update_procedural_mixamo_pose(delta: float) -> void:
+	# Clean natural GTA tactical ready stance & athletic walk/run/sprint gait for Mixamo Ch15
+	# whenever no external Mixamo locomotion FBX clips have been dropped into assets/animations/ yet!
+	if _skeleton == null:
+		return
+	if _anim_player != null and _anim_player.is_playing():
+		_anim_player.stop()
+	var h_spd := Vector2(velocity.x, velocity.z).length()
+	var spd_norm := clampf(h_spd / maxf(1.0, sprint_speed), 0.0, 1.0)
+	if h_spd > 0.35 and is_on_floor():
+		_mixamo_gait_phase += delta * lerpf(5.8, 11.2, spd_norm)
+	var s := sin(_mixamo_gait_phase) * spd_norm
+	var c := cos(_mixamo_gait_phase) * spd_norm
+	var crouching := (is_in_cover and cover_type == "low" and not is_peeking_cover) or (slide_timer > 0.0)
+	var has_gun := (weapon_slot != WeaponSlot.FISTS and not WorldSim.is_melee_only())
+
+	# Natural relaxed drop out of Mixamo T-pose into tactical ready stance!
+	# In Mixamo bone local space (Y along bone toward forearm, Z forward):
+	# LeftArm drops downward with +X / -Z, RightArm drops downward with +X / +Z!
+	var poses := {
+		"Spine_9":   Vector3(0.18 if crouching else 0.04, s * 0.08, 0.0),
+		"Chest_8":   Vector3(0.14 if crouching else 0.03, -s * 0.12, 0.0),
+		"Neck_7":    Vector3(-0.08 if crouching else 0.0, 0.0, 0.0),
+		"Head_6":    Vector3(-0.06 if crouching else 0.0, 0.0, 0.0),
+		"ArmL_2":    Vector3(1.12 if not has_gun else 0.82, 0.0, -0.45 if has_gun else -0.18 + s * 0.42),
+		"ForeL_1":   Vector3(0.0, 0.0, -0.85 if has_gun else (-0.42 - maxf(0.0, -s) * 0.35)),
+		"ArmR_5":    Vector3(1.12 if not has_gun else 0.82, 0.0, 0.45 if has_gun else 0.18 + s * 0.42),
+		"ForeR_4":   Vector3(0.0, 0.0, 0.85 if has_gun else (0.42 + maxf(0.0, s) * 0.35)),
+		"ThighL_12": Vector3((-0.65 if crouching else 0.0) + s * 0.56, 0.0, 0.04),
+		"ShinL_11":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, -c) * 0.72, 0.0, 0.0),
+		"ThighR_15": Vector3((-0.65 if crouching else 0.0) - s * 0.56, 0.0, -0.04),
+		"ShinR_14":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, c) * 0.72, 0.0, 0.0),
+	}
+	_apply_rest_relative_poses(poses)
 
 func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
 	stop_ladder_climb()
@@ -2050,7 +2160,7 @@ func _apply_upper_body_aim_offset() -> void:
 		["Head_6",  0.20, 0.0,  0.46],
 	]
 	for w in weights:
-		var bidx := _skeleton.find_bone(String(w[0]))
+		var bidx := _resolve_bone_idx(String(w[0]))
 		if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
 			var cur_q := _skeleton.get_bone_pose_rotation(bidx)
 			var add_q := Quaternion.from_euler(Vector3(total_pitch * float(w[1]), head_look_yaw * float(w[3]), cover_roll * float(w[2])))
@@ -2063,10 +2173,14 @@ func _apply_upper_body_aim_offset() -> void:
 			var p_env := sin(clampf(_punch_timer / 0.30, 0.0, 1.0) * PI) if _punch_timer > 0.0 else 0.0
 			var l_swing := p_env if _punch_side < 0.0 else 0.0
 			var r_swing := p_env if _punch_side > 0.0 else 0.0
-			_add_bone_delta("ArmL_2",  Vector3(-0.38 - l_swing * 0.65, 0.15, -0.20))
-			_add_bone_delta("ForeL_1", Vector3(0.55 - l_swing * 0.48, 0.0, 0.0))
-			_add_bone_delta("ArmR_5",  Vector3(-0.38 - r_swing * 0.65, -0.15, 0.20))
-			_add_bone_delta("ForeR_4", Vector3(0.55 - r_swing * 0.48, 0.0, 0.0))
+			if not _is_mixamo_rig:
+				_add_bone_delta("ArmL_2",  Vector3(-0.38 - l_swing * 0.65, 0.15, -0.20))
+				_add_bone_delta("ForeL_1", Vector3(0.55 - l_swing * 0.48, 0.0, 0.0))
+				_add_bone_delta("ArmR_5",  Vector3(-0.38 - r_swing * 0.65, -0.15, 0.20))
+				_add_bone_delta("ForeR_4", Vector3(0.55 - r_swing * 0.48, 0.0, 0.0))
+			elif p_env > 0.01:
+				_add_bone_delta("ArmL_2", Vector3(-l_swing * 0.55, 0.0, -l_swing * 0.55))
+				_add_bone_delta("ArmR_5", Vector3(-r_swing * 0.55, 0.0, r_swing * 0.55))
 			if p_env > 0.01:
 				_add_bone_delta("Chest_8", Vector3(0.0, -_punch_side * p_env * 0.38, 0.0))
 		elif weapon_slot == WeaponSlot.RPG:
@@ -2091,7 +2205,7 @@ func _apply_upper_body_aim_offset() -> void:
 func _add_bone_delta(bname: String, delta_euler: Vector3) -> void:
 	if _skeleton == null:
 		return
-	var bidx := _skeleton.find_bone(bname)
+	var bidx := _resolve_bone_idx(bname)
 	if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
 		var cur_q := _skeleton.get_bone_pose_rotation(bidx)
 		_skeleton.set_bone_pose_rotation(bidx, cur_q * Quaternion.from_euler(delta_euler))
@@ -2100,6 +2214,8 @@ func _update_mocap_animation(cmd: InputCommand) -> void:
 	if _anim_player == null:
 		return
 	if is_ko:
+		return
+	if _is_mixamo_rig and _mixamo_anim_cache.is_empty():
 		return
 	if not is_on_floor():
 		_play_anim("pistol_jump", 0.12, false)
