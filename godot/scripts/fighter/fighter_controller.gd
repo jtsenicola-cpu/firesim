@@ -54,10 +54,13 @@ var _grav_held_body: RigidBody3D = null
 var grapple_cooldown: float = 0.0
 var _death_handoff_token: int = 0
 const MAX_CARRIED_WEAPONS: int = 2
+const MAG_CAPACITIES := { 1: 30, 2: 1, 6: 5 }
 
 var weapon_slot: int = WeaponSlot.FISTS
 var unlocked_weapons: Dictionary = { 0: true } ## Fists [0] always available + max 2 scavenged weapons!
 var carried_weapons: Array[int] = [] ## Ordered list of up to 2 scavenged WeaponSlot ints
+var ammo_in_mag: Dictionary = { 1: 30, 2: 1, 6: 5 }
+var reload_timer: float = 0.0
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
 var _shake_trauma: float = 0.0
@@ -272,6 +275,12 @@ func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
 	grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
+	if reload_timer > 0.0:
+		reload_timer = maxf(0.0, reload_timer - delta)
+		if reload_timer <= 0.0 and MAG_CAPACITIES.has(weapon_slot):
+			ammo_in_mag[weapon_slot] = int(MAG_CAPACITIES[weapon_slot])
+	if is_player and not WorldSim.is_sandbox() and not is_ko and Input.is_key_pressed(KEY_R):
+		_start_reload()
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
 	if not is_ko:
@@ -440,6 +449,8 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	if WorldSim.is_melee_only():
 		weapon_slot = WeaponSlot.FISTS
 	elif cmd.weapon_slot >= 0 and has_weapon(cmd.weapon_slot):
+		if cmd.weapon_slot != weapon_slot:
+			reload_timer = 0.0
 		weapon_slot = cmd.weapon_slot
 
 	if cmd.grapple_pressed and grapple_cooldown <= 0.0:
@@ -508,6 +519,9 @@ func grant_weapon(slot: int, label: String) -> bool:
 			unlocked_weapons.erase(drop_slot)
 	carried_weapons.append(slot)
 	unlocked_weapons[slot] = true
+	if MAG_CAPACITIES.has(slot):
+		ammo_in_mag[slot] = int(MAG_CAPACITIES[slot])
+	reload_timer = 0.0
 	if not WorldSim.is_melee_only():
 		weapon_slot = slot
 	if is_player:
@@ -648,12 +662,72 @@ func _emit_hit_confirmed(killed: bool) -> void:
 	if is_player:
 		SoundFX.play_ui("kill_chime" if killed else "hitmarker", -3.0 if killed else -5.5)
 
+func _start_reload() -> void:
+	if reload_timer > 0.0 or not MAG_CAPACITIES.has(weapon_slot):
+		return
+	var cap: int = int(MAG_CAPACITIES[weapon_slot])
+	if int(ammo_in_mag.get(weapon_slot, cap)) >= cap:
+		return
+	reload_timer = 1.9 if weapon_slot == WeaponSlot.SNIPER else (2.0 if weapon_slot == WeaponSlot.RPG else 1.45)
+	SoundFX.play_3d("reload", global_position + Vector3(0.0, 1.4, 0.0), -2.0 if is_player else -8.0, 0.06, 200)
+
+func get_ammo_hud_text() -> String:
+	if reload_timer > 0.0:
+		return " [RELOADING...]"
+	if MAG_CAPACITIES.has(weapon_slot):
+		return " [%d/%d]" % [int(ammo_in_mag.get(weapon_slot, 0)), int(MAG_CAPACITIES[weapon_slot])]
+	return ""
+
+func _spawn_brass_casing() -> void:
+	var root := get_tree().current_scene
+	if root == null or not is_player:
+		return
+	var rb := RigidBody3D.new()
+	rb.collision_layer = 0
+	rb.collision_mask = 1
+	rb.mass = 0.05
+	var m := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.010
+	cm.bottom_radius = 0.011
+	cm.height = 0.048
+	cm.radial_segments = 6
+	m.mesh = cm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.92, 0.74, 0.24)
+	mat.metallic = 0.88
+	mat.roughness = 0.26
+	m.material_override = mat
+	rb.add_child(m)
+	var cs := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = Vector3(0.02, 0.05, 0.02)
+	cs.shape = sh
+	rb.add_child(cs)
+	root.add_child(rb)
+	var right_dir := Basis(Vector3.UP, _aim_yaw) * Vector3.RIGHT
+	rb.global_position = global_position + Vector3(0.0, 1.44, 0.0) + right_dir * 0.28
+	rb.linear_velocity = velocity + right_dir * randf_range(2.2, 3.8) + Vector3.UP * randf_range(1.6, 2.8)
+	rb.angular_velocity = Vector3(randf_range(-14.0, 14.0), randf_range(-14.0, 14.0), randf_range(-14.0, 14.0))
+	get_tree().create_timer(2.2).timeout.connect(rb.queue_free)
+
 func _perform_rifle_shot() -> void:
+	if reload_timer > 0.0:
+		return
+	var cur_ammo: int = int(ammo_in_mag.get(WeaponSlot.RIFLE, 30))
+	if cur_ammo <= 0:
+		_start_reload()
+		return
+	ammo_in_mag[WeaponSlot.RIFLE] = cur_ammo - 1
+	if cur_ammo - 1 <= 0:
+		_start_reload()
 	attack_cooldown = 0.115
 	_shake_trauma = minf(1.0, _shake_trauma + 0.12)
 	SoundFX.play_3d("rifle_shot", global_position + Vector3(0.0, 1.4, 0.0), -2.5 if is_player else -6.0, 0.09, 55)
 	if _weapon_models != null:
 		_weapon_models.trigger_muzzle_flash()
+		_weapon_models.trigger_recoil(0.036, 5.5)
+	_spawn_brass_casing()
 	var origin := global_position + Vector3(0.0, 1.44, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var dir: Vector3
 	if is_player and _camera != null:
@@ -726,11 +800,22 @@ func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
 	get_tree().create_timer(0.35).timeout.connect(sp.queue_free)
 
 func _perform_sniper_shot() -> void:
+	if reload_timer > 0.0:
+		return
+	var cur_ammo: int = int(ammo_in_mag.get(WeaponSlot.SNIPER, 5))
+	if cur_ammo <= 0:
+		_start_reload()
+		return
+	ammo_in_mag[WeaponSlot.SNIPER] = cur_ammo - 1
+	if cur_ammo - 1 <= 0:
+		_start_reload()
 	attack_cooldown = 1.25
 	_shake_trauma = minf(1.0, _shake_trauma + 0.34)
 	SoundFX.play_3d("sniper_shot", global_position + Vector3(0.0, 1.45, 0.0), 1.5 if is_player else -1.5, 0.05, 100)
 	if _weapon_models != null:
 		_weapon_models.trigger_muzzle_flash()
+		_weapon_models.trigger_recoil(0.095, 16.0)
+	_spawn_brass_casing()
 	var origin := global_position + Vector3(0.0, 1.48, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.20, 0.0, -0.55))
 	var dir: Vector3
 	if is_player and _camera != null:
@@ -765,9 +850,19 @@ func _perform_sniper_shot() -> void:
 	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.96, 0.80), 0.024)
 
 func _fire_rpg_rocket() -> void:
+	if reload_timer > 0.0:
+		return
+	var cur_ammo: int = int(ammo_in_mag.get(WeaponSlot.RPG, 1))
+	if cur_ammo <= 0:
+		_start_reload()
+		return
+	ammo_in_mag[WeaponSlot.RPG] = 0
+	_start_reload()
 	attack_cooldown = 1.65
 	_shake_trauma = minf(1.0, _shake_trauma + 0.45)
 	SoundFX.play_3d("rpg_launch", global_position + Vector3(0.0, 1.4, 0.0), 1.5)
+	if _weapon_models != null:
+		_weapon_models.trigger_recoil(0.10, 18.0)
 	var root := get_tree().current_scene
 	if root == null:
 		return

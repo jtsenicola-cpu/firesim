@@ -4,6 +4,7 @@ extends StaticBody3D
 ## Uses a subdivided ArrayMesh + live HeightMapShape3D collision covering the entire Barangay arena
 ## (grass, sidewalks, and asphalt boulevard baked into vertex colors so blasts carve straight through the road!).
 
+const TerrainShader := preload("res://shaders/terrain_pbr.gdshader")
 const GRID_RES: int = 112 ## 112x112 cells (~3.0m spacing over 340m Barangay town!)
 const WORLD_SIZE: float = 340.0
 const HALF_SIZE: float = WORLD_SIZE * 0.5
@@ -88,10 +89,8 @@ func _build_nodes() -> void:
 	_mesh_inst.name = "TerrainMesh"
 	_array_mesh = ArrayMesh.new()
 	_mesh_inst.mesh = _array_mesh
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.88
-	mat.metallic = 0.02
+	var mat := ShaderMaterial.new()
+	mat.shader = TerrainShader
 	_mesh_inst.material_override = mat
 	add_child(_mesh_inst)
 

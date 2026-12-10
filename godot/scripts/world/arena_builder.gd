@@ -7,6 +7,7 @@ extends Node3D
 
 const CrosshairHUDScript := preload("res://scripts/world/crosshair_hud.gd")
 const MinimapHUDScript := preload("res://scripts/world/minimap_hud.gd")
+const ScoreboardHUDScript := preload("res://scripts/world/scoreboard_hud.gd")
 const DisasterManagerScript := preload("res://scripts/sim/disaster_manager.gd")
 const JeepneyScript := preload("res://scripts/world/jeepney_vehicle.gd")
 const MedkitScript := preload("res://scripts/world/medkit_pickup.gd")
@@ -368,6 +369,37 @@ func _setup_nav_region_and_world() -> void:
 	]:
 		_build_tropical_tree(tpos)
 
+	# Street-Level Filipino Barangay Dressing: Motorized Tricycles, Street-Food Carts & Tropical Bushes!
+	for tri in [
+		{ "pos": Vector3(-19.5, 0.1, 3.2), "yaw": 12.0, "col": Color(0.14, 0.46, 0.84) },
+		{ "pos": Vector3(19.5, 0.1, 3.2),  "yaw": -15.0,"col": Color(0.86, 0.22, 0.20) },
+		{ "pos": Vector3(-52.0, 0.1, 15.2),"yaw": 175.0,"col": Color(0.18, 0.62, 0.34) },
+		{ "pos": Vector3(48.0, 0.1, 15.2), "yaw": 185.0,"col": Color(0.92, 0.64, 0.14) },
+		{ "pos": Vector3(-12.0, 0.1, -46.5),"yaw": 8.0, "col": Color(0.54, 0.24, 0.72) },
+		{ "pos": Vector3(14.0, 0.1, -46.5),"yaw": -10.0,"col": Color(0.16, 0.56, 0.64) },
+	]:
+		_build_street_tricycle(tri["pos"], float(tri["yaw"]), tri["col"])
+
+	for cart in [
+		{ "pos": Vector3(-10.5, 0.1, 3.0),  "col": Color(0.94, 0.28, 0.20) },
+		{ "pos": Vector3(12.0, 0.1, 3.0),   "col": Color(0.16, 0.62, 0.94) },
+		{ "pos": Vector3(-32.0, 0.1, 21.5), "col": Color(0.96, 0.76, 0.14) },
+		{ "pos": Vector3(26.0, 0.1, 16.0),  "col": Color(0.20, 0.72, 0.38) },
+		{ "pos": Vector3(-28.0, 0.1, -46.5),"col": Color(0.92, 0.38, 0.62) },
+		{ "pos": Vector3(28.0, 0.1, -46.5), "col": Color(0.96, 0.54, 0.16) },
+	]:
+		_build_food_cart(cart["pos"], cart["col"])
+
+	for bpos in [
+		Vector3(-96.0, 0.0, 26.0), Vector3(-78.0, 0.0, 24.0), Vector3(-56.0, 0.0, 22.0),
+		Vector3(-28.0, 0.0, 17.0), Vector3(-8.0, 0.0, 20.0),  Vector3(8.0, 0.0, 20.0),
+		Vector3(32.0, 0.0, 17.0),  Vector3(56.0, 0.0, 22.0),  Vector3(78.0, 0.0, 24.0),
+		Vector3(-42.0, 0.0, -14.0), Vector3(-14.0, 0.0, -14.0), Vector3(14.0, 0.0, -14.0),
+		Vector3(42.0, 0.0, -14.0), Vector3(-36.0, 0.0, -58.0), Vector3(36.0, 0.0, -58.0),
+		Vector3(96.0, 0.0, -50.0), Vector3(78.0, 0.0, -48.0), Vector3(-88.0, 0.0, 34.0),
+	]:
+		_build_bush_cluster(bpos)
+
 	# 10 Destructible CHB tactical cover walls around the town streets & intersections
 	for chb_pos in [
 		Vector3(-42.0, 0.65, 13.6), Vector3(-16.5, 0.65, 13.6),
@@ -555,7 +587,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_disaster_mgr.trigger_flash_flood()
 		elif event.is_action_pressed("toggle_disasters"):
 			_disaster_mgr.toggle_auto_disasters()
-	if WorldSim.is_sandbox() and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
+	if (WorldSim.is_sandbox() or WorldSim.match_over) and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
 		WorldSim.reset_world_tracking()
 		get_tree().reload_current_scene()
 	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
@@ -1051,6 +1083,63 @@ func _build_team_base_arch(origin: Vector3, team_col: Color, yaw_deg: float = 0.
 	beacon.material_override = bmat
 	arch.add_child(beacon)
 
+func _build_street_tricycle(origin: Vector3, yaw_deg: float, accent: Color) -> void:
+	# Iconic Filipino Motorized Tricycle (motorcycle + sidecar canopy + wheels!)
+	var tri := Node3D.new()
+	tri.position = origin
+	tri.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(tri)
+	var body_mat := StandardMaterial3D.new()
+	body_mat.albedo_color = accent
+	body_mat.roughness = 0.42
+	body_mat.metallic = 0.35
+	_add_static_box_mat(tri, Vector3(0.45, 0.62, 0.0), Vector3(1.05, 0.72, 1.65), body_mat)
+	_add_visual_box(tri, Vector3(0.45, 1.52, 0.0), Vector3(1.12, 0.10, 1.72), Color(0.92, 0.94, 0.96), 0.5)
+	_add_visual_box(tri, Vector3(-0.35, 0.58, 0.0), Vector3(0.32, 0.62, 1.85), Color(0.14, 0.15, 0.16), 0.5)
+	for wp in [Vector3(-0.35, 0.28, -0.75), Vector3(-0.35, 0.28, 0.75), Vector3(0.98, 0.28, 0.10)]:
+		_add_visual_box(tri, wp, Vector3(0.14, 0.56, 0.56), Color(0.10, 0.10, 0.11), 0.90)
+
+func _build_food_cart(origin: Vector3, umbrella_col: Color) -> void:
+	# Filipino Street-Food / Fishball Cart with colorful beach umbrella!
+	var cart := Node3D.new()
+	cart.position = origin
+	_nav_region.add_child(cart)
+	_add_static_box_mat(cart, Vector3(0.0, 0.58, 0.0), Vector3(1.45, 0.92, 0.82), PBRMaterials.make_concrete(Color(0.56, 0.36, 0.18)))
+	_add_visual_box(cart, Vector3(0.0, 1.08, 0.0), Vector3(1.52, 0.08, 0.88), Color(0.84, 0.86, 0.88), 0.35)
+	_add_visual_box(cart, Vector3(0.0, 1.75, 0.0), Vector3(0.07, 1.45, 0.07), Color(0.75, 0.76, 0.78), 0.40)
+	var umb := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.08
+	cm.bottom_radius = 1.25
+	cm.height = 0.42
+	cm.radial_segments = 8
+	umb.mesh = cm
+	umb.position = Vector3(0.0, 2.52, 0.0)
+	var umat := StandardMaterial3D.new()
+	umat.albedo_color = umbrella_col
+	umat.roughness = 0.72
+	umb.material_override = umat
+	cart.add_child(umb)
+
+func _build_bush_cluster(origin: Vector3) -> void:
+	var bush := Node3D.new()
+	bush.position = origin
+	add_child(bush)
+	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat.albedo_color = Color(0.16, 0.42, 0.16)
+	leaf_mat.roughness = 0.88
+	for off in [Vector3(0.0, 0.45, 0.0), Vector3(0.45, 0.32, 0.25), Vector3(-0.42, 0.35, -0.22)]:
+		var m := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = randf_range(0.45, 0.68)
+		sm.height = sm.radius * 1.45
+		sm.radial_segments = 7
+		sm.rings = 5
+		m.mesh = sm
+		m.position = off
+		m.material_override = leaf_mat
+		bush.add_child(m)
+
 func _build_basketball_court(origin: Vector3) -> void:
 	var court := Node3D.new()
 	court.position = origin
@@ -1242,6 +1331,10 @@ func _setup_hud() -> void:
 	minimap.set("player", _player)
 	canvas.add_child(minimap)
 
+	# Hold-[TAB] 5v5 Tactical Scoreboard & First-to-30 Victory Banner!
+	var scoreboard: Control = ScoreboardHUDScript.new()
+	canvas.add_child(scoreboard)
+
 	var panel := PanelContainer.new()
 	panel.position = Vector2(20, 20)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1288,7 +1381,7 @@ func _process(_delta: float) -> void:
 	if _player != null and is_instance_valid(_player):
 		if _crosshair_hud != null:
 			_crosshair_hud.visible = not WorldSim.is_sandbox()
-			_crosshair_hud.set_aim_state(_player.is_hovering_enemy, _player.is_aiming_ads)
+			_crosshair_hud.set_aim_state(_player.is_hovering_enemy, _player.is_aiming_ads, _player.weapon_slot == FighterController.WeaponSlot.SNIPER)
 		if _hud_hp != null:
 			if WorldSim.is_sandbox():
 				_hud_hp.text = "SANDBOX GOD CAMERA  |  Fighters: %d  |  Fires: %d  |  FPS: %d" % [
@@ -1323,7 +1416,7 @@ func _process(_delta: float) -> void:
 			else:
 				var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
 				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-				_hud_weapon.text = "WEAPON: %s%s%s   |   %s" % [_player.get_weapon_label(), veh_tag, burn_tag, _player.get_inventory_hud_text()]
+				_hud_weapon.text = "WEAPON: %s%s%s%s   |   %s" % [_player.get_weapon_label(), _player.get_ammo_hud_text(), veh_tag, burn_tag, _player.get_inventory_hud_text()]
 
 func _sync_mode_ui() -> void:
 	var is_sb := WorldSim.is_sandbox()
@@ -1337,7 +1430,7 @@ func _sync_mode_ui() -> void:
 		if is_sb:
 			_hud_controls.text = "LMB Tool | RMB-Drag Look | WASD+Q/E Fly | V Cutaway | P AI Combat | R Reset | F1-F3 Disasters"
 		else:
-			_hud_controls.text = "WASD Move | Shift+C Slide | Space Vault | E Door/Jeepney | V Cutaway | F1-F3 Disasters | N Auto"
+			_hud_controls.text = "WASD Move | Shift+C Slide | R Reload | TAB Scoreboard | E Door/Jeepney | V Cutaway | F1-F3 Disasters"
 
 func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():

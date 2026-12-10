@@ -82,6 +82,7 @@ func _build_all_streams() -> void:
 	_streams["pickup"] = _synth_pickup()
 	_streams["flesh_hit"] = _synth_flesh_hit(false)
 	_streams["headshot_hit"] = _synth_flesh_hit(true)
+	_streams["reload"] = _synth_reload()
 
 func _synth_rifle() -> AudioStreamWAV:
 	var n := int(SAMPLE_RATE * 0.16)
@@ -276,4 +277,22 @@ func _synth_flesh_hit(is_headshot: bool) -> AudioStreamWAV:
 		if is_headshot:
 			crunch = (sin(TAU * 1680.0 * t) * 0.45 + raw * 0.55) * exp(-t * 42.0) * 0.65
 		out[i] = clampf((thud + slap + crunch) * 0.88, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_reload() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.34)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var v := 0.0
+		# Mag out click at 0.02s
+		if t >= 0.02:
+			var dt1 := t - 0.02
+			v += (sin(TAU * 920.0 * dt1) * 0.5 + randf_range(-0.4, 0.4)) * exp(-dt1 * 65.0) * 0.55
+		# Mag lock + bolt rack clack at 0.18s
+		if t >= 0.18:
+			var dt2 := t - 0.18
+			v += (sin(TAU * 1380.0 * dt2) * 0.6 + sin(TAU * 420.0 * dt2) * 0.4) * exp(-dt2 * 48.0) * 0.72
+		out[i] = clampf(v, -1.0, 1.0)
 	return _make_wav(out)

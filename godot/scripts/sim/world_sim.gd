@@ -8,6 +8,7 @@ enum GameMode { DEATHMATCH, TDM, MELEE, SANDBOX }
 signal mode_changed(new_mode: int)
 signal kill_recorded(killer_name: String, victim_name: String, weapon: String)
 signal team_score_changed(blue_score: int, red_score: int)
+signal match_ended(winner_team: int)
 signal wall_breached(world_pos: Vector3)
 signal explosion_occurred(world_pos: Vector3, radius: float)
 signal building_collapsed(house_id: int, floor_index: int)
@@ -15,6 +16,9 @@ signal building_collapsed(house_id: int, floor_index: int)
 var mode: int = GameMode.TDM
 var sandbox_ai_hostile: bool = false
 var kill_limit: int = 20
+var tdm_kill_limit: int = 30
+var match_over: bool = false
+var winner_team: int = -1
 var fighters: Array[Node] = []
 var spawn_points: Array[Vector3] = [
 	Vector3(0.0, 0.2, 11.5),
@@ -29,6 +33,7 @@ var red_spawn_points: Array[Vector3] = []
 var sniper_perches: Array[Vector3] = []
 var flank_waypoints: Array[Vector3] = []
 var scores: Dictionary = {}
+var deaths: Dictionary = {}
 var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 = Red Squad (5 Enemy AI)
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
 var _persistent_rubble: Array[Node] = []
@@ -112,6 +117,10 @@ func reset_world_tracking() -> void:
 	_persistent_rubble.clear()
 	_persistent_slabs.clear()
 	team_scores = { 0: 0, 1: 0 }
+	scores.clear()
+	deaths.clear()
+	match_over = false
+	winner_team = -1
 	sniper_perches.clear()
 	flank_waypoints.clear()
 	_nav_region = null
@@ -281,6 +290,7 @@ func register_fighter(fighter: Node) -> void:
 	if not fighters.has(fighter):
 		fighters.append(fighter)
 		scores[fighter.fighter_name] = 0
+		deaths[fighter.fighter_name] = 0
 
 func set_mode(new_mode: int) -> void:
 	if not is_authority():
@@ -348,12 +358,17 @@ func report_kill(killer: Node, victim: Node, weapon_label: String = "Fists") -> 
 		return
 	var killer_name: String = killer.fighter_name if killer != null else "Environment"
 	var victim_name: String = victim.fighter_name if victim != null else "Fighter"
+	deaths[victim_name] = int(deaths.get(victim_name, 0)) + 1
 	if killer != null and killer != victim:
 		scores[killer_name] = int(scores.get(killer_name, 0)) + 1
-		if is_tdm() and not are_allies(killer, victim):
+		if is_tdm() and not are_allies(killer, victim) and not match_over:
 			var kt: int = int(killer.get("team_id"))
 			team_scores[kt] = int(team_scores.get(kt, 0)) + 1
 			team_score_changed.emit(int(team_scores.get(0, 0)), int(team_scores.get(1, 0)))
+			if int(team_scores[kt]) >= tdm_kill_limit:
+				match_over = true
+				winner_team = kt
+				match_ended.emit(kt)
 	kill_recorded.emit(killer_name, victim_name, weapon_label)
 
 func pick_respawn_point(exclude_fighter: Node = null) -> Vector3:

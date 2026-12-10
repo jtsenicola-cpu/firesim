@@ -5,6 +5,7 @@ extends Control
 
 var hovering_enemy: bool = false
 var is_aiming: bool = false
+var is_sniper_scope: bool = false
 var _hit_timer: float = 0.0
 var _hit_duration: float = 0.20
 var _hit_was_kill: bool = false
@@ -25,10 +26,11 @@ func trigger_damage_vignette(strength: float = 0.75) -> void:
 	_damage_vignette = clampf(maxf(_damage_vignette, strength), 0.0, 1.0)
 	queue_redraw()
 
-func set_aim_state(enemy_under_reticle: bool, aiming_ads: bool) -> void:
-	var changed := (enemy_under_reticle != hovering_enemy) or (aiming_ads != is_aiming)
+func set_aim_state(enemy_under_reticle: bool, aiming_ads: bool, sniper_scope: bool = false) -> void:
+	var changed := (enemy_under_reticle != hovering_enemy) or (aiming_ads != is_aiming) or (sniper_scope != is_sniper_scope)
 	hovering_enemy = enemy_under_reticle
 	is_aiming = aiming_ads
+	is_sniper_scope = sniper_scope
 	if changed:
 		queue_redraw()
 
@@ -58,20 +60,45 @@ func _draw() -> void:
 		draw_rect(Rect2(vp.x - border, border, border, vp.y - border * 2.0), edge, true)
 	var base_col := Color(1.0, 0.26, 0.22, 0.96) if hovering_enemy else Color(1.0, 1.0, 1.0, 0.90)
 	var shadow_col := Color(0.0, 0.0, 0.0, 0.65)
-	var gap := _spread
-	var tick_len := 7.0 if is_aiming else 9.0
 
-	# Center precision dot
-	draw_circle(c, 2.4, shadow_col)
-	draw_circle(c, 1.6, base_col)
+	# Full-screen Black-Masked Optical Sniper Scope Overlay when aiming [7] Sniper Rifle!
+	if is_sniper_scope and is_aiming:
+		var r := minf(vp.x, vp.y) * 0.42
+		var mask_col := Color(0.02, 0.02, 0.03, 0.94)
+		# Dark outer mask rectangles framing the circular scope aperture
+		draw_rect(Rect2(0.0, 0.0, c.x - r, vp.y), mask_col, true)
+		draw_rect(Rect2(c.x + r, 0.0, vp.x - (c.x + r), vp.y), mask_col, true)
+		draw_rect(Rect2(c.x - r, 0.0, r * 2.0, c.y - r), mask_col, true)
+		draw_rect(Rect2(c.x - r, c.y + r, r * 2.0, vp.y - (c.y + r)), mask_col, true)
+		# Thick outer circular lens bevel
+		draw_arc(c, r + 48.0, 0.0, TAU, 64, mask_col, 98.0, true)
+		draw_arc(c, r, 0.0, TAU, 64, Color(0.06, 0.08, 0.10, 0.98), 5.0, true)
+		# Fine mil-dot optical crosshairs + rangefinder stadia ticks
+		var line_col := Color(0.05, 0.06, 0.07, 0.88)
+		draw_line(Vector2(c.x - r, c.y), Vector2(c.x + r, c.y), line_col, 1.5, true)
+		draw_line(Vector2(c.x, c.y - r), Vector2(c.x, c.y + r), line_col, 1.5, true)
+		for ti in range(-4, 5):
+			if ti == 0:
+				continue
+			var off := float(ti) * (r * 0.16)
+			draw_line(Vector2(c.x + off, c.y - 5.0), Vector2(c.x + off, c.y + 5.0), line_col, 1.4, true)
+			draw_line(Vector2(c.x - 5.0, c.y + off), Vector2(c.x + 5.0, c.y + off), line_col, 1.4, true)
+		draw_circle(c, 2.6, Color(1.0, 0.22, 0.18, 0.95) if hovering_enemy else Color(0.15, 0.95, 0.45, 0.95))
+	else:
+		var gap := _spread
+		var tick_len := 7.0 if is_aiming else 9.0
 
-	# 4-tick tactical crosshair with subtle dark outline for visibility against bright sky
-	var dirs := [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]
-	for d in dirs:
-		var p1: Vector2 = c + d * gap
-		var p2: Vector2 = c + d * (gap + tick_len)
-		draw_line(p1, p2, shadow_col, 3.6, true)
-		draw_line(p1, p2, base_col, 1.8, true)
+		# Center precision dot
+		draw_circle(c, 2.4, shadow_col)
+		draw_circle(c, 1.6, base_col)
+
+		# 4-tick tactical crosshair with subtle dark outline for visibility against bright sky
+		var dirs := [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]
+		for d in dirs:
+			var p1: Vector2 = c + d * gap
+			var p2: Vector2 = c + d * (gap + tick_len)
+			draw_line(p1, p2, shadow_col, 3.6, true)
+			draw_line(p1, p2, base_col, 1.8, true)
 
 	# Crisp CoD-style diagonal 'X' hitmarker on hit / kill
 	if _hit_timer > 0.0:

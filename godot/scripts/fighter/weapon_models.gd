@@ -5,6 +5,11 @@ extends BoneAttachment3D
 ## and toggles visibility instantaneously when switching weapon slots [1]..[6].
 
 var _models: Dictionary = {} ## WeaponSlot int -> Node3D
+var _holder: Node3D = null
+var _base_pos: Vector3 = Vector3(0.02, 0.06, 0.02)
+var _base_rot_deg: Vector3 = Vector3(88.0, -18.0, -90.0)
+var _recoil_z: float = 0.0
+var _recoil_pitch: float = 0.0
 var _muzzle_flash: MeshInstance3D = null
 var _flash_timer: float = 0.0
 
@@ -21,11 +26,12 @@ func setup(skeleton: Skeleton3D) -> void:
 	# Compensate for Sketchfab_model's 1.614x scale so weapons are exact real-world meters!
 	var holder := Node3D.new()
 	holder.name = "WeaponHolder"
+	_holder = holder
 	var inv_s := 1.0 / maxf(0.1, skeleton.global_transform.basis.get_scale().x)
 	holder.scale = Vector3.ONE * clampf(inv_s, 0.52, 1.05)
 	# Orient weapon neatly into HandR_3's tactical grip aiming forward downrange in soldier.glb's rifle poses
-	holder.position = Vector3(0.02, 0.06, 0.02)
-	holder.rotation_degrees = Vector3(88.0, -18.0, -90.0)
+	holder.position = _base_pos
+	holder.rotation_degrees = _base_rot_deg
 	add_child(holder)
 
 	_models[1] = _build_assault_rifle(holder)
@@ -66,11 +72,21 @@ func trigger_muzzle_flash() -> void:
 		_muzzle_flash.visible = true
 		_flash_timer = 0.05
 
+func trigger_recoil(kick_z: float = 0.045, kick_pitch_deg: float = 7.5) -> void:
+	_recoil_z = minf(0.11, _recoil_z + kick_z)
+	_recoil_pitch = minf(22.0, _recoil_pitch + kick_pitch_deg)
+
 func _process(delta: float) -> void:
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
 		if _flash_timer <= 0.0 and _muzzle_flash != null:
 			_muzzle_flash.visible = false
+	if _holder != null:
+		if _recoil_z > 0.0005 or _recoil_pitch > 0.05:
+			_recoil_z = lerpf(_recoil_z, 0.0, clampf(delta * 16.0, 0.0, 1.0))
+			_recoil_pitch = lerpf(_recoil_pitch, 0.0, clampf(delta * 14.0, 0.0, 1.0))
+			_holder.position = _base_pos + Vector3(0.0, -_recoil_z * 0.5, _recoil_z)
+			_holder.rotation_degrees = _base_rot_deg + Vector3(_recoil_pitch, 0.0, 0.0)
 
 func _make_mat(col: Color, rough: float = 0.48, metal: float = 0.35, emit: Color = Color.BLACK, emit_e: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
