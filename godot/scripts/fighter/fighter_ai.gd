@@ -1,9 +1,11 @@
 extends Node
-## 5-Role Multi-Lane Tactical Squad AI Brain:
+## 5-Role Multi-Lane Tactical Squad AI Brain + Anti-Sniper Cover & Combat Sense:
 ## - Roles: "assault" (Boulevard), "north_flank" (North Market St), "south_flank" (South Quarter),
 ##   "sniper" (Sniper Rifle -> Elevated Watchtower), "demo" (Civic Plaza RPG Breacher)
-## - Enforces max 2 carried weapons, actively scavenges role-preferred loot, strafe-dodges, seeks Medkits,
-##   and uses multi-stage lane routes so squads never bunch up in a single lane!
+## - Anti-Sniper Survival: Detects being sniped/suppressed in the open, raycast-verifies hard cover behind
+##   buildings/CHB walls/Jeepneys, sprint-slides into cover, crouches to break lock & regen, then flanks!
+## - Smart Threat Awareness: Instantly reacts to shooters from behind/flanks, enforces max 2 weapons,
+##   strafe-dodges, seeks Medkits, opens doors, and counter-fires RPGs/Sniper rifles at elevated threats.
 
 var _fighter: FighterController = null
 var _nav_agent: NavigationAgent3D = null
@@ -12,6 +14,9 @@ var _target: FighterController = null
 var _move_goal: Vector3 = Vector3.ZERO
 var _has_move_goal: bool = false
 var _assigned_perch: Vector3 = Vector3.INF
+var _cover_pos: Vector3 = Vector3.INF
+var _cover_timer: float = 0.0
+var _cover_hold_timer: float = 0.0
 var _route_points: Array[Vector3] = []
 var _route_idx: int = 0
 var _strafe_dir: float = 1.0
@@ -36,7 +41,6 @@ func _build_role_route() -> void:
 	_route_idx = 0
 	if _fighter == null:
 		return
-	# Blue Squad (team 0) advances West -> East; Red Squad (team 1) advances East -> West!
 	var is_blue := (_fighter.team_id == 0)
 	var role := _fighter.ai_role
 	match role:
@@ -61,7 +65,6 @@ func _build_role_route() -> void:
 			else:
 				_route_points = [Vector3(60.0, 0.2, 14.0), Vector3(16.0, 0.2, -16.0), Vector3(0.0, 0.2, -24.0)]
 		_:
-			# Assault pushes Main Barangay Boulevard with mid-street cover points
 			if is_blue:
 				_route_points = [Vector3(-56.0, 0.2, 9.5), Vector3(-22.0, 0.2, 9.5), Vector3(16.0, 0.2, 9.5), Vector3(56.0, 0.2, 9.5)]
 			else:
@@ -70,6 +73,9 @@ func _build_role_route() -> void:
 func compute_command(delta: float) -> InputCommand:
 	var cmd := InputCommand.new()
 	if _fighter == null or _nav_agent == null or not _nav_agent.is_inside_tree() or _fighter.is_ko:
+		_cover_timer = 0.0
+		_cover_hold_timer = 0.0
+		_cover_pos = Vector3.INF
 		return cmd
 	if WorldSim.is_sandbox() and not WorldSim.sandbox_ai_hostile:
 		return cmd
@@ -77,12 +83,18 @@ func compute_command(delta: float) -> InputCommand:
 	var my_pos := _fighter.global_position
 	var melee_only: bool = WorldSim.is_melee_only()
 
+	if _cover_timer > 0.0:
+		_cover_timer = maxf(0.0, _cover_timer - delta)
+	if _cover_hold_timer > 0.0:
+		_cover_hold_timer = maxf(0.0, _cover_hold_timer - delta)
+
 	# Unstuck detector: vault/jump or advance route index if blocked by rubble
 	if _has_move_goal and my_pos.distance_squared_to(_last_pos) < 0.008:
 		_stuck_timer += delta
 		if _stuck_timer > 0.90:
 			cmd.jump_pressed = true
 			_stuck_timer = 0.0
+			_cover_pos = Vector3.INF
 			if not _route_points.is_empty():
 				_route_idx = (_route_idx + 1) % _route_points.size()
 	else:
@@ -99,11 +111,60 @@ func compute_command(delta: float) -> InputCommand:
 		if is_instance_valid(door) and (door as Node3D).global_position.distance_to(my_pos) <= 2.6 and not door.is_open:
 			door.open_door()
 
+	# ANTI-SNIPER / OPEN-GROUND SUPPRESSION DETECTION!
+	# Trigger immediate cover-seeking if sniped or taking long-range fire in the open without hard cover!
+	if not melee_only and _fighter._time_since_damage < 0.35 and _fighter.last_hit_from.is_finite():
+		var shooter_dist := my_pos.distance_to(_fighter.last_hit_from)
+		var being_sniped := (_fighter.last_hit_weapon == "Sniper Rifle") or (shooter_dist > 34.0) or (_fighter.hp < 58.0)
+		var can_counter_snipe := _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and _fighter.hp >= 65.0
+		if being_sniped and not can_counter_snipe and _cover_timer <= 0.2:
+			var found_cover := _find_verified_cover_from(_fighter.last_hit_from)
+			if found_cover.is_finite():
+				_cover_pos = found_cover
+				_cover_timer = 4.2
+				_cover_hold_timer = 0.0
+				_set_goal(_cover_pos)
+
+	# Periodic tactical brain refresh
 	_repath_timer -= delta
 	if _repath_timer <= 0.0 or _target == null or not is_instance_valid(_target) or _target.is_ko or WorldSim.are_allies(_fighter, _target):
 		_repath_timer = 0.40
 		_target = _pick_best_target()
-		_update_tactical_goal(melee_only)
+		if _cover_timer <= 0.0:
+			_update_tactical_goal(melee_only)
+
+	# 0. ACTIVE ANTI-SNIPER COVER EVASION & HIDING!
+	if _cover_timer > 0.0 and _cover_pos.is_finite():
+		var dist_to_cover := my_pos.distance_to(_cover_pos)
+		if dist_to_cover > 2.2:
+			# Sprint + tactical slide into verified hard cover!
+			var next_c: Vector3 = _nav_agent.get_next_path_position()
+			var cvec: Vector3 = next_c - my_pos
+			cvec.y = 0.0
+			if cvec.length_squared() > 0.04:
+				var cdir := cvec.normalized()
+				cmd.aim_yaw = atan2(-cdir.x, -cdir.z)
+				cmd.move_dir = Vector2(_strafe_dir * 0.28, -1.0).normalized()
+				cmd.sprint = true
+				# Trigger tactical sprint-slide when diving the last few meters into cover!
+				if dist_to_cover < 7.5 and _fighter.slide_cooldown <= 0.0:
+					cmd.crouch = true
+			return cmd
+		else:
+			# Reached verified hard cover! Crouch behind the wall/barrier to break sniper lock & regen!
+			if _cover_hold_timer <= 0.0:
+				_cover_hold_timer = randf_range(1.6, 2.6)
+			cmd.crouch = true
+			if _fighter.last_hit_from.is_finite():
+				var look_threat := _fighter.last_hit_from - my_pos
+				cmd.aim_yaw = atan2(-look_threat.x, -look_threat.z)
+			if _cover_hold_timer <= 0.12:
+				# Done hiding — advance to next flanking waypoint instead of peeking the open kill-zone!
+				_cover_timer = 0.0
+				_cover_pos = Vector3.INF
+				if not _route_points.is_empty():
+					_route_idx = (_route_idx + 1) % _route_points.size()
+			return cmd
 
 	var has_sniper: bool = (not melee_only) and _fighter.has_weapon(FighterController.WeaponSlot.SNIPER)
 	var has_rifle: bool = (not melee_only) and _fighter.has_weapon(FighterController.WeaponSlot.RIFLE)
@@ -119,7 +180,7 @@ func compute_command(delta: float) -> InputCommand:
 		target_dist = to_target.length()
 		has_los = _has_line_of_sight(_target)
 
-	# 1. Perched Sniper Overwatch: crouch on the watchtower deck & pick off enemies across the map!
+	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies across the map!
 	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.distance_to(_assigned_perch) < 3.0
 	if on_perch:
 		cmd.crouch = true
@@ -148,7 +209,7 @@ func compute_command(delta: float) -> InputCommand:
 				chosen_slot = FighterController.WeaponSlot.SNIPER
 			elif has_flamer and target_dist < 11.5:
 				chosen_slot = FighterController.WeaponSlot.FLAMETHROWER
-			elif has_rpg and target_dist > 14.0 and target_dist < 48.0 and (_fighter.ai_role == "demo" or randf() < 0.15):
+			elif has_rpg and target_dist > 14.0 and target_dist < 54.0 and (_fighter.ai_role == "demo" or _target.global_position.y > 2.5 or randf() < 0.15):
 				chosen_slot = FighterController.WeaponSlot.RPG
 			elif has_rifle:
 				chosen_slot = FighterController.WeaponSlot.RIFLE
@@ -166,11 +227,10 @@ func compute_command(delta: float) -> InputCommand:
 				cmd.secondary_held = true
 				cmd.primary_pressed = true
 				cmd.primary_held = true
-				# Strafe-dodge while firing; crouch briefly when sniping on flat ground
 				if chosen_slot == FighterController.WeaponSlot.SNIPER and target_dist > 34.0:
 					cmd.crouch = true
 				elif target_dist > 6.0 and target_dist < 44.0:
-					cmd.move_dir = Vector2(_strafe_dir * 0.82, -0.22 if target_dist > 18.0 else 0.16)
+					cmd.move_dir = Vector2(_strafe_dir * 0.84, -0.20 if target_dist > 18.0 else 0.18)
 				if target_dist > 9.0 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.016:
 					cmd.grenade_pressed = true
 
@@ -184,12 +244,43 @@ func compute_command(delta: float) -> InputCommand:
 			cmd.aim_yaw = atan2(-world_dir.x, -world_dir.z)
 			cmd.move_dir = Vector2(0.0, -1.0)
 			cmd.sprint = true
-		# Demo/Assault lobbing grenades or RPG at enemies hiding behind destructible walls!
 		if not melee_only and _target != null and not has_los and target_dist > 7.5 and target_dist < 18.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.012:
 			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
 			cmd.grenade_pressed = true
 
 	return cmd
+
+func _find_verified_cover_from(threat_pos: Vector3) -> Vector3:
+	# Sample 12 nearby candidate spots around the AI and raycast-verify hard occlusion from the sniper!
+	var my_pos := _fighter.global_position
+	var away := my_pos - threat_pos
+	away.y = 0.0
+	away = away.normalized() if away.length_squared() > 0.04 else Vector3.BACK
+	var side := Vector3(-away.z, 0.0, away.x)
+	var space := _fighter.get_world_3d().direct_space_state
+	var threat_eye := threat_pos + Vector3(0.0, 1.55, 0.0)
+
+	var best_spot := Vector3.INF
+	var best_dist := 1e9
+	var radii: Array[float] = [7.5, 13.5, 19.0]
+	for ring_r in radii:
+		for i in range(8):
+			var ang := float(i) * (TAU / 8.0)
+			# Bias candidate ring perpendicular & away from the sniper's firing lane
+			var offset: Vector3 = (side * cos(ang) + away * (sin(ang) * 0.75 + 0.35)).normalized() * ring_r
+			var cand := Vector3(clampf(my_pos.x + offset.x, -122.0, 122.0), my_pos.y, clampf(my_pos.z + offset.z, -82.0, 72.0))
+			# Raycast from candidate eye-height to sniper: if blocked by wall/barrier/Jeepney, it's HARD COVER!
+			var q := PhysicsRayQueryParameters3D.create(cand + Vector3(0.0, 1.15, 0.0), threat_eye)
+			q.collision_mask = 1
+			var hit := space.intersect_ray(q)
+			if hit:
+				var d := my_pos.distance_to(cand)
+				if d < best_dist:
+					best_dist = d
+					best_spot = cand
+		if best_spot.is_finite():
+			break
+	return best_spot
 
 func _update_tactical_goal(melee_only: bool) -> void:
 	var my_pos := _fighter.global_position
@@ -266,7 +357,6 @@ func _find_best_weapon_pickup(my_pos: Vector3) -> Node3D:
 			pref = 60.0
 		elif slot == FighterController.WeaponSlot.RIFLE:
 			pref = 28.0
-		# Prefer ground-level pickups slightly over 5m towers when unarmed, unless specifically Sniper role
 		if wp_pos.y > 2.5 and _fighter.ai_role != "sniper":
 			pref -= 20.0
 		var sc := pref - d
@@ -313,6 +403,9 @@ func _pick_best_target() -> FighterController:
 		var score: float = 160.0 - d * 1.25
 		if _has_line_of_sight(f):
 			score += 42.0
+		# Immediate threat awareness: prioritize whoever just shot us!
+		if _fighter._time_since_damage < 2.2 and f == _fighter.last_attacker:
+			score += 55.0
 		if f == _target:
 			score += 8.0
 		if score > best_score:

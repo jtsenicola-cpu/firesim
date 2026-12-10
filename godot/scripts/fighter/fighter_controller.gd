@@ -34,6 +34,9 @@ signal weapon_picked_up(label: String)
 
 var hp: float = 100.0
 var _time_since_damage: float = 10.0
+var last_attacker: Node = null
+var last_hit_from: Vector3 = Vector3.INF
+var last_hit_weapon: String = ""
 var is_ko: bool = false
 var spawn_protection: float = 1.5
 var respawn_timer: float = 0.0
@@ -1043,6 +1046,14 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 		return
 	hp = maxf(0.0, hp - amount)
 	_time_since_damage = 0.0
+	last_hit_weapon = weapon
+	if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
+		last_attacker = attacker
+		last_hit_from = (attacker as Node3D).global_position
+	var impact_sound_pos := hit_pos if hit_pos.is_finite() else (global_position + Vector3(0.0, 1.25, 0.0))
+	if weapon == "Assault Rifle" or weapon == "Sniper Rifle":
+		var is_head := (impact_sound_pos.y - global_position.y) >= 1.42
+		SoundFX.play_3d("headshot_hit" if is_head else "flesh_hit", impact_sound_pos, 1.5 if is_head else -0.5, 0.12, 40)
 	velocity += knockback
 	hit_flash_timer = 0.14
 	_update_hit_flash()
@@ -1138,6 +1149,9 @@ func _respawn() -> void:
 	is_ko = false
 	hp = max_hp
 	_time_since_damage = 10.0
+	last_attacker = null
+	last_hit_from = Vector3.INF
+	last_hit_weapon = ""
 	spawn_protection = 1.5
 	unlocked_weapons = { 0: true }
 	carried_weapons.clear()

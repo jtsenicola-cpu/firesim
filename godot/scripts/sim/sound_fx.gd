@@ -80,6 +80,8 @@ func _build_all_streams() -> void:
 	_streams["hitmarker"] = _synth_hitmarker(false)
 	_streams["kill_chime"] = _synth_hitmarker(true)
 	_streams["pickup"] = _synth_pickup()
+	_streams["flesh_hit"] = _synth_flesh_hit(false)
+	_streams["headshot_hit"] = _synth_flesh_hit(true)
 
 func _synth_rifle() -> AudioStreamWAV:
 	var n := int(SAMPLE_RATE * 0.16)
@@ -256,4 +258,22 @@ func _synth_pickup() -> AudioStreamWAV:
 			var dt := t - 0.055
 			v += sin(TAU * 1020.0 * dt) * exp(-dt * 28.0) * 0.55
 		out[i] = clampf(v, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_flesh_hit(is_headshot: bool) -> AudioStreamWAV:
+	var dur := 0.14 if is_headshot else 0.11
+	var n := int(SAMPLE_RATE * dur)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var thud := sin(TAU * (175.0 * exp(-t * 22.0) + 52.0) * t) * exp(-t * 28.0) * 0.90
+		var raw := randf_range(-1.0, 1.0)
+		lp = lerpf(lp, raw, 0.32)
+		var slap := lp * exp(-t * 55.0) * 0.85
+		var crunch := 0.0
+		if is_headshot:
+			crunch = (sin(TAU * 1680.0 * t) * 0.45 + raw * 0.55) * exp(-t * 42.0) * 0.65
+		out[i] = clampf((thud + slap + crunch) * 0.88, -1.0, 1.0)
 	return _make_wav(out)
