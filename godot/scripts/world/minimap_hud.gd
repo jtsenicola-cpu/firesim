@@ -50,6 +50,18 @@ func _draw() -> void:
 	draw_circle(red_base, 8.5, Color(0.95, 0.18, 0.18, 0.32))
 	draw_arc(red_base, 8.5, 0.0, TAU, 18, Color(1.0, 0.28, 0.24, 0.95), 1.6)
 
+	# Elevated Sniper Perches (crisp white diamond icons!)
+	for perch in WorldSim.sniper_perches:
+		var pp := _world_to_map(perch.x, perch.z)
+		var dpts := PackedVector2Array([pp + Vector2(0, -4.5), pp + Vector2(4.5, 0), pp + Vector2(0, 4.5), pp + Vector2(-4.5, 0)])
+		draw_colored_polygon(dpts, Color(0.95, 0.98, 1.0, 0.92))
+
+	# Available Weapon Pickups (small gold loot blips!)
+	for wp in get_tree().get_nodes_in_group("weapon_pickups"):
+		if is_instance_valid(wp) and bool(wp.get("is_available")):
+			var wpos := (wp as Node3D).global_position
+			draw_circle(_world_to_map(wpos.x, wpos.z), 2.1, Color(1.0, 0.88, 0.22, 0.85))
+
 	# Active fires (orange blips)
 	for fire in get_tree().get_nodes_in_group("fire_hazards"):
 		if is_instance_valid(fire):

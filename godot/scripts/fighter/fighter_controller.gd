@@ -21,12 +21,15 @@ const WeaponModelsScript := preload("res://scripts/fighter/weapon_models.gd")
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
 const MELEE_DAMAGE: float = 16.0
-const RIFLE_RANGE: float = 48.0
+const RIFLE_RANGE: float = 58.0
 const RIFLE_DAMAGE: float = 13.0
+const SNIPER_RANGE: float = 165.0
+const SNIPER_DAMAGE: float = 68.0
 
-enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4, GRAVITY_GUN = 5 }
+enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4, GRAVITY_GUN = 5, SNIPER = 6 }
 
 signal hit_confirmed(was_kill: bool)
+signal weapon_picked_up(label: String)
 
 var hp: float = 100.0
 var _time_since_damage: float = 10.0
@@ -45,7 +48,8 @@ var driving_vehicle: Node = null
 var _grav_held_body: RigidBody3D = null
 var grapple_cooldown: float = 0.0
 var _death_handoff_token: int = 0
-var weapon_slot: int = WeaponSlot.RIFLE
+var weapon_slot: int = WeaponSlot.FISTS
+var unlocked_weapons: Dictionary = { 0: true } ## Spawn with Fists ONLY; scavenge weapons across the map!
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
 var _shake_trauma: float = 0.0
@@ -88,7 +92,8 @@ func _ready() -> void:
 		_ai_brain = ai_script.new()
 		_ai_brain.name = "AIBrain"
 		add_child(_ai_brain)
-	weapon_slot = WeaponSlot.FISTS if WorldSim.is_melee_only() else WeaponSlot.RIFLE
+	weapon_slot = WeaponSlot.FISTS
+	unlocked_weapons = { 0: true }
 	_setup_team_ring()
 	WorldSim.mode_changed.connect(_on_world_mode_changed)
 	refresh_team_visuals()
@@ -235,7 +240,8 @@ func _process(delta: float) -> void:
 			_aim_pitch = clampf(_aim_pitch + key_pitch * 1.6 * delta, -0.85, 0.65)
 		is_aiming_ads = Input.is_action_pressed("secondary_action")
 		if _camera != null:
-			var target_fov := 50.0 if is_aiming_ads else 68.0
+			var ads_fov := 26.0 if weapon_slot == WeaponSlot.SNIPER else 48.0
+			var target_fov := ads_fov if is_aiming_ads else 68.0
 			_camera.fov = lerpf(_camera.fov, target_fov, clampf(delta * 14.0, 0.0, 1.0))
 		if _spring_arm != null:
 			var target_len := 2.05 if is_aiming_ads else 2.75
@@ -244,7 +250,8 @@ func _process(delta: float) -> void:
 		_camera_pivot.global_position = global_position + Vector3(0.0, 1.62, 0.0)
 		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, 0.0)
 	if is_player and _camera != null and not is_ko:
-		var hover_info := _query_camera_aim(RIFLE_RANGE)
+		var hover_range := SNIPER_RANGE if weapon_slot == WeaponSlot.SNIPER else RIFLE_RANGE
+		var hover_info := _query_camera_aim(hover_range)
 		is_hovering_enemy = bool(hover_info["enemy_hover"])
 	else:
 		is_hovering_enemy = false
@@ -322,6 +329,8 @@ func _sample_local_player_input() -> InputCommand:
 		cmd.weapon_slot = WeaponSlot.FLAMETHROWER
 	elif Input.is_action_just_pressed("slot_6"):
 		cmd.weapon_slot = WeaponSlot.GRAVITY_GUN
+	elif Input.is_action_just_pressed("slot_7"):
+		cmd.weapon_slot = WeaponSlot.SNIPER
 	return cmd
 
 func apply_command(cmd: InputCommand, delta: float) -> void:
@@ -418,7 +427,7 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 
 	if WorldSim.is_melee_only():
 		weapon_slot = WeaponSlot.FISTS
-	elif cmd.weapon_slot >= 0:
+	elif cmd.weapon_slot >= 0 and has_weapon(cmd.weapon_slot):
 		weapon_slot = cmd.weapon_slot
 
 	if cmd.grapple_pressed and grapple_cooldown <= 0.0:
@@ -450,12 +459,46 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				_fire_flamethrower_stream()
 			WeaponSlot.GRAVITY_GUN:
 				_fire_gravity_gun_launch()
+			WeaponSlot.SNIPER:
+				_perform_sniper_shot()
 
 	_update_mocap_animation(cmd)
 	var active_vis_slot := WeaponSlot.FISTS if (WorldSim.is_melee_only() or driving_vehicle != null) else weapon_slot
 	if _weapon_models != null and active_vis_slot != _last_visual_slot:
 		_last_visual_slot = active_vis_slot
 		_weapon_models.set_weapon_slot(active_vis_slot)
+
+func has_weapon(slot: int) -> bool:
+	return bool(unlocked_weapons.get(slot, false))
+
+func has_any_ranged_weapon() -> bool:
+	for s in [WeaponSlot.RIFLE, WeaponSlot.SNIPER, WeaponSlot.RPG, WeaponSlot.FLAMETHROWER, WeaponSlot.WATERGUN, WeaponSlot.GRAVITY_GUN]:
+		if has_weapon(s):
+			return true
+	return false
+
+func grant_weapon(slot: int, label: String) -> bool:
+	if has_weapon(slot):
+		return false
+	unlocked_weapons[slot] = true
+	if not WorldSim.is_melee_only():
+		weapon_slot = slot
+	if is_player:
+		SoundFX.play_ui("pickup", -3.0)
+	weapon_picked_up.emit(label)
+	return true
+
+func get_inventory_hud_text() -> String:
+	var tags: Array[String] = ["[1] Fists"]
+	if has_weapon(WeaponSlot.RIFLE): tags.append("[2] Rifle")
+	if has_weapon(WeaponSlot.RPG): tags.append("[3] RPG")
+	if has_weapon(WeaponSlot.WATERGUN): tags.append("[4] Water")
+	if has_weapon(WeaponSlot.FLAMETHROWER): tags.append("[5] Flamer")
+	if has_weapon(WeaponSlot.GRAVITY_GUN): tags.append("[6] GravGun")
+	if has_weapon(WeaponSlot.SNIPER): tags.append("[7] Sniper")
+	if tags.size() == 1:
+		return "[1] Fists (Scavenge weapons around town!)"
+	return " | ".join(tags)
 
 func get_weapon_label() -> String:
 	if WorldSim.is_melee_only() or weapon_slot == WeaponSlot.FISTS:
@@ -469,6 +512,8 @@ func get_weapon_label() -> String:
 			return "FLAMETHROWER"
 		WeaponSlot.GRAVITY_GUN:
 			return "GRAVITY GUN"
+		WeaponSlot.SNIPER:
+			return "SNIPER RIFLE"
 		_:
 			return "ASSAULT RIFLE"
 
@@ -652,6 +697,45 @@ func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
 	sp.global_position = pos + normal * 0.04
 	sp.emitting = true
 	get_tree().create_timer(0.35).timeout.connect(sp.queue_free)
+
+func _perform_sniper_shot() -> void:
+	attack_cooldown = 1.25
+	_shake_trauma = minf(1.0, _shake_trauma + 0.34)
+	SoundFX.play_3d("sniper_shot", global_position + Vector3(0.0, 1.45, 0.0), 1.5 if is_player else -1.5, 0.05, 100)
+	if _weapon_models != null:
+		_weapon_models.trigger_muzzle_flash()
+	var origin := global_position + Vector3(0.0, 1.48, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.20, 0.0, -0.55))
+	var dir: Vector3
+	if is_player and _camera != null:
+		var aim_pt: Vector3 = _query_camera_aim(SNIPER_RANGE)["point"]
+		dir = (aim_pt - origin).normalized()
+	else:
+		dir = (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var end_pos := origin + dir * SNIPER_RANGE
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
+	q.exclude = [self]
+	var res := space.intersect_ray(q)
+	if res:
+		end_pos = res.position
+		var col: Object = res.collider
+		if col is FighterController and not (col as FighterController).is_ko and not WorldSim.are_allies(self, col as FighterController):
+			var target_f := col as FighterController
+			var is_headshot: bool = (res.position.y - target_f.global_position.y) >= 1.42
+			var dmg := SNIPER_DAMAGE * (1.6 if is_headshot else 1.0)
+			var killed: bool = target_f.hp - dmg <= 0.0
+			target_f.take_damage(dmg, self, dir * 4.0, "Sniper Rifle", res.position, dir * 115.0 + Vector3.UP * 18.0)
+			_emit_hit_confirmed(killed)
+		elif col != null and col.has_method("apply_structural_damage"):
+			if col is ExplosiveProp:
+				col.apply_structural_damage(80.0, "bullet", res.position, self)
+				_emit_hit_confirmed(false)
+			else:
+				col.apply_structural_damage(45.0, "bullet", res.position)
+			_spawn_impact_sparks(res.position, res.normal)
+		else:
+			_spawn_impact_sparks(res.position, res.normal)
+	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.96, 0.80), 0.024)
 
 func _fire_rpg_rocket() -> void:
 	attack_cooldown = 1.65
@@ -1030,7 +1114,10 @@ func _respawn() -> void:
 	_death_handoff_token += 1
 	is_ko = false
 	hp = max_hp
+	_time_since_damage = 10.0
 	spawn_protection = 1.5
+	unlocked_weapons = { 0: true }
+	weapon_slot = WeaponSlot.FISTS
 	if _ragdoll != null:
 		_ragdoll.deactivate()
 	if _skeleton != null:

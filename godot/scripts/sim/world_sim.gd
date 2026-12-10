@@ -26,6 +26,8 @@ var spawn_points: Array[Vector3] = [
 ]
 var blue_spawn_points: Array[Vector3] = []
 var red_spawn_points: Array[Vector3] = []
+var sniper_perches: Array[Vector3] = []
+var flank_waypoints: Array[Vector3] = []
 var scores: Dictionary = {}
 var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 = Red Squad (5 Enemy AI)
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
@@ -110,6 +112,8 @@ func reset_world_tracking() -> void:
 	_persistent_rubble.clear()
 	_persistent_slabs.clear()
 	team_scores = { 0: 0, 1: 0 }
+	sniper_perches.clear()
+	flank_waypoints.clear()
 	_nav_region = null
 	_terrain = null
 	_water_grid = null

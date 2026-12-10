@@ -17,6 +17,7 @@ const WaterGridScript := preload("res://scripts/sim/water_grid.gd")
 const FurniturePropScript := preload("res://scripts/world/furniture_prop.gd")
 const CompartmentThermalScript := preload("res://scripts/sim/compartment_thermal.gd")
 const DestructiblePropScript := preload("res://scripts/world/destructible_prop.gd")
+const WeaponPickupScript := preload("res://scripts/world/weapon_pickup.gd")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -385,6 +386,54 @@ func _setup_nav_region_and_world() -> void:
 		var lpg := ExplosiveProp.new()
 		lpg.position = lpg_pos
 		add_child(lpg)
+
+	# 4 Elevated Barangay Sniper Watchtowers / Perches (walkable ramp for NavMesh AI + Sniper Rifle on top!)
+	_build_sniper_perch(Vector3(-9.5, 0.0, -25.0), 0.0)
+	_build_sniper_perch(Vector3(10.5, 0.0, -25.0), 0.0)
+	_build_sniper_perch(Vector3(-60.0, 0.0, 24.0), 180.0)
+	_build_sniper_perch(Vector3(60.0, 0.0, 24.0),  180.0)
+
+	# 18 Scattered Weapon Pickups across the 340m town (everyone spawns with Fists only!)
+	var loot_table := [
+		# Near West Blue Base & East Red Base (quick initial rifles!)
+		{ "pos": Vector3(-102.0, 0.1, 12.0), "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-90.0, 0.1, 6.0),   "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-84.0, 0.1, 14.5),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+		{ "pos": Vector3(102.0, 0.1, 12.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(90.0, 0.1, 6.0),    "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(84.0, 0.1, 14.5),   "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+		# Central Boulevard, Stores, Alleys & Civic Plaza
+		{ "pos": Vector3(-38.0, 0.1, 12.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(38.0, 0.1, 12.0),   "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-14.5, 0.1, 2.2),   "slot": 4, "label": "Flamethrower",  "col": Color(1.0, 0.45, 0.08) },
+		{ "pos": Vector3(14.5, 0.1, 2.2),    "slot": 3, "label": "Water Cannon",  "col": Color(0.18, 0.78, 1.0) },
+		{ "pos": Vector3(0.0, 0.1, -12.0),   "slot": 5, "label": "Gravity Gun",   "col": Color(0.24, 0.94, 1.0) },
+		{ "pos": Vector3(-24.0, 0.1, -20.5), "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
+		{ "pos": Vector3(28.0, 0.1, -20.5),  "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
+		{ "pos": Vector3(-41.0, 0.1, 29.0),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+		{ "pos": Vector3(28.0, 0.1, 18.0),   "slot": 4, "label": "Flamethrower",  "col": Color(1.0, 0.45, 0.08) },
+		# North Market Street flanking loot!
+		{ "pos": Vector3(-34.0, 0.1, -52.0), "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(0.0, 0.1, -52.0),   "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
+		{ "pos": Vector3(34.0, 0.1, -52.0),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+	]
+	for lt in loot_table:
+		var wp: Area3D = WeaponPickupScript.new()
+		wp.position = lt["pos"]
+		add_child(wp)
+		wp.setup_pickup(int(lt["slot"]), String(lt["label"]), lt["col"])
+
+	# 16 Full-Map Tactical Flank Waypoints so AI squads utilize every street & quarter!
+	WorldSim.flank_waypoints = [
+		Vector3(-68.0, 0.2, 9.5),   Vector3(68.0, 0.2, 9.5),
+		Vector3(-68.0, 0.2, -26.0), Vector3(68.0, 0.2, -26.0),
+		Vector3(-68.0, 0.2, -52.0), Vector3(68.0, 0.2, -52.0),
+		Vector3(-34.0, 0.2, -52.0), Vector3(34.0, 0.2, -52.0),
+		Vector3(0.0, 0.2, -52.0),   Vector3(0.0, 0.2, -22.0),
+		Vector3(0.0, 0.2, 9.5),     Vector3(0.0, 0.2, 32.0),
+		Vector3(-41.0, 0.2, 22.0),  Vector3(30.0, 0.2, 18.0),
+		Vector3(-32.0, 0.2, 12.0),  Vector3(32.0, 0.2, 12.0),
+	]
 
 	# Opposite-End Team Stronghold Archways (Blue Base at West End, Red Base at East End!)
 	_build_team_base_arch(Vector3(-118.0, 0.0, 9.5), Color(0.14, 0.56, 0.98))
@@ -908,6 +957,59 @@ func _build_bungalow_villa(origin: Vector3, wall_col: Color, roof_col: Color, id
 	_add_destructible_slab(villa, Vector3(-1.2, h + 0.18, -0.1), Vector3(8.0, 0.24, 7.6), roof_col, idx, 0, true)
 	_add_destructible_slab(villa, Vector3(3.65, h - 0.04, -0.6), Vector3(3.1, 0.20, 6.0), roof_col.darkened(0.12), idx, 0, true)
 
+func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
+	# Elevated 5.4m Barangay Sniper Watchtower with walkable NavMesh ramp, parapet cover & Sniper Rifle pickup!
+	var tower := Node3D.new()
+	tower.position = origin
+	tower.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(tower)
+
+	var wood_mat := PBRMaterials.make_concrete(Color(0.46, 0.34, 0.22))
+	var deck_mat := PBRMaterials.make_concrete(Color(0.54, 0.44, 0.32))
+	var plat_h := 5.2
+	# 4 corner timber/steel support posts
+	for px in [-1.8, 1.8]:
+		for pz in [-1.8, 1.8]:
+			_add_static_box_mat(tower, Vector3(px, plat_h * 0.5, pz), Vector3(0.28, plat_h, 0.28), wood_mat)
+	# Elevated sniper deck
+	_add_static_box_mat(tower, Vector3(0.0, plat_h, 0.0), Vector3(4.0, 0.24, 4.0), deck_mat)
+	# Walkable gentle sloped ramp (26 deg — AI climbs straight up onto the perch!)
+	var ramp := StaticBody3D.new()
+	ramp.position = Vector3(0.0, plat_h * 0.5 - 0.1, -6.4)
+	ramp.rotation_degrees.x = -26.0
+	var rm := MeshInstance3D.new()
+	var rb := BoxMesh.new()
+	rb.size = Vector3(1.85, 0.20, 11.4)
+	rm.mesh = rb
+	rm.material_override = deck_mat
+	ramp.add_child(rm)
+	var rc := CollisionShape3D.new()
+	var rs := BoxShape3D.new()
+	rs.size = rb.size
+	rc.shape = rs
+	ramp.add_child(rc)
+	tower.add_child(ramp)
+
+	# Destructible chest-high CHB/sandbag sniper parapet walls on front, left & right sides!
+	_add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 1.88), Vector3(3.8, 1.08, 0.22), Color(0.58, 0.54, 0.46))
+	_add_destructible_wall(tower, Vector3(-1.88, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 3.8), Color(0.58, 0.54, 0.46))
+	_add_destructible_wall(tower, Vector3(1.88, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 3.8), Color(0.58, 0.54, 0.46))
+	# Lightweight corrugated roof canopy above the sniper nest
+	_add_visual_box(tower, Vector3(-1.8, plat_h + 1.6, 1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(1.8, plat_h + 1.6, 1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(-1.8, plat_h + 1.6, -1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(1.8, plat_h + 1.6, -1.8), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
+	_add_visual_box(tower, Vector3(0.0, plat_h + 3.15, 0.0), Vector3(4.5, 0.16, 4.5), Color(0.28, 0.38, 0.32), 0.72)
+
+	# Guaranteed Sniper Rifle pickup right on the elevated perch!
+	var sniper_wp: Area3D = WeaponPickupScript.new()
+	sniper_wp.position = origin + Vector3(0.0, plat_h + 0.25, 0.0)
+	add_child(sniper_wp)
+	sniper_wp.setup_pickup(6, "Sniper Rifle", Color(0.26, 0.95, 0.56))
+
+	# Register perch vantage position for AI snipers!
+	WorldSim.sniper_perches.append(origin + Vector3(0.0, plat_h + 0.35, 0.0))
+
 func _build_team_base_arch(origin: Vector3, team_col: Color) -> void:
 	# Iconic Barangay Welcome / Team Stronghold Archway spanning the boulevard at West & East ends!
 	var arch := Node3D.new()
@@ -1104,6 +1206,9 @@ func _spawn_fighters() -> void:
 		add_child(f)
 		if cfg.player:
 			_player = f
+			_player.weapon_picked_up.connect(func(wlabel: String) -> void:
+				_on_disaster_status("EQUIPPED %s! (Press [1]-[7] to switch)" % wlabel.to_upper())
+			)
 
 func _setup_hud() -> void:
 	var canvas := CanvasLayer.new()
@@ -1194,7 +1299,7 @@ func _process(_delta: float) -> void:
 			else:
 				var veh_tag := " [DRIVING JEEPNEY]" if _player.driving_vehicle != null else ""
 				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-				_hud_weapon.text = "WEAPON: %s%s%s   ([1] Fists | [2] Rifle | [3] RPG | [4] Water | [5] Flamer | [6] GravGun | [F] Grapple)" % [_player.get_weapon_label(), veh_tag, burn_tag]
+				_hud_weapon.text = "WEAPON: %s%s%s   |   %s" % [_player.get_weapon_label(), veh_tag, burn_tag, _player.get_inventory_hud_text()]
 
 func _sync_mode_ui() -> void:
 	var is_sb := WorldSim.is_sandbox()

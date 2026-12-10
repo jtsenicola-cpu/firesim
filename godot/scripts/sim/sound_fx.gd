@@ -13,12 +13,11 @@ var _ui_player: AudioStreamPlayer = null
 var _cooldowns: Dictionary = {} ## sound_name -> last_play_msec
 
 func _ready() -> void:
-	# Skip audio generation only if audio driver is completely disabled? No, safe in headless too!
 	_build_all_streams()
 	for i in range(POOL_3D_SIZE):
 		var p := AudioStreamPlayer3D.new()
-		p.max_distance = 135.0
-		p.unit_size = 12.0
+		p.max_distance = 165.0
+		p.unit_size = 14.0
 		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 		add_child(p)
 		_pool_3d.append(p)
@@ -68,6 +67,7 @@ func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 
 func _build_all_streams() -> void:
 	_streams["rifle_shot"] = _synth_rifle()
+	_streams["sniper_shot"] = _synth_sniper()
 	_streams["rpg_launch"] = _synth_rpg()
 	_streams["explosion"] = _synth_explosion()
 	_streams["collapse"] = _synth_collapse()
@@ -79,6 +79,7 @@ func _build_all_streams() -> void:
 	_streams["door"] = _synth_door()
 	_streams["hitmarker"] = _synth_hitmarker(false)
 	_streams["kill_chime"] = _synth_hitmarker(true)
+	_streams["pickup"] = _synth_pickup()
 
 func _synth_rifle() -> AudioStreamWAV:
 	var n := int(SAMPLE_RATE * 0.16)
@@ -93,6 +94,20 @@ func _synth_rifle() -> AudioStreamWAV:
 		var tail := randf_range(-1.0, 1.0) * env * 0.5
 		lp = lerpf(lp, tail, 0.25)
 		out[i] = clampf(crack + body + lp, -1.0, 1.0) * 0.85
+	return _make_wav(out)
+
+func _synth_sniper() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.48)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var crack := randf_range(-1.0, 1.0) * exp(-t * 48.0) * 1.1
+		var boom := sin(TAU * (120.0 * exp(-t * 8.0) + 38.0) * t) * exp(-t * 10.5) * 0.95
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.14)
+		var echo := lp * exp(-t * 5.2) * 0.65
+		out[i] = clampf((crack + boom + echo) * 0.82, -1.0, 1.0)
 	return _make_wav(out)
 
 func _synth_rpg() -> AudioStreamWAV:
@@ -227,5 +242,18 @@ func _synth_hitmarker(is_kill: bool) -> AudioStreamWAV:
 		if is_kill and t > 0.035:
 			var dt := t - 0.035
 			v += sin(TAU * f2 * dt) * exp(-dt * 52.0) * 0.72
+		out[i] = clampf(v, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_pickup() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.18)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var v := sin(TAU * 680.0 * t) * exp(-t * 34.0) * 0.45
+		if t > 0.055:
+			var dt := t - 0.055
+			v += sin(TAU * 1020.0 * dt) * exp(-dt * 28.0) * 0.55
 		out[i] = clampf(v, -1.0, 1.0)
 	return _make_wav(out)

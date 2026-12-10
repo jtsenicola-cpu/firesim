@@ -33,6 +33,7 @@ func setup(skeleton: Skeleton3D) -> void:
 	_models[3] = _build_water_cannon(holder)
 	_models[4] = _build_flamethrower(holder)
 	_models[5] = _build_gravity_gun(holder)
+	_models[6] = _build_sniper_rifle(holder)
 
 	# Crisp transient muzzle flash star at the rifle/flamer barrel tip
 	_muzzle_flash = MeshInstance3D.new()
@@ -187,4 +188,23 @@ func _build_gravity_gun(parent: Node3D) -> Node3D:
 		var px := cos(rad) * 0.075
 		var py := 0.06 + sin(rad) * 0.075
 		_add_box(root, Vector3(px, py, -0.44), Vector3(0.024, 0.024, 0.22), titanium)
+	return root
+
+func _build_sniper_rifle(parent: Node3D) -> Node3D:
+	var root := Node3D.new()
+	parent.add_child(root)
+	var gunmetal := _make_mat(Color(0.12, 0.13, 0.15), 0.36, 0.80)
+	var chassis := _make_mat(Color(0.32, 0.36, 0.26), 0.65, 0.18)
+	var lens := _make_mat(Color(0.18, 0.72, 1.0), 0.12, 0.25, Color(0.14, 0.65, 1.0), 1.6)
+	# Long precision chassis, heavy fluted barrel & suppressor
+	_add_box(root, Vector3(0.0, 0.05, -0.04), Vector3(0.052, 0.082, 0.42), chassis)
+	_add_box(root, Vector3(0.0, 0.035, 0.26), Vector3(0.042, 0.11, 0.26), chassis)
+	_add_cyl(root, Vector3(0.0, 0.065, -0.52), 0.015, 0.014, 0.62, gunmetal)
+	_add_cyl(root, Vector3(0.0, 0.065, -0.86), 0.024, 0.024, 0.22, gunmetal)
+	# High-magnification optical scope mounted on top rail
+	_add_cyl(root, Vector3(0.0, 0.145, -0.10), 0.024, 0.028, 0.34, gunmetal)
+	_add_cyl(root, Vector3(0.0, 0.145, -0.28), 0.028, 0.028, 0.02, lens)
+	# Magazine & pistol grip
+	_add_box(root, Vector3(0.0, -0.055, -0.10), Vector3(0.036, 0.12, 0.075), gunmetal)
+	_add_box(root, Vector3(0.0, -0.045, 0.06), Vector3(0.036, 0.11, 0.045), gunmetal, Vector3(-18.0, 0.0, 0.0))
 	return root
