@@ -176,8 +176,8 @@ func _setup_soldier_model() -> void:
 	_model_root.name = "ModelRoot"
 	add_child(_model_root)
 
-	# Prefer native Mixamo Ch15 character (fighter.fbx) for 1-to-1 Mixamo FBX animation support; fallback to soldier.glb!
-	var packed: PackedScene = load("res://assets/animations/fighter.fbx")
+	# Prefer lightweight compressed Mixamo fighter.glb if present; otherwise use fast 5.8 MB soldier.glb with 18 built-in mocap clips!
+	var packed: PackedScene = load("res://assets/animations/fighter.glb") if ResourceLoader.exists("res://assets/animations/fighter.glb") else null
 	var using_fbx := (packed != null)
 	if packed == null:
 		packed = load("res://assets/models/soldier.glb")
