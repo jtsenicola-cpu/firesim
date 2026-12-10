@@ -6,20 +6,21 @@ extends Node
 ## - Mass-proportional impact impulses + high angular damping + gentle decaying Euphoria brace curl
 
 const BONE_SPECS := [
-	# Anatomical ConeTwist limits (swing/twist in degrees): frees arms from T-pose while preventing jelly folding!
+	# Anatomical 6DOF limits in DEGREES (Godot 4 PhysicalBone3D converts degrees->radians internally in set()!):
+	# Tight spine/chest/knees prevent jelly folding; wide shoulders (-110..110) let arms drop freely out of T-pose!
 	{ "name": "Hips_16",   "child": "Spine_9",   "radius": 0.16, "len": 0.24, "mass": 18.0, "joint": "none" },
-	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.15, "len": 0.24, "mass": 14.0, "joint": "cone", "swing": 28.0, "twist": 20.0 },
-	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.17, "len": 0.30, "mass": 18.0, "joint": "cone", "swing": 26.0, "twist": 18.0 },
-	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.075,"len": 0.12, "mass": 2.8,  "joint": "cone", "swing": 35.0, "twist": 32.0 },
-	{ "name": "Head_6",    "child": "",          "radius": 0.115,"len": 0.22, "mass": 5.0,  "joint": "cone", "swing": 32.0, "twist": 30.0 },
-	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "cone", "swing": 108.0,"twist": 45.0 },
-	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "cone", "swing": 96.0, "twist": 24.0 },
-	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "cone", "swing": 108.0,"twist": 45.0 },
-	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "cone", "swing": 96.0, "twist": 24.0 },
-	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "cone", "swing": 72.0, "twist": 28.0 },
-	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "cone", "swing": 95.0, "twist": 16.0 },
-	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "cone", "swing": 72.0, "twist": 28.0 },
-	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "cone", "swing": 95.0, "twist": 16.0 },
+	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.15, "len": 0.24, "mass": 14.0, "joint": "6dof", "lo": Vector3(-16, -12, -14),  "hi": Vector3(20, 12, 14) },
+	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.17, "len": 0.30, "mass": 18.0, "joint": "6dof", "lo": Vector3(-14, -12, -14),  "hi": Vector3(18, 12, 14) },
+	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.075,"len": 0.12, "mass": 2.8,  "joint": "6dof", "lo": Vector3(-22, -28, -18),  "hi": Vector3(26, 28, 18) },
+	{ "name": "Head_6",    "child": "",          "radius": 0.115,"len": 0.22, "mass": 5.0,  "joint": "6dof", "lo": Vector3(-20, -25, -16),  "hi": Vector3(22, 25, 16) },
+	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-105, -85, -105),"hi": Vector3(105, 85, 105) },
+	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-20, -20, -20),  "hi": Vector3(105, 20, 20) },
+	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-105, -85, -105),"hi": Vector3(105, 85, 105) },
+	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-20, -20, -20),  "hi": Vector3(105, 20, 20) },
+	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -22, -28),  "hi": Vector3(32, 22, 24) },
+	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -10, -10),   "hi": Vector3(100, 10, 10) },
+	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.095,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-62, -22, -24),  "hi": Vector3(32, 22, 28) },
+	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.075,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -10, -10),   "hi": Vector3(100, 10, 10) },
 ]
 
 var is_active: bool = false
@@ -80,13 +81,27 @@ func setup(skeleton: Skeleton3D) -> bool:
 		col.shape = cap
 		pb.add_child(col)
 
-		if String(spec["joint"]) == "cone":
-			pb.joint_type = PhysicalBone3D.JOINT_TYPE_CONE
-			pb.set("joint_constraints/swing_span", deg_to_rad(float(spec["swing"])))
-			pb.set("joint_constraints/twist_span", deg_to_rad(float(spec["twist"])))
-			pb.set("joint_constraints/bias", 0.3)
-			pb.set("joint_constraints/softness", 0.85)
-			pb.set("joint_constraints/relaxation", 1.0)
+		if String(spec["joint"]) == "6dof":
+			pb.joint_type = PhysicalBone3D.JOINT_TYPE_6DOF
+			var lo: Vector3 = spec["lo"]
+			var hi: Vector3 = spec["hi"]
+			for axis in ["x", "y", "z"]:
+				pb.set("joint_constraints/%s/linear_limit_enabled" % axis, true)
+				pb.set("joint_constraints/%s/linear_limit_lower" % axis, 0.0)
+				pb.set("joint_constraints/%s/linear_limit_upper" % axis, 0.0)
+				pb.set("joint_constraints/%s/linear_limit_softness" % axis, 0.9)
+				pb.set("joint_constraints/%s/linear_limit_damping" % axis, 1.4)
+				pb.set("joint_constraints/%s/angular_limit_enabled" % axis, true)
+				pb.set("joint_constraints/%s/angular_limit_softness" % axis, 0.72)
+				pb.set("joint_constraints/%s/angular_limit_restitution" % axis, 0.0)
+				pb.set("joint_constraints/%s/angular_limit_damping" % axis, 1.4)
+			# Pass DEGREES directly (Godot 4 PhysicalBone3D stores 6DOF angular limits in degrees!)
+			pb.set("joint_constraints/x/angular_limit_lower", lo.x)
+			pb.set("joint_constraints/x/angular_limit_upper", hi.x)
+			pb.set("joint_constraints/y/angular_limit_lower", lo.y)
+			pb.set("joint_constraints/y/angular_limit_upper", hi.y)
+			pb.set("joint_constraints/z/angular_limit_lower", lo.z)
+			pb.set("joint_constraints/z/angular_limit_upper", hi.z)
 
 		_simulator.add_child(pb)
 		_phys_bones[bname] = pb
