@@ -99,6 +99,14 @@ var _prev_body_yaw: float = 0.0
 var _was_on_floor: bool = true
 var _air_fall_speed: float = 0.0
 var _landing_absorb: float = 0.0
+var _flinch_timer: float = 0.0
+var _flinch_duration: float = 0.26
+var _flinch_bone: String = "Chest_8"
+var _flinch_rot: Vector3 = Vector3.ZERO
+var _punch_timer: float = 0.0
+var _punch_side: float = 1.0
+var _brake_timer: float = 0.0
+var _slope_tilt: Vector2 = Vector2.ZERO
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = -0.15
 var _current_anim: String = ""
@@ -320,9 +328,17 @@ func _process(delta: float) -> void:
 	_gta_time += delta
 	if _landing_absorb > 0.001:
 		_landing_absorb = lerpf(_landing_absorb, 0.0, clampf(delta * 8.5, 0.0, 1.0))
+	if _flinch_timer > 0.0:
+		_flinch_timer = maxf(0.0, _flinch_timer - delta)
+	if _punch_timer > 0.0:
+		_punch_timer = maxf(0.0, _punch_timer - delta)
+	if _brake_timer > 0.0:
+		_brake_timer = maxf(0.0, _brake_timer - delta)
 	if not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null:
 		if _model_root != null:
 			_model_root.position.y = -_landing_absorb * 0.22
+			_model_root.rotation_degrees.x = lerpf(_model_root.rotation_degrees.x, _slope_tilt.x, clampf(delta * 10.0, 0.0, 1.0))
+			_model_root.rotation_degrees.z = lerpf(_model_root.rotation_degrees.z, _slope_tilt.y, clampf(delta * 10.0, 0.0, 1.0))
 		_apply_upper_body_aim_offset()
 	if _gore != null:
 		_gore.apply_severed_scales()
@@ -562,17 +578,34 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	var prev_y := rotation.y
 	rotation.y = lerp_angle(rotation.y, face_yaw, clampf(turn_rate * delta, 0.0, 1.0))
 
-	# Compute GTA corner turn-banking & sprint forward lean!
+	# Compute GTA corner turn-banking, hard-brake reverse lean & sprint forward lean!
 	var yaw_vel := wrapf(rotation.y - prev_y, -PI, PI) / maxf(0.001, delta)
-	var h_spd := Vector2(velocity.x, velocity.z).length()
+	var h_vel := Vector3(velocity.x, 0.0, velocity.z)
+	var h_spd := h_vel.length()
 	var spd_norm := clampf(h_spd / maxf(1.0, sprint_speed), 0.0, 1.0)
+	if is_on_floor() and _brake_timer <= 0.0 and h_spd > 4.4 and wish_dir.length_squared() > 0.2:
+		if wish_dir.dot(h_vel.normalized()) < -0.45:
+			_brake_timer = 0.28
+			_spawn_boot_dust_scuff()
+			SoundFX.play_3d("footstep", global_position + Vector3(0.0, 0.1, 0.0), -6.5 if is_player else -14.0, 0.15, 160)
 	var target_bank := clampf(yaw_vel * 0.065 * spd_norm, -0.26, 0.26)
-	var target_lean := spd_norm * 0.14 if (not combat_aiming and not cmd.crouch) else 0.0
+	var target_lean := -0.18 if _brake_timer > 0.0 else (spd_norm * 0.14 if (not combat_aiming and not cmd.crouch) else 0.0)
 	_gta_bank = lerpf(_gta_bank, target_bank, clampf(delta * 8.0, 0.0, 1.0))
 	_gta_lean = lerpf(_gta_lean, target_lean, clampf(delta * 7.0, 0.0, 1.0))
 	_prev_body_yaw = rotation.y
 
 	move_and_slide()
+
+	# Grounded slope alignment on uneven rubble, craters & stairs
+	if is_on_floor():
+		var fn := get_floor_normal()
+		if fn.y > 0.72:
+			var local_n := global_transform.basis.inverse() * fn
+			_slope_tilt = Vector2(clampf(rad_to_deg(asin(clampf(local_n.z, -0.3, 0.3))) * 0.55, -10.0, 10.0), clampf(rad_to_deg(asin(clampf(-local_n.x, -0.3, 0.3))) * 0.55, -10.0, 10.0))
+		else:
+			_slope_tilt = Vector2.ZERO
+	else:
+		_slope_tilt = Vector2.ZERO
 
 	if cmd.interact_pressed:
 		_try_interact_world()
@@ -751,6 +784,8 @@ func _exit_vehicle() -> void:
 
 func _perform_melee_attack() -> void:
 	attack_cooldown = 0.36
+	_punch_side = -_punch_side
+	_punch_timer = 0.30
 	var forward := -global_transform.basis.z
 	var hit_target: FighterController = null
 	var best_dist: float = MELEE_RANGE
@@ -1352,6 +1387,10 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	hit_flash_timer = 0.14
 	_update_hit_flash()
 
+	# GTA VI Live Directional Bullet Hit-Flinch (jolts the exact struck shoulder/head/torso while alive!)
+	if hp > 0.0 and not is_crippled and amount >= 5.0 and weapon != "Fire" and weapon != "Bleed Out":
+		_trigger_directional_flinch(hit_pos)
+
 	# Permanent ground blood splatter decal on every bullet / melee / blast hit (persists until end of match!)
 	if _gore != null and amount >= 6.0 and weapon != "Fire" and weapon != "Bleed Out":
 		var shot_push := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else knockback
@@ -1917,12 +1956,72 @@ func _respawn() -> void:
 	_current_anim = ""
 	_play_anim("rifle_idle", 0.15, true)
 
+func _trigger_directional_flinch(hit_pos: Vector3) -> void:
+	_flinch_duration = 0.26
+	_flinch_timer = _flinch_duration
+	if hit_pos.is_finite():
+		var rel := global_transform.basis.inverse() * (hit_pos - global_position)
+		if rel.y >= 1.40:
+			_flinch_bone = "Head_6"
+			_flinch_rot = Vector3(-0.36, randf_range(-0.22, 0.22), 0.0)
+		elif rel.x < -0.14:
+			_flinch_bone = "Chest_8"
+			_flinch_rot = Vector3(-0.18, -0.34, 0.16)
+		elif rel.x > 0.14:
+			_flinch_bone = "Chest_8"
+			_flinch_rot = Vector3(-0.18, 0.34, -0.16)
+		else:
+			_flinch_bone = "Spine_9"
+			_flinch_rot = Vector3(0.28, randf_range(-0.12, 0.12), 0.0)
+	else:
+		_flinch_bone = "Chest_8"
+		_flinch_rot = Vector3(-0.22, randf_range(-0.22, 0.22), 0.0)
+
+func _spawn_boot_dust_scuff() -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var dust := GPUParticles3D.new()
+	dust.one_shot = true
+	dust.explosiveness = 0.92
+	dust.amount = 8
+	dust.lifetime = 0.45
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(0.0, 0.5, 0.0)
+	pm.spread = 65.0
+	pm.gravity = Vector3(0.0, -2.5, 0.0)
+	pm.initial_velocity_min = 0.6
+	pm.initial_velocity_max = 1.8
+	pm.scale_min = 0.18
+	pm.scale_max = 0.42
+	var mg := Gradient.new()
+	mg.add_point(0.0, Color(0.62, 0.58, 0.50, 0.55))
+	mg.add_point(1.0, Color(0.55, 0.52, 0.46, 0.0))
+	var mgt := GradientTexture1D.new()
+	mgt.gradient = mg
+	pm.color_ramp = mgt
+	dust.process_material = pm
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.38, 0.38)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_texture = WorldSim.get_soft_puff_texture()
+	qm.material = mat
+	dust.draw_pass_1 = qm
+	root.add_child(dust)
+	dust.global_position = global_position + Vector3(0.0, 0.08, 0.0)
+	dust.emitting = true
+	get_tree().create_timer(0.65).timeout.connect(dust.queue_free)
+
 func _apply_upper_body_aim_offset() -> void:
-	# GTA V/VI Upper-Body Layering:
-	# - Corner sprint-banking & forward momentum lean
+	# GTA VI Full Upper-Body Procedural Layering:
+	# - Corner sprint-banking, hard-brake reverse lean & forward momentum lean
 	# - Natural over-the-shoulder Head-Look tracking toward camera aim yaw
-	# - Subtle organic idle breathing & landing knee-absorb torso dip
-	# - Vertical Aim-Offset + Cover Corner Lean + Firing Recoil Kickback
+	# - Live directional bullet hit-flinch, weapon-specific stances, boxing punches & left-hand foregrip tracking
+	# - Organic idle breathing, landing knee-absorb, cover corner lean & firing recoil kickback
 	if _skeleton == null:
 		return
 	var h_spd := Vector2(velocity.x, velocity.z).length()
@@ -1931,13 +2030,9 @@ func _apply_upper_body_aim_offset() -> void:
 	var cover_roll := _gta_bank
 
 	# Subtle GTA idle breathing & relaxed weight-shift when standing still
-	var idle_breath := 0.0
-	var idle_sway := 0.0
 	if h_spd < 0.35 and not is_aiming_ads and not is_in_cover:
-		idle_breath = sin(_gta_time * 2.1) * 0.028
-		idle_sway = sin(_gta_time * 1.15) * 0.032
-		total_pitch += idle_breath
-		cover_roll += idle_sway
+		total_pitch += sin(_gta_time * 2.1) * 0.028
+		cover_roll += sin(_gta_time * 1.15) * 0.032
 
 	# Natural GTA over-the-shoulder Head-Look toward camera direction!
 	var head_look_yaw := clampf(wrapf(_aim_yaw - rotation.y, -PI, PI), -0.62, 0.62)
@@ -1960,6 +2055,46 @@ func _apply_upper_body_aim_offset() -> void:
 			var cur_q := _skeleton.get_bone_pose_rotation(bidx)
 			var add_q := Quaternion.from_euler(Vector3(total_pitch * float(w[1]), head_look_yaw * float(w[3]), cover_roll * float(w[2])))
 			_skeleton.set_bone_pose_rotation(bidx, cur_q * add_q)
+
+	# 1. Weapon-Specific Stances + Boxing Punches + Two-Handed Foregrip Pitch Tracking!
+	if not is_in_cover or is_peeking_cover:
+		if weapon_slot == WeaponSlot.FISTS or WorldSim.is_melee_only():
+			# Raised boxing guard + alternating left/right jab-cross punch swing!
+			var p_env := sin(clampf(_punch_timer / 0.30, 0.0, 1.0) * PI) if _punch_timer > 0.0 else 0.0
+			var l_swing := p_env if _punch_side < 0.0 else 0.0
+			var r_swing := p_env if _punch_side > 0.0 else 0.0
+			_add_bone_delta("ArmL_2",  Vector3(-0.38 - l_swing * 0.65, 0.15, -0.20))
+			_add_bone_delta("ForeL_1", Vector3(0.55 - l_swing * 0.48, 0.0, 0.0))
+			_add_bone_delta("ArmR_5",  Vector3(-0.38 - r_swing * 0.65, -0.15, 0.20))
+			_add_bone_delta("ForeR_4", Vector3(0.55 - r_swing * 0.48, 0.0, 0.0))
+			if p_env > 0.01:
+				_add_bone_delta("Chest_8", Vector3(0.0, -_punch_side * p_env * 0.38, 0.0))
+		elif weapon_slot == WeaponSlot.RPG:
+			# Over-the-shoulder rocket launcher brace
+			_add_bone_delta("ArmR_5", Vector3(-0.42, -0.14, 0.16))
+			_add_bone_delta("ArmL_2", Vector3(-0.24, 0.18, -0.12))
+		elif weapon_slot == WeaponSlot.FLAMETHROWER or weapon_slot == WeaponSlot.WATERGUN:
+			# Heavy hip-braced stance
+			_add_bone_delta("ArmR_5", Vector3(0.24, 0.0, 0.08))
+			_add_bone_delta("ArmL_2", Vector3(0.22, 0.12, -0.08))
+		elif weapon_slot == WeaponSlot.RIFLE or weapon_slot == WeaponSlot.SNIPER:
+			# Two-handed left-hand foregrip tracking when aiming up/down or ADS
+			var grip_pull := 0.18 if is_aiming_ads else 0.08
+			_add_bone_delta("ArmL_2",  Vector3(-pitch_rad * 0.28, grip_pull, -grip_pull * 0.6))
+			_add_bone_delta("ForeL_1", Vector3(grip_pull * 0.5, 0.0, 0.0))
+
+	# 2. Live Directional Bullet Hit-Flinch layered cleanly over current pose!
+	if _flinch_timer > 0.0:
+		var f_env := sin(clampf(_flinch_timer / maxf(0.01, _flinch_duration), 0.0, 1.0) * PI)
+		_add_bone_delta(_flinch_bone, _flinch_rot * f_env)
+
+func _add_bone_delta(bname: String, delta_euler: Vector3) -> void:
+	if _skeleton == null:
+		return
+	var bidx := _skeleton.find_bone(bname)
+	if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+		var cur_q := _skeleton.get_bone_pose_rotation(bidx)
+		_skeleton.set_bone_pose_rotation(bidx, cur_q * Quaternion.from_euler(delta_euler))
 
 func _update_mocap_animation(cmd: InputCommand) -> void:
 	if _anim_player == null:
