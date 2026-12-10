@@ -23,6 +23,9 @@ var _route_points: Array[Vector3] = []
 var _route_idx: int = 0
 var _strafe_dir: float = 1.0
 var _strafe_timer: float = 0.0
+var _burst_timer: float = 0.65
+var _burst_firing: bool = true
+var _cover_reenter_cd: float = 0.0
 var _stuck_timer: float = 0.0
 var _last_pos: Vector3 = Vector3.ZERO
 
@@ -90,6 +93,14 @@ func compute_command(delta: float) -> InputCommand:
 		_cover_timer = maxf(0.0, _cover_timer - delta)
 	if _cover_hold_timer > 0.0:
 		_cover_hold_timer = maxf(0.0, _cover_hold_timer - delta)
+	if _cover_reenter_cd > 0.0:
+		_cover_reenter_cd = maxf(0.0, _cover_reenter_cd - delta)
+
+	# Controlled tactical burst-fire rhythm (slower, deliberate firefights instead of non-stop spray!)
+	_burst_timer -= delta
+	if _burst_timer <= 0.0:
+		_burst_firing = not _burst_firing
+		_burst_timer = randf_range(0.55, 0.92) if _burst_firing else randf_range(0.95, 1.55)
 
 	# Unstuck detector: vault/jump or advance route index if blocked by rubble
 	if _has_move_goal and my_pos.distance_squared_to(_last_pos) < 0.008:
@@ -154,17 +165,22 @@ func compute_command(delta: float) -> InputCommand:
 					cmd.crouch = true
 			return cmd
 		else:
-			# Reached verified hard cover! Crouch behind the wall/barrier to break sniper lock & regen!
+			# Reached verified hard cover! Snap into real cover behind the wall/barrier to break lock & regen!
 			if _cover_hold_timer <= 0.0:
-				_cover_hold_timer = randf_range(1.6, 2.6)
+				_cover_hold_timer = randf_range(2.0, 3.2)
+			var threat_dir := (_fighter.last_hit_from - my_pos) if _fighter.last_hit_from.is_finite() else Vector3.ZERO
+			if not _fighter.is_in_cover:
+				_fighter.try_enter_cover(threat_dir)
 			cmd.crouch = true
 			if _fighter.last_hit_from.is_finite():
 				var look_threat := _fighter.last_hit_from - my_pos
 				cmd.aim_yaw = atan2(-look_threat.x, -look_threat.z)
 			if _cover_hold_timer <= 0.12:
-				# Done hiding — advance to next flanking waypoint instead of peeking the open kill-zone!
+				# Done hiding — break cover cleanly and advance to next flanking waypoint!
+				_fighter.exit_cover()
 				_cover_timer = 0.0
 				_cover_pos = Vector3.INF
+				_cover_reenter_cd = 3.5
 				if not _route_points.is_empty():
 					_route_idx = (_route_idx + 1) % _route_points.size()
 			return cmd
@@ -266,17 +282,37 @@ func compute_command(delta: float) -> InputCommand:
 				cmd.weapon_slot = chosen_slot
 				cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
 				cmd.aim_pitch = clampf(atan2(to_target.y, maxf(0.1, Vector2(to_target.x, to_target.z).length())), -0.48, 0.48)
-				cmd.secondary_held = true
-				cmd.primary_pressed = true
-				cmd.primary_held = true
-				if chosen_slot == FighterController.WeaponSlot.SNIPER and target_dist > 34.0:
-					cmd.crouch = true
-				elif target_dist > 6.0 and target_dist < 44.0:
-					cmd.move_dir = Vector2(_strafe_dir * 0.84, -0.20 if target_dist > 18.0 else 0.18)
-				if target_dist > 9.0 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.016:
-					cmd.grenade_pressed = true
+				# Snap into nearby wall-edge or low barrier cover during mid/long-range gunfights!
+				if not _fighter.is_in_cover and _cover_reenter_cd <= 0.0 and target_dist > 11.0 and _fighter.try_enter_cover(to_target):
+					_cover_reenter_cd = 4.5
+				elif _fighter.is_in_cover and target_dist < 7.5:
+					_fighter.exit_cover()
+					_cover_reenter_cd = 3.0
 
-	# 3. Full-Map NavMesh Navigation
+				# Controlled burst-fire + peek-from-cover cadence (slower, tactical firefights!)
+				var want_fire := _burst_firing and _fighter.reload_timer <= 0.0
+				if _fighter.is_in_cover:
+					if want_fire:
+						cmd.secondary_held = true
+						cmd.primary_pressed = true
+						cmd.primary_held = true
+					# Otherwise stay hunkered behind cover!
+				else:
+					cmd.secondary_held = want_fire
+					cmd.primary_pressed = want_fire
+					cmd.primary_held = want_fire
+					if chosen_slot == FighterController.WeaponSlot.SNIPER and target_dist > 34.0:
+						cmd.crouch = true
+					elif target_dist > 6.0 and target_dist < 44.0:
+						cmd.move_dir = Vector2(_strafe_dir * 0.68, -0.15 if target_dist > 20.0 else 0.14)
+				if target_dist > 9.0 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.008:
+					cmd.grenade_pressed = true
+	elif _fighter.is_in_cover:
+		# No visible target -> break cover cleanly to flank/advance
+		_fighter.exit_cover()
+		_cover_reenter_cd = 2.5
+
+	# 3. Full-Map NavMesh Navigation (deliberate tactical pace when closing in!)
 	if not engaging and _has_move_goal:
 		var next_pos: Vector3 = _nav_agent.get_next_path_position()
 		var move_vec: Vector3 = next_pos - my_pos
@@ -285,7 +321,7 @@ func compute_command(delta: float) -> InputCommand:
 			var world_dir := move_vec.normalized()
 			cmd.aim_yaw = atan2(-world_dir.x, -world_dir.z)
 			cmd.move_dir = Vector2(0.0, -1.0)
-			cmd.sprint = true
+			cmd.sprint = (target_dist > 26.0)
 		if not melee_only and _target != null and not has_los and target_dist > 7.5 and target_dist < 18.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.012:
 			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
 			cmd.grenade_pressed = true

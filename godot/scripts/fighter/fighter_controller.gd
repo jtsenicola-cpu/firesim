@@ -8,10 +8,10 @@ extends CharacterBody3D
 @export var team_id: int = 0 ## 0 = Blue Squad (Allies), 1 = Red Squad (Enemies)
 @export var ai_role: String = "assault" ## assault | north_flank | south_flank | sniper | demo
 @export var accent_color: Color = Color(0.98, 0.80, 0.08)
-@export var max_hp: float = 100.0
-@export var walk_speed: float = 5.2
-@export var sprint_speed: float = 7.4
-@export var crouch_speed: float = 3.0
+@export var max_hp: float = 135.0
+@export var walk_speed: float = 4.3
+@export var sprint_speed: float = 6.2
+@export var crouch_speed: float = 2.5
 @export var jump_velocity: float = 6.2
 @export var model_yaw_offset: float = 0.0 ## Faces away from over-the-shoulder camera (-Z)
 
@@ -24,9 +24,9 @@ const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
 const MELEE_DAMAGE: float = 16.0
 const RIFLE_RANGE: float = 58.0
-const RIFLE_DAMAGE: float = 13.0
+const RIFLE_DAMAGE: float = 11.0
 const SNIPER_RANGE: float = 165.0
-const SNIPER_DAMAGE: float = 68.0
+const SNIPER_DAMAGE: float = 72.0
 
 enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4, GRAVITY_GUN = 5, SNIPER = 6 }
 
@@ -45,6 +45,13 @@ const SPAWN_PROTECTION_DURATION: float = 10.0
 var is_ko: bool = false
 var is_crippled: bool = false
 var is_climbing_ladder: bool = false
+var is_in_cover: bool = false
+var is_peeking_cover: bool = false
+var cover_type: String = "" ## "low" | "high"
+var cover_normal: Vector3 = Vector3.ZERO
+var _cover_peek_side: float = 1.0
+var _cover_toggle_cd: float = 0.0
+var _cover_lean_offset: Vector3 = Vector3.ZERO
 var _ladder_route: Dictionary = {}
 var _ladder_phase: float = 0.0
 var _ladder_step_timer: float = 0.0
@@ -291,7 +298,8 @@ func _process(delta: float) -> void:
 		var target_roll := 0.055 if slide_timer > 0.0 else 0.0
 		_cam_roll = lerpf(_cam_roll, target_roll, clampf(delta * 10.0, 0.0, 1.0))
 	if _camera_pivot != null:
-		_camera_pivot.global_position = global_position + Vector3(0.0, 1.62, 0.0)
+		var cover_y_off := -0.34 if (is_in_cover and cover_type == "low" and not is_peeking_cover) else 0.0
+		_camera_pivot.global_position = global_position + Vector3(0.0, 1.62 + cover_y_off, 0.0) + _cover_lean_offset
 		_camera_pivot.rotation = Vector3(_aim_pitch, _aim_yaw, _cam_roll)
 	if is_player and _camera != null and not is_ko:
 		var hover_range := SNIPER_RANGE if weapon_slot == WeaponSlot.SNIPER else RIFLE_RANGE
@@ -310,8 +318,17 @@ func _physics_process(delta: float) -> void:
 		reload_timer = maxf(0.0, reload_timer - delta)
 		if reload_timer <= 0.0 and MAG_CAPACITIES.has(weapon_slot):
 			ammo_in_mag[weapon_slot] = int(MAG_CAPACITIES[weapon_slot])
-	if is_player and not WorldSim.is_sandbox() and not is_ko and Input.is_key_pressed(KEY_R):
+	if is_player and not WorldSim.is_sandbox() and not is_ko and not is_crippled and Input.is_key_pressed(KEY_R):
 		_start_reload()
+	if _cover_toggle_cd > 0.0:
+		_cover_toggle_cd = maxf(0.0, _cover_toggle_cd - delta)
+	if is_player and not WorldSim.is_sandbox() and not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null and _cover_toggle_cd <= 0.0 and Input.is_key_pressed(KEY_Q):
+		_cover_toggle_cd = 0.32
+		if is_in_cover:
+			exit_cover()
+		else:
+			var cam_fwd := -Basis(Vector3.UP, _aim_yaw).z
+			try_enter_cover(cam_fwd)
 	spawn_protection = maxf(0.0, spawn_protection - delta)
 	slide_cooldown = maxf(0.0, slide_cooldown - delta)
 	_ladder_cooldown = maxf(0.0, _ladder_cooldown - delta)
@@ -411,6 +428,14 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 	if is_climbing_ladder:
 		_update_ladder_climb(cmd, delta)
 		return
+
+	# Tactical Wall-Edge & Low-Obstacle Cover System (Player & AI!)
+	if is_in_cover:
+		if _update_cover_state(cmd, delta):
+			return
+
+	# Update smooth cover camera lean back to zero when out of cover
+	_cover_lean_offset = _cover_lean_offset.lerp(Vector3.ZERO, clampf(delta * 10.0, 0.0, 1.0))
 
 	# Auto-latch Player onto a watchtower ladder when walking right up to its base!
 	if is_player and _ladder_cooldown <= 0.0 and driving_vehicle == null and not is_crippled and cmd.move_dir.y < -0.5:
@@ -827,7 +852,7 @@ func _perform_rifle_shot() -> void:
 	ammo_in_mag[WeaponSlot.RIFLE] = cur_ammo - 1
 	if cur_ammo - 1 <= 0:
 		_start_reload()
-	attack_cooldown = 0.115
+	attack_cooldown = 0.145
 	_shake_trauma = minf(1.0, _shake_trauma + 0.12)
 	SoundFX.play_3d("rifle_shot", global_position + Vector3(0.0, 1.4, 0.0), -2.5 if is_player else -6.0, 0.09, 55)
 	if _weapon_models != null:
@@ -1248,7 +1273,11 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 		return
 	if attacker != null and WorldSim.are_allies(attacker, self):
 		return
-	hp = maxf(0.0, hp - amount)
+	# Hunkering in cover reduces incoming bullet damage by 50%!
+	var final_dmg := amount
+	if is_in_cover and not is_peeking_cover and (weapon == "Assault Rifle" or weapon == "Sniper Rifle"):
+		final_dmg *= 0.50
+	hp = maxf(0.0, hp - final_dmg)
 	_time_since_damage = 0.0
 	if is_player:
 		damage_taken.emit(amount)
@@ -1294,13 +1323,14 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 
 	if hp <= 0.0:
 		stop_ladder_climb()
+		exit_cover()
 		var was_crippled := is_crippled
 		is_crippled = false
 		if was_crippled and _model_root != null:
 			_model_root.position = Vector3.ZERO
 			_model_root.rotation_degrees = Vector3.ZERO
 		is_ko = true
-		respawn_timer = 4.2
+		respawn_timer = 5.5
 		_death_handoff_token += 1
 		var my_token := _death_handoff_token
 		var pre_vel := velocity
@@ -1445,7 +1475,138 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	mist.emitting = true
 	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
 
+func try_enter_cover(preferred_dir: Vector3 = Vector3.ZERO) -> bool:
+	if is_ko or is_crippled or is_climbing_ladder or driving_vehicle != null:
+		return false
+	var space := get_world_3d().direct_space_state
+	var waist_origin := global_position + Vector3(0.0, 0.85, 0.0)
+	var dirs: Array[Vector3] = []
+	if preferred_dir.length_squared() > 0.04:
+		var pd := Vector3(preferred_dir.x, 0.0, preferred_dir.z).normalized()
+		dirs.append(pd)
+	for i in range(8):
+		var a := float(i) * (TAU / 8.0)
+		dirs.append(Vector3(sin(a), 0.0, cos(a)))
+
+	var best_hit: Dictionary = {}
+	var best_dist := 1.25
+	for d in dirs:
+		var q := PhysicsRayQueryParameters3D.create(waist_origin, waist_origin + d * 1.22)
+		q.collision_mask = 1
+		q.exclude = [self]
+		var hit := space.intersect_ray(q)
+		if hit and absf(hit.normal.y) < 0.45:
+			var dist := waist_origin.distance_to(hit.position)
+			if dist < best_dist:
+				best_dist = dist
+				best_hit = hit
+				if dirs.size() > 8 and d == dirs[0]:
+					break
+	if best_hit.is_empty():
+		return false
+
+	var c_norm := Vector3(best_hit.normal.x, 0.0, best_hit.normal.z).normalized()
+	if c_norm.length_squared() < 0.1:
+		return false
+	# Check head height to distinguish "low" cover (crouch behind barrier/Jeepney) vs "high" wall/corner cover!
+	var head_origin := global_position + Vector3(0.0, 1.68, 0.0)
+	var q_head := PhysicsRayQueryParameters3D.create(head_origin, head_origin - c_norm * 1.35)
+	q_head.collision_mask = 1
+	q_head.exclude = [self]
+	var head_hit := space.intersect_ray(q_head)
+	cover_type = "high" if head_hit else "low"
+	cover_normal = c_norm
+	is_in_cover = true
+	is_peeking_cover = false
+
+	# For high walls, probe left/right to see which side has an open corner edge for peeking!
+	var tangent := Vector3.UP.cross(cover_normal).normalized()
+	_cover_peek_side = 1.0
+	if cover_type == "high":
+		var q_r := PhysicsRayQueryParameters3D.create(head_origin + tangent * 0.85, head_origin + tangent * 0.85 - cover_normal * 1.4)
+		q_r.collision_mask = 1
+		q_r.exclude = [self]
+		var q_l := PhysicsRayQueryParameters3D.create(head_origin - tangent * 0.85, head_origin - tangent * 0.85 - cover_normal * 1.4)
+		q_l.collision_mask = 1
+		q_l.exclude = [self]
+		if space.intersect_ray(q_r) and not space.intersect_ray(q_l):
+			_cover_peek_side = -1.0
+	return true
+
+func exit_cover() -> void:
+	is_in_cover = false
+	is_peeking_cover = false
+	cover_type = ""
+	cover_normal = Vector3.ZERO
+
+func _update_cover_state(cmd: InputCommand, delta: float) -> bool:
+	# Break out of cover on jump or pulling back away from the wall
+	if cmd.jump_pressed or (is_player and cmd.move_dir.y > 0.65):
+		exit_cover()
+		return false
+
+	# Verify cover wall is still right next to us (handles destructible walls getting blown up!)
+	var space := get_world_3d().direct_space_state
+	var waist := global_position + Vector3(0.0, 0.85, 0.0)
+	var q := PhysicsRayQueryParameters3D.create(waist, waist - cover_normal * 1.35)
+	q.collision_mask = 1
+	q.exclude = [self]
+	var hit := space.intersect_ray(q)
+	if not hit:
+		exit_cover()
+		return false
+	cover_normal = Vector3(hit.normal.x, 0.0, hit.normal.z).normalized()
+	var tangent := Vector3.UP.cross(cover_normal).normalized()
+
+	# Slide smoothly along the cover wall with A / D
+	var slide_input := cmd.move_dir.x
+	var slide_vel := tangent * (slide_input * 2.3)
+	# Keep gently pressed toward cover surface (~0.52m standoff)
+	var dist_to_wall := waist.distance_to(hit.position)
+	var hug_vel := -cover_normal * clampf((dist_to_wall - 0.52) * 6.0, -2.0, 2.5)
+	velocity.x = lerpf(velocity.x, slide_vel.x + hug_vel.x, clampf(12.0 * delta, 0.0, 1.0))
+	velocity.z = lerpf(velocity.z, slide_vel.z + hug_vel.z, clampf(12.0 * delta, 0.0, 1.0))
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	move_and_slide()
+
+	# Peek & Return Fire when aiming (RMB) or shooting (LMB)!
+	is_peeking_cover = cmd.secondary_held or cmd.primary_held or cmd.primary_pressed
+	var target_lean := (tangent * (_cover_peek_side * 0.45)) if (is_peeking_cover and cover_type == "high") else Vector3.ZERO
+	_cover_lean_offset = _cover_lean_offset.lerp(target_lean, clampf(delta * 12.0, 0.0, 1.0))
+
+	if is_peeking_cover:
+		rotation.y = lerp_angle(rotation.y, _aim_yaw, clampf(16.0 * delta, 0.0, 1.0))
+		_play_anim("rifle_idle_aiming", 0.12, true)
+		var auto_weapon := (weapon_slot == WeaponSlot.RIFLE or weapon_slot == WeaponSlot.WATERGUN or weapon_slot == WeaponSlot.FLAMETHROWER)
+		var fire_trigger := cmd.primary_held if auto_weapon else cmd.primary_pressed
+		if fire_trigger and attack_cooldown <= 0.0:
+			match weapon_slot:
+				WeaponSlot.RIFLE: _perform_rifle_shot()
+				WeaponSlot.SNIPER: _perform_sniper_shot()
+				WeaponSlot.RPG: _fire_rpg_rocket()
+				WeaponSlot.WATERGUN: _fire_watergun_stream()
+				WeaponSlot.FLAMETHROWER: _fire_flamethrower_stream()
+				WeaponSlot.GRAVITY_GUN: _fire_gravity_gun_launch()
+	else:
+		# Hunkered safely behind cover!
+		var wall_yaw := atan2(-cover_normal.x, -cover_normal.z)
+		rotation.y = lerp_angle(rotation.y, wall_yaw, clampf(12.0 * delta, 0.0, 1.0))
+		if cover_type == "low":
+			_play_anim("rifle_idle_crouching", 0.14, true)
+		else:
+			_play_anim("rifle_idle", 0.14, true)
+
+	if cmd.weapon_slot >= 0 and not WorldSim.is_melee_only() and has_weapon(cmd.weapon_slot):
+		weapon_slot = cmd.weapon_slot
+	var active_vis := WeaponSlot.FISTS if WorldSim.is_melee_only() else weapon_slot
+	if _weapon_models != null and active_vis != _last_visual_slot:
+		_last_visual_slot = active_vis
+		_weapon_models.set_weapon_slot(active_vis)
+	return true
+
 func start_ladder_climb(route: Dictionary) -> void:
+	exit_cover()
 	if is_ko or is_crippled or driving_vehicle != null or _ladder_cooldown > 0.0 or route.is_empty():
 		return
 	is_climbing_ladder = true
@@ -1663,6 +1824,7 @@ func _update_crippled_flailing(delta: float) -> void:
 
 func _respawn() -> void:
 	stop_ladder_climb()
+	exit_cover()
 	_death_handoff_token += 1
 	is_ko = false
 	is_crippled = false

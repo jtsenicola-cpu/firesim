@@ -551,11 +551,9 @@ func _setup_nav_region_and_world() -> void:
 		lpg.position = lpg_pos
 		add_child(lpg)
 
-	# 4 Elevated Barangay Sniper Watchtowers / Perches (walkable ramp for NavMesh AI + Sniper Rifle on top!)
+	# 2 Contested Central Plaza Sniper Watchtowers (removed outer spawn-side towers for cleaner base exits!)
 	_build_sniper_perch(Vector3(-9.5, 0.0, -25.0), 0.0)
 	_build_sniper_perch(Vector3(10.5, 0.0, -25.0), 0.0)
-	_build_sniper_perch(Vector3(-60.0, 0.0, 24.0), 180.0)
-	_build_sniper_perch(Vector3(60.0, 0.0, 24.0),  180.0)
 
 	# 18 Scattered Weapon Pickups across the 340m town (everyone spawns with Fists only!)
 	var loot_table := [
@@ -1615,7 +1613,7 @@ func _setup_hud() -> void:
 
 	_hud_controls = Label.new()
 	_style_glass_label(_hud_controls, 12)
-	_hud_controls.text = "WASD | Shift+C Slide | R Reload | TAB Score | E Use | F1-F3"
+	_hud_controls.text = "WASD | Q Cover | Shift+C Slide | R Reload | TAB Score | E Use"
 	_hud_controls.modulate = Color(0.84, 0.90, 0.96)
 	vbox.add_child(_hud_controls)
 
@@ -1736,8 +1734,9 @@ func _process(_delta: float) -> void:
 				_hud_weapon.text = "SANDBOX: %s  ([1]-[6] Tools)" % _sandbox_ctrl.get_tool_label()
 			else:
 				var veh_tag := " [JEEPNEY]" if _player.driving_vehicle != null else ""
+				var cover_tag := " [IN COVER — RMB PEEK]" if _player.is_in_cover else ""
 				var burn_tag := " [BURNING!]" if _player.burn_timer > 0.0 else ""
-				_hud_weapon.text = "%s%s%s" % [_player.get_inventory_hud_text(), veh_tag, burn_tag]
+				_hud_weapon.text = "%s%s%s%s" % [_player.get_inventory_hud_text(), cover_tag, veh_tag, burn_tag]
 		if _hud_score_pill != null:
 			_hud_score_pill.visible = WorldSim.is_tdm() and not WorldSim.is_sandbox()
 			if _hud_blue_score != null:
@@ -1785,7 +1784,7 @@ func _sync_mode_ui() -> void:
 		if is_sb:
 			_hud_controls.text = "LMB Tool | RMB Look | WASD+Q/E Fly | V Cut | P AI | R Reset"
 		else:
-			_hud_controls.text = "WASD | Shift+C Slide | R Reload | TAB Score | E Use | F1-F3"
+			_hud_controls.text = "WASD | Q Cover | Shift+C Slide | R Reload | TAB Score | E Use"
 
 func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():
