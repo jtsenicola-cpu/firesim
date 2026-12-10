@@ -33,6 +33,16 @@ var _last_seen_target_pos: Vector3 = Vector3.INF
 var _last_seen_timer: float = 0.0
 var _suppress_timer: float = 0.0
 var _jeep_stuck_timer: float = 0.0
+var _danger_check_timer: float = 0.0
+var _danger_escape_dir: Vector3 = Vector3.ZERO
+var _danger_escape_timer: float = 0.0
+var _lpg_check_timer: float = 0.0
+var _lpg_trap_pos: Vector3 = Vector3.INF
+var _aim_cur_yaw: float = 0.0
+var _aim_cur_pitch: float = 0.0
+var _aim_initialized: bool = false
+var _target_acquire_timer: float = 0.0
+var _last_target_id: int = 0
 var _stuck_timer: float = 0.0
 var _last_pos: Vector3 = Vector3.ZERO
 
@@ -141,6 +151,48 @@ func compute_command(delta: float) -> InputCommand:
 		_last_seen_timer = maxf(0.0, _last_seen_timer - delta)
 	if _suppress_timer > 0.0:
 		_suppress_timer = maxf(0.0, _suppress_timer - delta)
+	if _danger_escape_timer > 0.0:
+		_danger_escape_timer = maxf(0.0, _danger_escape_timer - delta)
+	if _target_acquire_timer > 0.0:
+		_target_acquire_timer = maxf(0.0, _target_acquire_timer - delta)
+
+	# 0a. DANGER-ZONE AWARENESS: Evade live Frag Grenades (combat roll/sprint away!) & active FireHazard blazes!
+	_danger_check_timer -= delta
+	if _danger_check_timer <= 0.0:
+		_danger_check_timer = 0.18
+		var escape_vec := Vector3.ZERO
+		var urgent_grenade := false
+		for g in get_tree().get_nodes_in_group("live_grenades"):
+			if not is_instance_valid(g):
+				continue
+			var gp := (g as Node3D).global_position
+			var gd := my_pos.distance_to(gp)
+			if gd < 6.4:
+				var away := my_pos - gp
+				away.y = 0.0
+				escape_vec += (away.normalized() if away.length_squared() > 0.01 else Vector3.BACK) * 2.5
+				urgent_grenade = true
+		for fh in get_tree().get_nodes_in_group("fire_hazards"):
+			if not is_instance_valid(fh):
+				continue
+			var fp := (fh as Node3D).global_position
+			var fd := my_pos.distance_to(fp)
+			if fd < 3.4:
+				var away_f := my_pos - fp
+				away_f.y = 0.0
+				escape_vec += (away_f.normalized() if away_f.length_squared() > 0.01 else Vector3.RIGHT)
+		if escape_vec.length_squared() > 0.04:
+			_danger_escape_dir = escape_vec.normalized()
+			_danger_escape_timer = 1.15 if urgent_grenade else 0.75
+			if urgent_grenade and _fighter.roll_timer <= 0.0 and _fighter.roll_cooldown <= 0.0 and _fighter.is_on_floor():
+				_fighter.exit_cover()
+				_fighter._start_combat_roll(_danger_escape_dir)
+	if _danger_escape_timer > 0.0 and _danger_escape_dir.length_squared() > 0.04:
+		_fighter.exit_cover()
+		cmd.aim_yaw = atan2(-_danger_escape_dir.x, -_danger_escape_dir.z)
+		cmd.move_dir = Vector2(0.0, -1.0)
+		cmd.sprint = true
+		return cmd
 
 	# Controlled tactical burst-fire rhythm (slower, deliberate firefights instead of non-stop spray!)
 	_burst_timer -= delta
@@ -249,6 +301,10 @@ func compute_command(delta: float) -> InputCommand:
 	var has_los := false
 	_los_check_timer -= delta
 	if _target != null and is_instance_valid(_target) and not _target.is_ko:
+		var tid := _target.get_instance_id()
+		if tid != _last_target_id:
+			_last_target_id = tid
+			_target_acquire_timer = randf_range(0.16, 0.28)
 		to_target = _target.global_position - my_pos
 		target_dist = to_target.length()
 		if _los_check_timer <= 0.0:
@@ -258,8 +314,14 @@ func compute_command(delta: float) -> InputCommand:
 		if has_los:
 			_last_seen_target_pos = _target.global_position
 			_last_seen_timer = 3.2
+		# Opportunistic Red LPG Trap Check: shoot explosive Red LPG tanks standing right next to the enemy!
+		_lpg_check_timer -= delta
+		if _lpg_check_timer <= 0.0:
+			_lpg_check_timer = 0.45
+			_lpg_trap_pos = _find_lpg_trap_near(_target.global_position, my_pos)
 	else:
 		_cached_los = false
+		_lpg_trap_pos = Vector3.INF
 
 	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies across the map!
 	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.y >= (_assigned_perch.y - 1.0) and my_pos.distance_to(_assigned_perch) < 3.0
@@ -268,10 +330,15 @@ func compute_command(delta: float) -> InputCommand:
 		cmd.crouch = true
 		cmd.weapon_slot = FighterController.WeaponSlot.SNIPER
 		if _target != null and has_los and target_dist <= FighterController.SNIPER_RANGE * 0.94:
-			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
-			cmd.aim_pitch = clampf(atan2(to_target.y + 0.12, maxf(0.1, Vector2(to_target.x, to_target.z).length())), -0.62, 0.52)
+			var aim_pt := _lpg_trap_pos if _lpg_trap_pos.is_finite() else (_target.global_position + Vector3(0.0, 0.12, 0.0))
+			var sn_vec := aim_pt - my_pos
+			var desired_y := atan2(-sn_vec.x, -sn_vec.z)
+			var desired_p := clampf(atan2(sn_vec.y, maxf(0.1, Vector2(sn_vec.x, sn_vec.z).length())), -0.62, 0.52)
+			var slewed := _slew_aim(desired_y, desired_p, 6.2, delta)
+			cmd.aim_yaw = slewed.x
+			cmd.aim_pitch = slewed.y
 			cmd.secondary_held = true
-			cmd.primary_pressed = true
+			cmd.primary_pressed = (_target_acquire_timer <= 0.0 and absf(wrapf(desired_y - slewed.x, -PI, PI)) < 0.16)
 		return cmd
 
 	# 1b. Vertical Ladder Climb Execution when ascending a Sniper Watchtower!
@@ -342,32 +409,59 @@ func compute_command(delta: float) -> InputCommand:
 			if target_dist <= max_range:
 				engaging = true
 				cmd.weapon_slot = chosen_slot
-				cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
-				cmd.aim_pitch = clampf(atan2(to_target.y, maxf(0.1, Vector2(to_target.x, to_target.z).length())), -0.48, 0.48)
-				# Snap into nearby wall-edge or low barrier cover during mid/long-range gunfights!
-				if not _fighter.is_in_cover and _cover_reenter_cd <= 0.0 and target_dist > 11.0 and _fighter.try_enter_cover(to_target):
-					_cover_reenter_cd = 4.5
-				elif _fighter.is_in_cover and target_dist < 7.5:
-					_fighter.exit_cover()
-					_cover_reenter_cd = 3.0
+				# Human-like smooth angular aim slew + velocity leading for RPG rockets + Red LPG trap targeting!
+				var aim_world := _target.global_position
+				if _lpg_trap_pos.is_finite() and (chosen_slot == FighterController.WeaponSlot.RIFLE or chosen_slot == FighterController.WeaponSlot.SNIPER):
+					aim_world = _lpg_trap_pos
+				elif chosen_slot == FighterController.WeaponSlot.RPG:
+					var lead_t := clampf(target_dist / 26.0, 0.0, 0.95)
+					aim_world = _target.global_position + _target.velocity * lead_t
+				var aim_vec := aim_world - my_pos
+				var desired_y := atan2(-aim_vec.x, -aim_vec.z)
+				var desired_p := clampf(atan2(aim_vec.y, maxf(0.1, Vector2(aim_vec.x, aim_vec.z).length())), -0.48, 0.48)
+				var slew_spd := 6.5 if chosen_slot == FighterController.WeaponSlot.SNIPER else (12.5 if target_dist < 10.0 else 9.5)
+				var slewed := _slew_aim(desired_y, desired_p, slew_spd, delta)
+				cmd.aim_yaw = slewed.x
+				cmd.aim_pitch = slewed.y
+				var aim_aligned := absf(wrapf(desired_y - slewed.x, -PI, PI)) < 0.24
 
-				# Controlled burst-fire + peek-from-cover cadence (slower, tactical firefights!)
-				var want_fire := _burst_firing and _fighter.reload_timer <= 0.0
+				# Reload-in-Cover & Mid/Long-Range Cover Snapping!
+				if _fighter.reload_timer > 0.0:
+					if not _fighter.is_in_cover:
+						_fighter.try_enter_cover(to_target)
+					cmd.crouch = true
+					if not _fighter.is_in_cover:
+						# Crouch-retreat & strafe while reloading if no wall is right beside us!
+						cmd.move_dir = Vector2(_strafe_dir * 0.65, 0.72).normalized()
+				else:
+					if not _fighter.is_in_cover and _cover_reenter_cd <= 0.0 and target_dist > 11.0 and _fighter.try_enter_cover(to_target):
+						_cover_reenter_cd = 4.5
+					elif _fighter.is_in_cover and target_dist < 7.5:
+						_fighter.exit_cover()
+						_cover_reenter_cd = 3.0
+
+				# Controlled burst-fire + peek-from-cover cadence (respecting natural reaction acquisition & aim slew!)
+				var want_fire := _burst_firing and _fighter.reload_timer <= 0.0 and _target_acquire_timer <= 0.0 and aim_aligned
 				if _fighter.is_in_cover:
 					if want_fire:
 						cmd.secondary_held = true
 						cmd.primary_pressed = true
 						cmd.primary_held = true
-					# Otherwise stay hunkered behind cover!
+					# Otherwise stay hunkered behind cover (especially while reloading!)
 				else:
 					cmd.secondary_held = want_fire
 					cmd.primary_pressed = want_fire
 					cmd.primary_held = want_fire
-					if chosen_slot == FighterController.WeaponSlot.SNIPER and target_dist > 34.0:
-						cmd.crouch = true
-					elif target_dist > 6.0 and target_dist < 44.0:
-						cmd.move_dir = Vector2(_strafe_dir * 0.68, -0.15 if target_dist > 20.0 else 0.14)
-				if target_dist > 9.0 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.008:
+					if _fighter.reload_timer <= 0.0:
+						if chosen_slot == FighterController.WeaponSlot.SNIPER and target_dist > 34.0:
+							cmd.crouch = true
+						elif target_dist > 6.0 and target_dist < 44.0:
+							var sep_local := _get_ally_separation_local(cmd.aim_yaw)
+							cmd.move_dir = (Vector2(_strafe_dir * 0.68, -0.15 if target_dist > 20.0 else 0.14) + sep_local * 0.55).limit_length(1.0)
+				# Throw Frag Grenade to flush enemies hunkered in cover (or mid-range clusters)!
+				var enemy_in_cover := _target.is_in_cover
+				var frag_chance := 0.045 if enemy_in_cover else 0.008
+				if target_dist > 8.5 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < frag_chance:
 					cmd.grenade_pressed = true
 	elif not melee_only and has_rifle and (_fighter.ai_role == "assault" or _fighter.ai_role == "demo") and _target != null and not has_los and _last_seen_timer > 0.0 and _last_seen_target_pos.is_finite() and target_dist > 10.0 and target_dist < 42.0:
 		# SUPPRESS-AND-FLANK: Pin the enemy's cover edge with suppressive Rifle bursts so flanking teammates can push the alley!
@@ -395,11 +489,15 @@ func compute_command(delta: float) -> InputCommand:
 		move_vec.y = 0.0
 		if move_vec.length_squared() > 0.04:
 			var world_dir := move_vec.normalized()
-			cmd.aim_yaw = atan2(-world_dir.x, -world_dir.z)
-			cmd.move_dir = Vector2(0.0, -1.0)
+			var nav_yaw := atan2(-world_dir.x, -world_dir.z)
+			var slewed_nav := _slew_aim(nav_yaw, 0.0, 10.5, delta)
+			cmd.aim_yaw = slewed_nav.x
+			var sep_local := _get_ally_separation_local(cmd.aim_yaw)
+			cmd.move_dir = (Vector2(0.0, -1.0) + sep_local * 0.65).normalized()
 			cmd.sprint = (target_dist > 26.0)
-		if not melee_only and _target != null and not has_los and target_dist > 7.5 and target_dist < 18.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.012:
-			cmd.aim_yaw = atan2(-to_target.x, -to_target.z)
+		if not melee_only and _target != null and not has_los and target_dist > 7.5 and target_dist < 19.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.022:
+			var g_lead := _target.global_position + _target.velocity * clampf(target_dist / 14.0, 0.0, 0.75) - my_pos
+			cmd.aim_yaw = atan2(-g_lead.x, -g_lead.z)
 			cmd.grenade_pressed = true
 
 	return cmd
@@ -622,12 +720,61 @@ func _pick_best_target() -> FighterController:
 		# Immediate threat awareness: prioritize whoever just shot us!
 		if _fighter._time_since_damage < 2.2 and f == _fighter.last_attacker:
 			score += 55.0
+		# 2-Man Buddy Support: turn & cover any nearby ally (<18m) who just took fire or got crippled!
+		for ally in WorldSim.fighters:
+			if ally == _fighter or not is_instance_valid(ally) or ally.is_ko or not WorldSim.are_allies(_fighter, ally):
+				continue
+			if (ally._time_since_damage < 1.8 or ally.is_crippled) and ally.last_attacker == f and _fighter.global_position.distance_to((ally as Node3D).global_position) < 18.0:
+				score += 48.0
+				break
 		if f == _target:
 			score += 8.0
 		if score > best_score:
 			best_score = score
 			best = f
 	return best
+
+func _slew_aim(desired_yaw: float, desired_pitch: float, speed: float, delta: float) -> Vector2:
+	if not _aim_initialized:
+		_aim_cur_yaw = desired_yaw
+		_aim_cur_pitch = desired_pitch
+		_aim_initialized = true
+	else:
+		var t := clampf(speed * delta, 0.0, 1.0)
+		_aim_cur_yaw = lerp_angle(_aim_cur_yaw, desired_yaw, t)
+		_aim_cur_pitch = lerpf(_aim_cur_pitch, desired_pitch, t)
+	return Vector2(_aim_cur_yaw, _aim_cur_pitch)
+
+func _get_ally_separation_local(ref_yaw: float) -> Vector2:
+	var my_pos := _fighter.global_position
+	var push := Vector3.ZERO
+	for ally in WorldSim.fighters:
+		if ally == _fighter or not is_instance_valid(ally) or ally.is_ko or not WorldSim.are_allies(_fighter, ally):
+			continue
+		var diff := my_pos - (ally as Node3D).global_position
+		diff.y = 0.0
+		var d2 := diff.length_squared()
+		if d2 > 0.01 and d2 < 6.76: # 2.6m separation radius
+			var d := sqrt(d2)
+			push += (diff / d) * ((2.6 - d) / 2.6)
+	if push.length_squared() < 0.01:
+		return Vector2.ZERO
+	var local_p := Basis(Vector3.UP, ref_yaw).inverse() * push
+	return Vector2(local_p.x, local_p.z).limit_length(1.0)
+
+func _find_lpg_trap_near(enemy_pos: Vector3, my_pos: Vector3) -> Vector3:
+	for prop in get_tree().get_nodes_in_group("explosive_props"):
+		if not is_instance_valid(prop) or bool(prop.get("detonated")):
+			continue
+		var pp := (prop as Node3D).global_position + Vector3(0.0, 0.5, 0.0)
+		if pp.distance_to(enemy_pos) <= 4.8 and pp.distance_to(my_pos) > 7.0:
+			var space := _fighter.get_world_3d().direct_space_state
+			var q := PhysicsRayQueryParameters3D.create(my_pos + Vector3(0.0, 1.45, 0.0), pp)
+			q.exclude = [_fighter]
+			var res := space.intersect_ray(q)
+			if res and res.collider == prop:
+				return pp
+	return Vector3.INF
 
 func _has_line_of_sight(other: FighterController) -> bool:
 	var space := _fighter.get_world_3d().direct_space_state

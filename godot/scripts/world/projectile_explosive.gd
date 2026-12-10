@@ -15,6 +15,8 @@ func launch(origin: Vector3, vel: Vector3, shooter: Node, grenade_mode: bool = f
 	owner_fighter = shooter
 	is_grenade = grenade_mode
 	fuse = 1.65 if grenade_mode else 4.0
+	if is_grenade:
+		add_to_group("live_grenades")
 
 	var mesh := MeshInstance3D.new()
 	if is_grenade:
