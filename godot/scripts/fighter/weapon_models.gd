@@ -24,12 +24,27 @@ var _rifle_mag: MeshInstance3D = null
 var _rifle_mag_base: Vector3 = Vector3(0.0, -0.075, -0.11)
 var _sniper_mag: MeshInstance3D = null
 var _sniper_mag_base: Vector3 = Vector3(0.0, -0.055, -0.10)
+var _sniper_bolt: MeshInstance3D = null
+var _sniper_bolt_base: Vector3 = Vector3(0.045, 0.065, 0.02)
 var _rpg_warhead: Node3D = null
 var _reload_timer: float = 0.0
 var _reload_duration: float = 1.45
 var _reload_slot: int = 1
 var _mag_dropped: bool = false
 var _bolt_racked: bool = false
+var _equip_timer: float = 0.0
+var _equip_duration: float = 0.34
+var _bolt_cycle_timer: float = 0.0
+var _bolt_cycle_duration: float = 0.72
+var _current_slot: int = 0
+const FOREGRIP_LOCAL := {
+	1: Vector3(0.0, -0.015, -0.30),
+	2: Vector3(0.0, -0.015, 0.16),
+	3: Vector3(0.0, -0.01, -0.22),
+	4: Vector3(0.0, -0.02, -0.22),
+	5: Vector3(0.0, 0.02, -0.24),
+	6: Vector3(0.0, 0.015, -0.32),
+}
 
 func setup(skeleton: Skeleton3D) -> void:
 	if skeleton == null:
@@ -93,15 +108,32 @@ func setup(skeleton: Skeleton3D) -> void:
 	set_weapon_slot(1)
 
 func set_weapon_slot(slot: int) -> void:
+	var changed := (slot != _current_slot)
+	_current_slot = slot
 	if _slot_offsets.has(slot):
 		var cfg: Dictionary = _slot_offsets[slot]
 		_base_pos = cfg["pos"]
 		_base_rot_deg = cfg["rot"]
 	cancel_reload()
+	_bolt_cycle_timer = 0.0
+	if _sniper_bolt != null:
+		_sniper_bolt.position = _sniper_bolt_base
+		_sniper_bolt.rotation_degrees = Vector3.ZERO
 	for k in _models.keys():
 		var m: Node3D = _models[k]
 		if is_instance_valid(m):
 			m.visible = (int(k) == slot)
+	if changed and slot > 0:
+		_equip_timer = _equip_duration
+
+func trigger_bolt_cycle(duration: float = 0.72) -> void:
+	_bolt_cycle_duration = maxf(0.35, duration)
+	_bolt_cycle_timer = _bolt_cycle_duration
+
+func get_foregrip_world_pos(slot: int) -> Vector3:
+	if _holder == null or not _holder.is_inside_tree() or not FOREGRIP_LOCAL.has(slot):
+		return Vector3.INF
+	return _holder.to_global(FOREGRIP_LOCAL[slot] as Vector3)
 
 func trigger_muzzle_flash() -> void:
 	if _muzzle_flash != null:
@@ -228,6 +260,52 @@ func _process(delta: float) -> void:
 		_holder.rotation_degrees = _base_rot_deg + Vector3(-24.0 * tilt_env + bolt_kick * 120.0, 14.0 * tilt_env, 36.0 * tilt_env)
 		if _reload_timer <= 0.0:
 			cancel_reload()
+		return
+
+	# Smooth Equip / Draw from sling animation when switching weapons!
+	if _equip_timer > 0.0:
+		_equip_timer = maxf(0.0, _equip_timer - delta)
+		var ep := 1.0 - clampf(_equip_timer / maxf(0.01, _equip_duration), 0.0, 1.0)
+		var inv := pow(1.0 - ep, 2.2)
+		var settle := sin(ep * PI) * 0.015
+		_holder.position = _base_pos + Vector3(0.05 * inv, -0.22 * inv + settle, 0.14 * inv)
+		_holder.rotation_degrees = _base_rot_deg + Vector3(-48.0 * inv, 22.0 * inv, 34.0 * inv)
+		if _equip_timer <= 0.0:
+			_holder.position = _base_pos
+			_holder.rotation_degrees = _base_rot_deg
+		return
+
+	# Crisp Sniper Bolt-Action Cycling animation (cant -> lift bolt -> pull back -> chamber forward -> lock)
+	if _bolt_cycle_timer > 0.0:
+		_bolt_cycle_timer = maxf(0.0, _bolt_cycle_timer - delta)
+		var bp := 1.0 - clampf(_bolt_cycle_timer / maxf(0.01, _bolt_cycle_duration), 0.0, 1.0)
+		var cant := 0.0
+		if bp < 0.18:
+			cant = smoothstep(0.0, 0.18, bp)
+		elif bp < 0.78:
+			cant = 1.0
+		else:
+			cant = 1.0 - smoothstep(0.78, 1.0, bp)
+		var pull := 0.0
+		var lift := 0.0
+		if bp >= 0.16 and bp < 0.42:
+			var t := (bp - 0.16) / 0.26
+			lift = smoothstep(0.0, 0.35, t)
+			pull = smoothstep(0.25, 1.0, t)
+		elif bp >= 0.42 and bp < 0.72:
+			var t := (bp - 0.42) / 0.30
+			pull = 1.0 - smoothstep(0.0, 0.75, t)
+			lift = 1.0 - smoothstep(0.65, 1.0, t)
+		if _sniper_bolt != null:
+			_sniper_bolt.position = _sniper_bolt_base + Vector3(0.0, lift * 0.018, pull * 0.095)
+			_sniper_bolt.rotation_degrees = Vector3(0.0, 0.0, lift * 42.0)
+		_recoil_z = lerpf(_recoil_z, 0.0, clampf(delta * 14.0, 0.0, 1.0))
+		_recoil_pitch = lerpf(_recoil_pitch, 0.0, clampf(delta * 12.0, 0.0, 1.0))
+		_holder.position = _base_pos + Vector3(0.015 * cant, -0.018 * cant - _recoil_z * 0.4, _recoil_z + pull * 0.025)
+		_holder.rotation_degrees = _base_rot_deg + Vector3(_recoil_pitch - 8.0 * cant, 10.0 * cant, 20.0 * cant)
+		if _bolt_cycle_timer <= 0.0 and _sniper_bolt != null:
+			_sniper_bolt.position = _sniper_bolt_base
+			_sniper_bolt.rotation_degrees = Vector3.ZERO
 		return
 
 	if _recoil_z > 0.0005 or _recoil_pitch > 0.05:
@@ -380,7 +458,7 @@ func _build_sniper_rifle(parent: Node3D) -> Node3D:
 	_add_cyl(root, Vector3(0.0, 0.145, -0.10), 0.024, 0.028, 0.34, gunmetal)
 	_add_cyl(root, Vector3(0.0, 0.145, -0.28), 0.028, 0.028, 0.02, lens)
 	_add_cyl(root, Vector3(0.0, 0.178, -0.08), 0.012, 0.012, 0.024, gunmetal, Vector3.ZERO)
-	_add_box(root, Vector3(0.045, 0.065, 0.02), Vector3(0.055, 0.016, 0.016), gunmetal)
+	_sniper_bolt = _add_box(root, _sniper_bolt_base, Vector3(0.055, 0.016, 0.016), gunmetal)
 	_add_box(root, Vector3(0.0, 0.088, 0.24), Vector3(0.046, 0.034, 0.15), chassis)
 	for bx in [-0.042, 0.042]:
 		_add_cyl(root, Vector3(bx, 0.012, -0.44), 0.008, 0.008, 0.24, gunmetal)

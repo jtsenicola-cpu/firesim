@@ -52,6 +52,7 @@ var _hips_idx: int = -1
 var _elapsed: float = 0.0
 var _hit_local_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _brace_side: float = 1.0
+var _is_explosive_launch: bool = false
 
 func setup(skeleton: Skeleton3D) -> bool:
 	if skeleton == null:
@@ -163,6 +164,7 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 	_elapsed = 0.0
 	muscle_strength = 1.0
 	_brace_side = -1.0 if randf() < 0.5 else 1.0
+	_is_explosive_launch = is_explosive
 	_hit_local_dir = hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
 
 	_simulator.active = true
@@ -182,17 +184,17 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 			closest_pb = p
 
 	var kick_dir := hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.1, 1.0)
-	var kick_speed := clampf(hit_impulse.length() * (0.095 if is_explosive else 0.055), 1.4, 9.5 if is_explosive else 4.6)
+	var kick_speed := clampf(hit_impulse.length() * (0.145 if is_explosive else 0.055), 1.4, 15.5 if is_explosive else 4.6)
 
 	if is_explosive:
-		# Explosions & Grapple Throws hurl the whole body airborne with realistic center-of-mass tumble!
-		var whole_kick := kick_dir * (kick_speed * 0.72) + Vector3.UP * clampf(kick_speed * 0.34, 1.6, 4.2)
+		# High-momentum Euphoria explosion launch: sends fighter tumbling airborne into walls/cars!
+		var whole_kick := kick_dir * (kick_speed * 0.92) + Vector3.UP * clampf(kick_speed * 0.52, 4.2, 7.6)
 		var spin_axis := Vector3.UP.cross(kick_dir)
 		spin_axis = spin_axis.normalized() if spin_axis.length_squared() > 0.01 else Vector3.RIGHT
 		for pb in _phys_bones.values():
 			var p: PhysicalBone3D = pb
 			p.linear_velocity += whole_kick
-			p.angular_velocity += spin_axis * randf_range(2.2, 4.2)
+			p.angular_velocity += spin_axis * randf_range(3.8, 6.8) + Vector3.UP * randf_range(-2.6, 2.6)
 	else:
 		# Bullet / Melee handoff: apply COHERENT linear velocity across all bones (zero joint pulling!)
 		# and express the localized hit stagger as pure rotational torque!
@@ -214,6 +216,12 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 		if _phys_bones.has(limb_name):
 			var lpb := _phys_bones[limb_name] as PhysicalBone3D
 			lpb.angular_velocity += Vector3(randf_range(-1.8, 1.8), randf_range(-1.4, 1.4), randf_range(-1.8, 1.8))
+
+func get_hips_world_pos() -> Vector3:
+	var hips_pb: PhysicalBone3D = _phys_bones.get("mixamorig_Hips" if _is_mixamo else "Hips_16", null)
+	if hips_pb != null and is_instance_valid(hips_pb):
+		return hips_pb.global_position
+	return Vector3.INF
 
 func deactivate() -> void:
 	if _simulator == null:
@@ -237,6 +245,7 @@ func _physics_process(delta: float) -> void:
 	# 1. TRUE EUPHORIA ACTIVE MUSCLE REACTIONS (pure rotational torque ONLY — zero linear bone stretching!)
 	if muscle_strength > 0.05:
 		var m := muscle_strength
+		var flail_osc := sin(_elapsed * 16.0) if (_is_explosive_launch and _elapsed < 0.85) else 0.0
 		var head_pb: PhysicalBone3D = _phys_bones.get("mixamorig_Head" if _is_mixamo else "Head_6", null)
 		if head_pb != null:
 			head_pb.angular_velocity += hips_basis.x * (2.6 * m * delta)
@@ -248,6 +257,9 @@ func _physics_process(delta: float) -> void:
 			var apb: PhysicalBone3D = _phys_bones.get(arm_info[0], null)
 			if apb != null:
 				var side: float = float(arm_info[1])
+				if absf(flail_osc) > 0.01:
+					# Airborne windmill flailing during explosion launch!
+					apb.angular_velocity += hips_basis.x * (side * flail_osc * 11.0 * m * delta) + hips_basis.z * (side * 4.5 * m * delta)
 				apb.angular_velocity += hips_basis.x * (2.4 * m * delta) + hips_up * (1.6 * side * m * delta)
 		var fore_names: Array = ["mixamorig_LeftForeArm", "mixamorig_RightForeArm"] if _is_mixamo else ["ForeL_1", "ForeR_4"]
 		for fore_name in fore_names:
