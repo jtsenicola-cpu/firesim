@@ -10,6 +10,7 @@ var _hit_timer: float = 0.0
 var _hit_duration: float = 0.20
 var _hit_was_kill: bool = false
 var _damage_vignette: float = 0.0
+var _concussion_flash: float = 0.0
 var _dir_angle: float = 0.0
 var _dir_timer: float = 0.0
 var _callout_text: String = ""
@@ -30,6 +31,10 @@ func trigger_hitmarker(was_kill: bool) -> void:
 
 func trigger_damage_vignette(strength: float = 0.75) -> void:
 	_damage_vignette = clampf(maxf(_damage_vignette, strength), 0.0, 1.0)
+	queue_redraw()
+
+func trigger_shell_shock_flash(strength: float = 0.75) -> void:
+	_concussion_flash = clampf(maxf(_concussion_flash, strength), 0.0, 1.0)
 	queue_redraw()
 
 func trigger_directional_damage(rel_angle_rad: float) -> void:
@@ -63,6 +68,9 @@ func _process(delta: float) -> void:
 	if _damage_vignette > 0.0:
 		_damage_vignette = maxf(0.0, _damage_vignette - delta * 2.2)
 		queue_redraw()
+	if _concussion_flash > 0.0:
+		_concussion_flash = maxf(0.0, _concussion_flash - delta * 0.85)
+		queue_redraw()
 	if _dir_timer > 0.0:
 		_dir_timer = maxf(0.0, _dir_timer - delta)
 		queue_redraw()
@@ -73,6 +81,9 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var vp := get_viewport_rect().size
 	var c := vp * 0.5
+	# Translucent warm-white concussion flash during nearby explosion shell-shock!
+	if _concussion_flash > 0.01:
+		draw_rect(Rect2(Vector2.ZERO, vp), Color(1.0, 0.96, 0.88, _concussion_flash * 0.34), true)
 	# Translucent crimson edge damage flash vignette!
 	if _damage_vignette > 0.01:
 		var a := _damage_vignette * 0.42

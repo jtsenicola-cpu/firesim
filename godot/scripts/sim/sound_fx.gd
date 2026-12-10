@@ -10,10 +10,16 @@ var _streams: Dictionary = {} ## name -> AudioStreamWAV
 var _pool_3d: Array[AudioStreamPlayer3D] = []
 var _pool_idx: int = 0
 var _ui_player: AudioStreamPlayer = null
+var _tinnitus_player: AudioStreamPlayer = null
+var _ambient_player: AudioStreamPlayer = null
+var _shell_lp_effect: AudioEffectLowPassFilter = null
+var _shell_shock_timer: float = 0.0
+var _shell_shock_duration: float = 2.4
 var _cooldowns: Dictionary = {} ## sound_name -> last_play_msec
 
 func _ready() -> void:
 	_build_all_streams()
+	_setup_master_acoustics()
 	for i in range(POOL_3D_SIZE):
 		var p := AudioStreamPlayer3D.new()
 		p.max_distance = 165.0
@@ -23,6 +29,48 @@ func _ready() -> void:
 		_pool_3d.append(p)
 	_ui_player = AudioStreamPlayer.new()
 	add_child(_ui_player)
+	_tinnitus_player = AudioStreamPlayer.new()
+	add_child(_tinnitus_player)
+	_ambient_player = AudioStreamPlayer.new()
+	_ambient_player.stream = _streams["ambient_barangay"]
+	_ambient_player.volume_db = -18.5
+	add_child(_ambient_player)
+	_ambient_player.play()
+
+func _setup_master_acoustics() -> void:
+	# Subtle open-valley outdoor reverb + dynamic shell-shock low-pass filter on Master bus!
+	var rev := AudioEffectReverb.new()
+	rev.room_size = 0.42
+	rev.damping = 0.55
+	rev.spread = 0.85
+	rev.wet = 0.14
+	rev.dry = 0.92
+	AudioServer.add_bus_effect(0, rev)
+
+	_shell_lp_effect = AudioEffectLowPassFilter.new()
+	_shell_lp_effect.cutoff_hz = 20500.0
+	_shell_lp_effect.resonance = 0.55
+	AudioServer.add_bus_effect(0, _shell_lp_effect)
+
+func trigger_shell_shock(intensity: float = 0.85) -> void:
+	var str_val := clampf(intensity, 0.25, 1.0)
+	_shell_shock_duration = lerpf(1.6, 2.8, str_val)
+	_shell_shock_timer = maxf(_shell_shock_timer, _shell_shock_duration)
+	if _shell_lp_effect != null:
+		_shell_lp_effect.cutoff_hz = lerpf(1400.0, 520.0, str_val)
+	if _tinnitus_player != null and _streams.has("tinnitus"):
+		_tinnitus_player.stop()
+		_tinnitus_player.stream = _streams["tinnitus"]
+		_tinnitus_player.volume_db = lerpf(-16.0, -7.5, str_val)
+		_tinnitus_player.play()
+
+func _process(delta: float) -> void:
+	if _shell_shock_timer > 0.0:
+		_shell_shock_timer = maxf(0.0, _shell_shock_timer - delta)
+		if _shell_lp_effect != null:
+			var t := 1.0 - clampf(_shell_shock_timer / maxf(0.1, _shell_shock_duration), 0.0, 1.0)
+			# Exponential recovery back to crystal-clear 20.5 kHz audio!
+			_shell_lp_effect.cutoff_hz = lerpf(580.0, 20500.0, t * t)
 
 func play_3d(sound_name: String, world_pos: Vector3, volume_db: float = 0.0, pitch_jitter: float = 0.08, min_interval_ms: int = 35) -> void:
 	if not _streams.has(sound_name) or _pool_3d.is_empty():
@@ -87,6 +135,11 @@ func _build_all_streams() -> void:
 	_streams["headshot_bell"] = _synth_headshot_bell()
 	_streams["killstreak"] = _synth_killstreak()
 	_streams["engine"] = _synth_engine()
+	_streams["bullet_crack"] = _synth_bullet_crack()
+	_streams["bullet_whiz"] = _synth_bullet_whiz()
+	_streams["tinnitus"] = _synth_tinnitus()
+	_streams["radio_chirp"] = _synth_radio_chirp()
+	_streams["ambient_barangay"] = _synth_ambient_barangay()
 
 func _synth_rifle() -> AudioStreamWAV:
 	var n := int(SAMPLE_RATE * 0.16)
@@ -344,3 +397,87 @@ func _synth_engine() -> AudioStreamWAV:
 		var chug := sin(TAU * 68.0 * t) * 0.55 + sin(TAU * 136.0 * t) * 0.30 + randf_range(-0.15, 0.15)
 		out[i] = clampf(chug * env * 0.55, -1.0, 1.0)
 	return _make_wav(out)
+
+func _synth_bullet_crack() -> AudioStreamWAV:
+	# Sharp supersonic N-wave shock-crack + air rip when a round passes within 4.5m of your head!
+	var n := int(SAMPLE_RATE * 0.15)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var snap := randf_range(-1.0, 1.0) * exp(-t * 95.0) * 1.15
+		var whip := sin(TAU * lerpf(2600.0, 480.0, clampf(t / 0.09, 0.0, 1.0)) * t) * exp(-t * 32.0) * 0.55
+		var air := randf_range(-1.0, 1.0) * exp(-t * 22.0) * 0.28
+		out[i] = clampf((snap + whip + air) * 0.90, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_bullet_whiz() -> AudioStreamWAV:
+	# Doppler-shifted air whistle for near-miss rounds passing 4.5m..9.5m away!
+	var n := int(SAMPLE_RATE * 0.22)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := sin(PI * clampf(t / 0.22, 0.0, 1.0))
+		var freq := lerpf(1650.0, 520.0, clampf(t / 0.22, 0.0, 1.0))
+		var tone := sin(TAU * freq * t) * 0.38
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.18)
+		out[i] = clampf((tone + lp * 0.45) * env * 0.72, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_tinnitus() -> AudioStreamWAV:
+	# High-pitched 4.1 kHz concussion ear-ringing with smooth fade-out
+	var n := int(SAMPLE_RATE * 2.5)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := smoothstep(0.0, 0.06, t) * exp(-t * 1.15)
+		var ring := sin(TAU * 4120.0 * t) * 0.65 + sin(TAU * 4135.0 * t) * 0.35
+		out[i] = clampf(ring * env * 0.42, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_radio_chirp() -> AudioStreamWAV:
+	# Crisp military walkie-talkie squelch beep for squad kill/collapse updates
+	var n := int(SAMPLE_RATE * 0.11)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := smoothstep(0.0, 0.01, t) * (1.0 - smoothstep(0.075, 0.11, t))
+		var beep := sin(TAU * (1980.0 if t < 0.055 else 2420.0) * t) * 0.55
+		var static_n := randf_range(-1.0, 1.0) * 0.22
+		out[i] = clampf((beep + static_n) * env * 0.50, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_ambient_barangay() -> AudioStreamWAV:
+	# Seamless 6.0s tropical Barangay breeze rustling palms + gentle distant tropical bird chirps!
+	var dur := 6.0
+	var n := int(SAMPLE_RATE * dur)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	var lp2 := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var gust := 0.55 + 0.45 * sin(TAU * t / dur)
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.025)
+		lp2 = lerpf(lp2, lp, 0.08)
+		var breeze := lp2 * gust * 0.48
+		# Two gentle distant tropical bird chirps per loop
+		var bird := 0.0
+		if t > 1.2 and t < 1.38:
+			var bt := (t - 1.2) / 0.18
+			bird += sin(TAU * lerpf(2400.0, 3250.0, bt) * t) * sin(PI * bt) * 0.12
+		elif t > 4.1 and t < 4.26:
+			var bt2 := (t - 4.1) / 0.16
+			bird += sin(TAU * lerpf(3100.0, 2200.0, bt2) * t) * sin(PI * bt2) * 0.10
+		# Crossfade loop boundaries cleanly
+		var loop_env := smoothstep(0.0, 0.15, t) * smoothstep(dur, dur - 0.15, t)
+		out[i] = clampf((breeze + bird) * (0.4 + 0.6 * loop_env), -1.0, 1.0)
+	var wav := _make_wav(out)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	return wav

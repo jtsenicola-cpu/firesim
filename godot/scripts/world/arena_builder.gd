@@ -67,6 +67,7 @@ func _ready() -> void:
 		_player.damage_taken.connect(_on_player_damaged)
 		_player.combat_callout.connect(_on_player_callout)
 		_player.directional_hit.connect(_on_player_dir_hit)
+		_player.shell_shocked.connect(_on_player_shell_shocked)
 	_check_cli_screenshot()
 
 func _check_cli_screenshot() -> void:
@@ -1816,11 +1817,18 @@ func _on_player_dir_hit(rel_angle: float) -> void:
 	if _crosshair_hud != null:
 		_crosshair_hud.trigger_directional_damage(rel_angle)
 
+func _on_player_shell_shocked(strength: float) -> void:
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_shell_shock_flash(strength)
+
 func _on_mode_changed(_new_mode: int) -> void:
 	_sync_mode_ui()
 
 func _on_kill_recorded(killer_name: String, victim_name: String, weapon: String) -> void:
 	_push_feed("%s eliminated %s (%s)" % [killer_name, victim_name, weapon])
+	if _player != null and killer_name != _player.fighter_name:
+		SoundFX.play_ui("radio_chirp", -13.5, randf_range(0.94, 1.06))
 
 func _on_building_collapsed(house_id: int, floor_index: int) -> void:
 	_push_feed("HOUSE %d STRUCTURAL COLLAPSE! (Floor %d load-bearing failure!)" % [house_id + 1, floor_index + 1])
+	SoundFX.play_ui("radio_chirp", -11.0, 0.88)

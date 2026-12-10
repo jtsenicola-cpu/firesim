@@ -35,6 +35,7 @@ signal weapon_picked_up(label: String)
 signal damage_taken(amount: float)
 signal combat_callout(text: String, col: Color)
 signal directional_hit(rel_angle: float)
+signal shell_shocked(strength: float)
 
 var hp: float = 100.0
 var _time_since_damage: float = 10.0
@@ -899,6 +900,28 @@ func _on_world_explosion(world_pos: Vector3, radius: float) -> void:
 	if d < radius * 4.5:
 		var strength := clampf(1.0 - d / (radius * 4.5), 0.15, 1.0)
 		_shake_trauma = minf(1.0, _shake_trauma + strength * 0.85)
+	var shock_range := maxf(13.0, radius * 2.2)
+	if d < shock_range and not WorldSim.is_sandbox():
+		var shock_str := clampf(1.0 - d / shock_range, 0.25, 1.0)
+		SoundFX.trigger_shell_shock(shock_str)
+		shell_shocked.emit(shock_str)
+
+func _check_bullet_flyby_crack(seg_start: Vector3, seg_end: Vector3, is_sniper: bool) -> void:
+	if is_player:
+		return
+	for f in WorldSim.fighters:
+		if not is_instance_valid(f) or not f.is_player or f.is_ko:
+			continue
+		var p_head: Vector3 = (f as Node3D).global_position + Vector3(0.0, 1.5, 0.0)
+		if seg_start.distance_to(p_head) < 2.2:
+			continue
+		var closest := Geometry3D.get_closest_point_to_segment(p_head, seg_start, seg_end)
+		var d := closest.distance_to(p_head)
+		if d > 0.55 and d <= 4.6:
+			SoundFX.play_3d("bullet_crack", closest, 2.5 if is_sniper else -0.5, 0.10, 85)
+			(f as FighterController).add_trauma(0.11 if is_sniper else 0.05)
+		elif d > 4.6 and d <= 9.8:
+			SoundFX.play_3d("bullet_whiz", closest, -3.5 if is_sniper else -6.5, 0.12, 110)
 
 func _try_interact_world() -> void:
 	# 0. Check nearby Watchtower Ladders first!
@@ -1132,6 +1155,7 @@ func _perform_rifle_shot() -> void:
 		else:
 			_spawn_impact_sparks(res.position, res.normal)
 			WorldSim.spawn_bullet_hole(res.position, res.normal, false)
+	_check_bullet_flyby_crack(origin, end_pos, false)
 	_spawn_tracer_and_muzzle(origin, end_pos)
 
 func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
@@ -1225,6 +1249,7 @@ func _perform_sniper_shot() -> void:
 		else:
 			_spawn_impact_sparks(res.position, res.normal)
 			WorldSim.spawn_bullet_hole(res.position, res.normal, true)
+	_check_bullet_flyby_crack(origin, end_pos, true)
 	_spawn_stream_beam(origin, end_pos, Color(1.0, 0.96, 0.80), 0.024)
 
 func _fire_rpg_rocket() -> void:
