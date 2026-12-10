@@ -29,6 +29,8 @@ var _skeleton: Skeleton3D = null
 var _simulator: PhysicalBoneSimulator3D = null
 var _phys_bones: Dictionary = {} ## bone_name -> PhysicalBone3D
 var _bone_indices: Array[int] = []
+var _rest_positions: Dictionary = {} ## bone_idx -> Vector3 (exact rest local origin, locks zero stretching!)
+var _hips_idx: int = -1
 var _elapsed: float = 0.0
 var _hit_local_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _brace_side: float = 1.0
@@ -108,10 +110,14 @@ func setup(skeleton: Skeleton3D) -> bool:
 		_simulator.add_child(pb)
 		_phys_bones[bname] = pb
 		_bone_indices.append(bone_idx)
+		_rest_positions[bone_idx] = _skeleton.get_bone_rest(bone_idx).origin
+		if bname == "Hips_16":
+			_hips_idx = bone_idx
 
-	# CRITICAL FIX: soldier.glb's Sketchfab_model has scale=(1.614, 1.614, 1.614).
-	# PhysicsServer3D orthonormalizes PhysicalBone3D transforms to scale=1.0, which divides every
-	# bone's pose scale by 1.614 (shrinking the soldier to 62%!). Restore pose scale = (1,1,1) after sim!
+	# CRITICAL FIX:
+	# 1) Restore every bone's local scale to Vector3.ONE (fixes Sketchfab_model 1.614x shrinking!)
+	# 2) Lock every child bone's local position to its exact rest origin (makes neck/arm stretching
+	#    and detached elbows 100% mathematically IMPOSSIBLE while keeping full Euphoria physics rotation!)
 	_simulator.modification_processed.connect(_restore_bone_scales)
 	_simulator.active = false
 	return _phys_bones.size() > 0
@@ -121,6 +127,8 @@ func _restore_bone_scales() -> void:
 		return
 	for bidx in _bone_indices:
 		_skeleton.set_bone_pose_scale(bidx, Vector3.ONE)
+		if bidx != _hips_idx:
+			_skeleton.set_bone_pose_position(bidx, _rest_positions[bidx])
 
 func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3, is_explosive: bool = false) -> void:
 	if _simulator == null or _phys_bones.is_empty():
