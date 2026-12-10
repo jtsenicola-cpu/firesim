@@ -56,6 +56,7 @@ func apply_structural_damage(_raw_amount: float, _damage_kind: String, hit_pos: 
 	if broken:
 		return
 	broken = true
+	SoundFX.play_3d("glass", global_position, -2.5, 0.14, 70)
 	_spawn_glass_shards(hit_pos)
 	queue_free()
 

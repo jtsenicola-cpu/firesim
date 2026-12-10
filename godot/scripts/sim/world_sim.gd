@@ -238,6 +238,7 @@ func _evaluate_house_load_path(hid: int, fl: int, breach_pos: Vector3) -> void:
 		# Trigger full staged pancake collapse of upper floor, roof & all attached trims/windows!
 		collapsed[fl] = true
 		building_collapsed.emit(hid, fl)
+		SoundFX.play_3d("collapse", breach_pos, 4.5, 0.08, 220)
 		explosion_occurred.emit(breach_pos, 9.0)
 		var decors: Array = entry.get("decor", [])
 		for d in decors:
@@ -348,6 +349,7 @@ func trigger_explosion(center: Vector3, radius: float, wall_damage: float, fight
 	if not is_authority():
 		return
 	explosion_occurred.emit(center, radius)
+	SoundFX.play_3d("explosion", center, 4.0, 0.10, 120)
 	_spawn_explosion_vfx(center, radius)
 
 	# 0. Carve real 3D blast crater into TerrainDeformer & refresh WaterGrid bed so water pools inside!

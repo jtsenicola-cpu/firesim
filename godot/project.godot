@@ -22,6 +22,7 @@ config/features=PackedStringArray("4.7", "Forward Plus")
 [autoload]
 
 WorldSim="*res://scripts/sim/world_sim.gd"
+SoundFX="*res://scripts/sim/sound_fx.gd"
 
 [display]
 

@@ -42,6 +42,7 @@ func _ready() -> void:
 	_pivot.add_child(body)
 
 func toggle_door() -> void:
+	SoundFX.play_3d("door", global_position, -4.0, 0.10, 100)
 	if is_open:
 		close_door()
 	else:

@@ -15,6 +15,7 @@ extends CharacterBody3D
 
 const EuphoriaRagdollScript := preload("res://scripts/fighter/euphoria_ragdoll.gd")
 const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
+const WeaponModelsScript := preload("res://scripts/fighter/weapon_models.gd")
 
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
@@ -59,6 +60,8 @@ var _meshes: Array[MeshInstance3D] = []
 var _hit_flash_mat: StandardMaterial3D = null
 var _body_collider: CollisionShape3D = null
 var _contact_shadow: MeshInstance3D = null
+var _weapon_models: Node = null
+var _last_visual_slot: int = -1
 var _skeleton: Skeleton3D = null
 var _ragdoll: Node = null
 
@@ -112,6 +115,10 @@ func _setup_soldier_model() -> void:
 			_ragdoll.name = "EuphoriaRagdoll"
 			add_child(_ragdoll)
 			_ragdoll.setup(_skeleton)
+			_weapon_models = WeaponModelsScript.new()
+			_weapon_models.setup(_skeleton)
+			_weapon_models.set_weapon_slot(weapon_slot)
+			_last_visual_slot = weapon_slot
 	else:
 		# Clean fallback capsule if GLB is missing
 		var fallback := MeshInstance3D.new()
@@ -434,6 +441,10 @@ func apply_command(cmd: InputCommand, delta: float) -> void:
 				_fire_gravity_gun_launch()
 
 	_update_mocap_animation(cmd)
+	var active_vis_slot := WeaponSlot.FISTS if (WorldSim.is_melee_only() or driving_vehicle != null) else weapon_slot
+	if _weapon_models != null and active_vis_slot != _last_visual_slot:
+		_last_visual_slot = active_vis_slot
+		_weapon_models.set_weapon_slot(active_vis_slot)
 
 func get_weapon_label() -> String:
 	if WorldSim.is_melee_only() or weapon_slot == WeaponSlot.FISTS:
@@ -518,7 +529,8 @@ func _perform_melee_attack() -> void:
 		var killed: bool = hit_target.hp - MELEE_DAMAGE <= 0.0
 		var hit_pos := hit_target.global_position + Vector3(0.0, 1.25, 0.0)
 		hit_target.take_damage(MELEE_DAMAGE, self, kb, "Fists", hit_pos, kb * 9.5)
-		hit_confirmed.emit(killed)
+		SoundFX.play_3d("melee", hit_pos, -1.0)
+		_emit_hit_confirmed(killed)
 	else:
 		# Check if punching a wall — WorldSim enforces hardened masonry rules!
 		var space := get_world_3d().direct_space_state
@@ -546,9 +558,17 @@ func _query_camera_aim(max_range: float) -> Dictionary:
 		return { "point": res.position, "enemy_hover": is_enemy }
 	return { "point": cam_to, "enemy_hover": false }
 
+func _emit_hit_confirmed(killed: bool) -> void:
+	hit_confirmed.emit(killed)
+	if is_player:
+		SoundFX.play_ui("kill_chime" if killed else "hitmarker", -3.0 if killed else -5.5)
+
 func _perform_rifle_shot() -> void:
 	attack_cooldown = 0.115
 	_shake_trauma = minf(1.0, _shake_trauma + 0.12)
+	SoundFX.play_3d("rifle_shot", global_position + Vector3(0.0, 1.4, 0.0), -2.5 if is_player else -6.0, 0.09, 55)
+	if _weapon_models != null:
+		_weapon_models.trigger_muzzle_flash()
 	var origin := global_position + Vector3(0.0, 1.44, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var dir: Vector3
 	if is_player and _camera != null:
@@ -568,7 +588,7 @@ func _perform_rifle_shot() -> void:
 			var target_f := col as FighterController
 			var killed: bool = target_f.hp - RIFLE_DAMAGE <= 0.0
 			target_f.take_damage(RIFLE_DAMAGE, self, Vector3.ZERO, "Assault Rifle", res.position, dir * 72.0 + Vector3.UP * 14.0)
-			hit_confirmed.emit(killed)
+			_emit_hit_confirmed(killed)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position, self)
@@ -580,6 +600,7 @@ func _perform_rifle_shot() -> void:
 func _fire_rpg_rocket() -> void:
 	attack_cooldown = 1.65
 	_shake_trauma = minf(1.0, _shake_trauma + 0.45)
+	SoundFX.play_3d("rpg_launch", global_position + Vector3(0.0, 1.4, 0.0), 1.5)
 	var root := get_tree().current_scene
 	if root == null:
 		return
@@ -612,6 +633,7 @@ func _throw_frag_grenade() -> void:
 
 func _fire_watergun_stream() -> void:
 	attack_cooldown = 0.08
+	SoundFX.play_3d("water", global_position + Vector3(0.0, 1.4, 0.0), -6.0, 0.12, 130)
 	var origin := global_position + Vector3(0.0, 1.40, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var aim_pt: Vector3 = _query_camera_aim(16.0)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 16.0)
 	var dir := (aim_pt - origin).normalized()
@@ -637,6 +659,7 @@ func _fire_watergun_stream() -> void:
 
 func _fire_flamethrower_stream() -> void:
 	attack_cooldown = 0.09
+	SoundFX.play_3d("flame", global_position + Vector3(0.0, 1.4, 0.0), -4.0, 0.10, 140)
 	var origin := global_position + Vector3(0.0, 1.40, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var aim_pt: Vector3 = _query_camera_aim(12.5)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 12.5)
 	var dir := (aim_pt - origin).normalized()
@@ -691,7 +714,8 @@ func _perform_grapple_throw() -> void:
 	var dmg: float = 18.0
 	var killed: bool = target.hp - dmg <= 0.0
 	target.take_damage(dmg, self, kb, "Grapple Throw", target.global_position + Vector3(0.0, 1.15, 0.0), kb * 12.0)
-	hit_confirmed.emit(killed)
+	SoundFX.play_3d("melee", target.global_position + Vector3(0.0, 1.1, 0.0), 1.0)
+	_emit_hit_confirmed(killed)
 
 func _release_gravity_body() -> void:
 	if _grav_held_body != null and is_instance_valid(_grav_held_body):
@@ -742,6 +766,7 @@ func _step_gravity_gun_hold(holding: bool, delta: float) -> void:
 func _fire_gravity_gun_launch() -> void:
 	attack_cooldown = 0.45
 	_shake_trauma = minf(1.0, _shake_trauma + 0.28)
+	SoundFX.play_3d("gravity", global_position + Vector3(0.0, 1.4, 0.0), -1.0)
 	var origin: Vector3 = global_position + Vector3(0.0, 1.45, 0.0) + (Basis(Vector3.UP, _aim_yaw) * Vector3(0.22, 0.0, -0.45))
 	var aim_pt: Vector3 = _query_camera_aim(28.0)["point"] if (is_player and _camera != null) else (origin + (Basis(Vector3.UP, _aim_yaw) * Vector3.FORWARD) * 28.0)
 	var dir: Vector3 = (aim_pt - origin).normalized()

@@ -1,0 +1,231 @@
+extends Node
+## Procedural 3D Spatial Sound Engine ("SoundFX" Autoload).
+## Synthesizes crisp 16-bit mono 22050 Hz AudioStreamWAV buffers once at startup (zero external files!)
+## and plays them through pooled AudioStreamPlayer3D / 2D UI players for visceral combat & destruction audio.
+
+const SAMPLE_RATE: int = 22050
+const POOL_3D_SIZE: int = 24
+
+var _streams: Dictionary = {} ## name -> AudioStreamWAV
+var _pool_3d: Array[AudioStreamPlayer3D] = []
+var _pool_idx: int = 0
+var _ui_player: AudioStreamPlayer = null
+var _cooldowns: Dictionary = {} ## sound_name -> last_play_msec
+
+func _ready() -> void:
+	# Skip audio generation only if audio driver is completely disabled? No, safe in headless too!
+	_build_all_streams()
+	for i in range(POOL_3D_SIZE):
+		var p := AudioStreamPlayer3D.new()
+		p.max_distance = 135.0
+		p.unit_size = 12.0
+		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(p)
+		_pool_3d.append(p)
+	_ui_player = AudioStreamPlayer.new()
+	add_child(_ui_player)
+
+func play_3d(sound_name: String, world_pos: Vector3, volume_db: float = 0.0, pitch_jitter: float = 0.08, min_interval_ms: int = 35) -> void:
+	if not _streams.has(sound_name) or _pool_3d.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	var last := int(_cooldowns.get(sound_name, 0))
+	if now - last < min_interval_ms:
+		return
+	_cooldowns[sound_name] = now
+
+	var p: AudioStreamPlayer3D = _pool_3d[_pool_idx]
+	_pool_idx = (_pool_idx + 1) % _pool_3d.size()
+	p.stop()
+	p.stream = _streams[sound_name]
+	p.global_position = world_pos
+	p.volume_db = volume_db
+	p.pitch_scale = randf_range(1.0 - pitch_jitter, 1.0 + pitch_jitter)
+	p.play()
+
+func play_ui(sound_name: String, volume_db: float = -4.0, pitch: float = 1.0) -> void:
+	if not _streams.has(sound_name) or _ui_player == null:
+		return
+	_ui_player.stop()
+	_ui_player.stream = _streams[sound_name]
+	_ui_player.volume_db = volume_db
+	_ui_player.pitch_scale = pitch
+	_ui_player.play()
+
+func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SAMPLE_RATE
+	wav.stereo = false
+	var bytes := PackedByteArray()
+	bytes.resize(samples.size() * 2)
+	for i in range(samples.size()):
+		var s := int(clampf(samples[i], -1.0, 1.0) * 32767.0)
+		bytes[i * 2] = s & 0xFF
+		bytes[i * 2 + 1] = (s >> 8) & 0xFF
+	wav.data = bytes
+	return wav
+
+func _build_all_streams() -> void:
+	_streams["rifle_shot"] = _synth_rifle()
+	_streams["rpg_launch"] = _synth_rpg()
+	_streams["explosion"] = _synth_explosion()
+	_streams["collapse"] = _synth_collapse()
+	_streams["glass"] = _synth_glass()
+	_streams["melee"] = _synth_melee()
+	_streams["water"] = _synth_water()
+	_streams["flame"] = _synth_flame()
+	_streams["gravity"] = _synth_gravity()
+	_streams["door"] = _synth_door()
+	_streams["hitmarker"] = _synth_hitmarker(false)
+	_streams["kill_chime"] = _synth_hitmarker(true)
+
+func _synth_rifle() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.16)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 36.0)
+		var crack := randf_range(-1.0, 1.0) * exp(-t * 65.0) * 0.95
+		var body := sin(TAU * (175.0 * exp(-t * 14.0)) * t) * exp(-t * 28.0) * 0.75
+		var tail := randf_range(-1.0, 1.0) * env * 0.5
+		lp = lerpf(lp, tail, 0.25)
+		out[i] = clampf(crack + body + lp, -1.0, 1.0) * 0.85
+	return _make_wav(out)
+
+func _synth_rpg() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.45)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var thump := sin(TAU * (92.0 * exp(-t * 4.5) + 34.0) * t) * exp(-t * 9.0) * 0.95
+		var whoosh_env := smoothstep(0.0, 0.06, t) * exp(-t * 4.8)
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.16)
+		out[i] = clampf(thump + lp * whoosh_env * 0.9, -1.0, 1.0) * 0.9
+	return _make_wav(out)
+
+func _synth_explosion() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 1.15)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp1 := 0.0
+	var lp2 := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var sub := sin(TAU * (58.0 * exp(-t * 2.8) + 22.0) * t) * exp(-t * 3.2) * 1.0
+		var raw := randf_range(-1.0, 1.0)
+		lp1 = lerpf(lp1, raw, 0.07)
+		lp2 = lerpf(lp2, raw, 0.28)
+		var blast := lp2 * exp(-t * 12.0) * 0.85
+		var rumble := lp1 * exp(-t * 2.4) * 1.15
+		out[i] = clampf((sub + blast + rumble) * 0.72, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_collapse() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 1.35)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := smoothstep(0.0, 0.12, t) * exp(-t * 1.65)
+		var raw := randf_range(-1.0, 1.0)
+		lp = lerpf(lp, raw, 0.09)
+		var groan := sin(TAU * (48.0 + 14.0 * sin(t * 9.0)) * t) * env * 0.55
+		var crash := (absf(sin(t * 19.0)) * 0.5 + 0.5) * lp * env * 1.35
+		out[i] = clampf((groan + crash) * 0.78, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_glass() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.38)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var freqs := [2450.0, 3180.0, 4120.0, 5260.0, 6190.0]
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var v := randf_range(-1.0, 1.0) * exp(-t * 32.0) * 0.35
+		for fi in range(freqs.size()):
+			var delay := float(fi) * 0.018
+			if t >= delay:
+				var dt := t - delay
+				v += sin(TAU * float(freqs[fi]) * dt) * exp(-dt * 18.0) * 0.22
+		out[i] = clampf(v, -1.0, 1.0) * 0.85
+	return _make_wav(out)
+
+func _synth_melee() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.16)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var thud := sin(TAU * (135.0 * exp(-t * 16.0) + 42.0) * t) * exp(-t * 24.0)
+		var slap := randf_range(-1.0, 1.0) * exp(-t * 48.0) * 0.45
+		out[i] = clampf(thud * 0.85 + slap, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_water() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.18)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := sin(PI * clampf(t / 0.18, 0.0, 1.0))
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.35)
+		out[i] = clampf(lp * env * 0.55, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_flame() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.22)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := sin(PI * clampf(t / 0.22, 0.0, 1.0))
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.12)
+		var roar := sin(TAU * 95.0 * t) * 0.25 + lp * 0.9
+		out[i] = clampf(roar * env * 0.65, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_gravity() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.32)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var freq := 210.0 + 340.0 * sin(PI * clampf(t / 0.32, 0.0, 1.0))
+		var v := (sin(TAU * freq * t) * 0.65 + sin(TAU * freq * 1.5 * t) * 0.35) * exp(-t * 7.5)
+		out[i] = clampf(v * 0.8, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_door() -> AudioStreamWAV:
+	var n := int(SAMPLE_RATE * 0.14)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var click := sin(TAU * 320.0 * t) * exp(-t * 45.0) * 0.6
+		var wood := sin(TAU * 115.0 * t) * exp(-t * 22.0) * 0.65
+		out[i] = clampf(click + wood, -1.0, 1.0)
+	return _make_wav(out)
+
+func _synth_hitmarker(is_kill: bool) -> AudioStreamWAV:
+	var dur := 0.11 if is_kill else 0.055
+	var n := int(SAMPLE_RATE * dur)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var f1 := 2400.0 if is_kill else 1850.0
+	var f2 := 3200.0 if is_kill else 1420.0
+	for i in range(n):
+		var t := float(i) / float(SAMPLE_RATE)
+		var v := sin(TAU * f1 * t) * exp(-t * 75.0) * 0.65
+		if is_kill and t > 0.035:
+			var dt := t - 0.035
+			v += sin(TAU * f2 * dt) * exp(-dt * 52.0) * 0.72
+		out[i] = clampf(v, -1.0, 1.0)
+	return _make_wav(out)
