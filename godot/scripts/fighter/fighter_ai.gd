@@ -29,6 +29,10 @@ var _cover_reenter_cd: float = 0.0
 var _door_check_timer: float = 0.0
 var _los_check_timer: float = 0.0
 var _cached_los: bool = false
+var _last_seen_target_pos: Vector3 = Vector3.INF
+var _last_seen_timer: float = 0.0
+var _suppress_timer: float = 0.0
+var _jeep_stuck_timer: float = 0.0
 var _stuck_timer: float = 0.0
 var _last_pos: Vector3 = Vector3.ZERO
 
@@ -93,6 +97,37 @@ func compute_command(delta: float) -> InputCommand:
 	if WorldSim.is_sandbox() and not WorldSim.sandbox_ai_hostile:
 		return cmd
 
+	# JEEPNEY SQUAD PUSH DRIVING MODE: steer down boulevard & dismount cleanly at combat range!
+	if _fighter.driving_vehicle != null and is_instance_valid(_fighter.driving_vehicle):
+		var veh := _fighter.driving_vehicle as Node3D
+		var my_vpos := veh.global_position
+		var dist_enemy := my_vpos.distance_to(_target.global_position) if (_target != null and is_instance_valid(_target) and not _target.is_ko) else 999.0
+		var veh_hp := float(veh.get("hp")) if veh.get("hp") != null else 100.0
+		if bool(veh.get("is_wrecked")) or veh_hp < 65.0 or dist_enemy < 24.0:
+			cmd.interact_pressed = true
+			_jeep_stuck_timer = 0.0
+			return cmd
+		if my_vpos.distance_squared_to(_last_pos) < 0.02:
+			_jeep_stuck_timer += delta
+			if _jeep_stuck_timer > 1.6:
+				cmd.interact_pressed = true
+				_jeep_stuck_timer = 0.0
+				return cmd
+		else:
+			_jeep_stuck_timer = maxf(0.0, _jeep_stuck_timer - delta * 2.0)
+		_last_pos = my_vpos
+		var drive_goal := _target.global_position if (_target != null and is_instance_valid(_target)) else (_route_points[_route_idx] if not _route_points.is_empty() else Vector3.ZERO)
+		var to_goal := drive_goal - my_vpos
+		to_goal.y = 0.0
+		if to_goal.length_squared() > 1.0:
+			var desired_dir := to_goal.normalized()
+			var veh_fwd := -veh.global_transform.basis.z
+			var veh_right := veh.global_transform.basis.x
+			var steer_dot := clampf(desired_dir.dot(veh_right) * 2.2, -1.0, 1.0)
+			var fwd_dot := desired_dir.dot(veh_fwd)
+			cmd.move_dir = Vector2(steer_dot, -1.0 if fwd_dot > -0.2 else 0.7)
+		return cmd
+
 	var my_pos := _fighter.global_position
 	var melee_only: bool = WorldSim.is_melee_only()
 
@@ -102,6 +137,10 @@ func compute_command(delta: float) -> InputCommand:
 		_cover_hold_timer = maxf(0.0, _cover_hold_timer - delta)
 	if _cover_reenter_cd > 0.0:
 		_cover_reenter_cd = maxf(0.0, _cover_reenter_cd - delta)
+	if _last_seen_timer > 0.0:
+		_last_seen_timer = maxf(0.0, _last_seen_timer - delta)
+	if _suppress_timer > 0.0:
+		_suppress_timer = maxf(0.0, _suppress_timer - delta)
 
 	# Controlled tactical burst-fire rhythm (slower, deliberate firefights instead of non-stop spray!)
 	_burst_timer -= delta
@@ -142,6 +181,10 @@ func compute_command(delta: float) -> InputCommand:
 		var being_sniped := (_fighter.last_hit_weapon == "Sniper Rifle") or (shooter_dist > 34.0) or (_fighter.hp < 58.0)
 		var can_counter_snipe := _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and _fighter.hp >= 65.0
 		if being_sniped and not can_counter_snipe and _cover_timer <= 0.2:
+			# Pop a tactical Smoke Grenade between self & sniper to break sightline while diving to cover!
+			if _fighter.smoke_cooldown <= 0.0 and shooter_dist > 14.0:
+				var screen_pt := my_pos.lerp(_fighter.last_hit_from, 0.32)
+				_fighter.throw_smoke_grenade(screen_pt)
 			var found_cover := _find_verified_cover_from(_fighter.last_hit_from)
 			if found_cover.is_finite():
 				_cover_pos = found_cover
@@ -212,6 +255,9 @@ func compute_command(delta: float) -> InputCommand:
 			_los_check_timer = 0.14
 			_cached_los = _has_line_of_sight(_target)
 		has_los = _cached_los
+		if has_los:
+			_last_seen_target_pos = _target.global_position
+			_last_seen_timer = 3.2
 	else:
 		_cached_los = false
 
@@ -323,6 +369,20 @@ func compute_command(delta: float) -> InputCommand:
 						cmd.move_dir = Vector2(_strafe_dir * 0.68, -0.15 if target_dist > 20.0 else 0.14)
 				if target_dist > 9.0 and target_dist < 22.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.008:
 					cmd.grenade_pressed = true
+	elif not melee_only and has_rifle and (_fighter.ai_role == "assault" or _fighter.ai_role == "demo") and _target != null and not has_los and _last_seen_timer > 0.0 and _last_seen_target_pos.is_finite() and target_dist > 10.0 and target_dist < 42.0:
+		# SUPPRESS-AND-FLANK: Pin the enemy's cover edge with suppressive Rifle bursts so flanking teammates can push the alley!
+		if _suppress_timer <= 0.0:
+			_suppress_timer = 2.4
+			WorldSim.report_squad_suppression(_fighter.team_id, _target, _last_seen_target_pos, _fighter)
+		var to_sup := _last_seen_target_pos - my_pos
+		cmd.weapon_slot = FighterController.WeaponSlot.RIFLE
+		cmd.aim_yaw = atan2(-to_sup.x, -to_sup.z)
+		cmd.aim_pitch = clampf(atan2(to_sup.y, maxf(0.1, Vector2(to_sup.x, to_sup.z).length())), -0.42, 0.42)
+		var sup_fire := _burst_firing and _fighter.reload_timer <= 0.0
+		cmd.secondary_held = sup_fire
+		cmd.primary_pressed = sup_fire
+		cmd.primary_held = sup_fire
+		engaging = true
 	elif _fighter.is_in_cover:
 		# No visible target -> break cover cleanly to flank/advance
 		_fighter.exit_cover()
@@ -386,6 +446,7 @@ func _find_verified_cover_from(threat_pos: Vector3) -> Vector3:
 
 func _update_tactical_goal(melee_only: bool) -> void:
 	var my_pos := _fighter.global_position
+	var has_ranged_for_goal := _fighter.has_any_ranged_weapon()
 	_has_move_goal = false
 
 	# Priority 1: Wounded (< 42 HP) -> grab nearest Medkit!
@@ -436,6 +497,33 @@ func _update_tactical_goal(melee_only: bool) -> void:
 		_assigned_perch = Vector3.INF
 		_assigned_perch_route = {}
 		_climbing_ramp = false
+
+	# Priority 3b: Jeepney Squad Push! Assault/Demo bots with a ranged weapon board nearby unoccupied Jeepneys for fast boulevard pushes!
+	if not melee_only and has_ranged_for_goal and (_fighter.ai_role == "assault" or _fighter.ai_role == "demo") and _target != null and is_instance_valid(_target) and my_pos.distance_to(_target.global_position) > 42.0:
+		for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
+			if is_instance_valid(veh) and veh.driver == null and not bool(veh.get("is_wrecked")) and float(veh.get("hp")) >= 85.0:
+				var vd := my_pos.distance_to((veh as Node3D).global_position)
+				if vd <= 3.4:
+					_fighter.enter_vehicle(veh)
+					return
+				elif vd < 15.0:
+					_set_goal((veh as Node3D).global_position)
+					return
+
+	# Priority 3c: Coordinated Squad Flank! If an ally is suppressing an enemy behind cover, swing wide around the side alley!
+	if not melee_only and _fighter.ai_role != "sniper":
+		var sup_ord := WorldSim.get_squad_suppression(_fighter.team_id)
+		if not sup_ord.is_empty() and sup_ord["suppressor"] != _fighter and is_instance_valid(sup_ord["suppressor"]):
+			var sup_pos: Vector3 = sup_ord["pos"]
+			var sup_from: Vector3 = (sup_ord["suppressor"] as Node3D).global_position
+			if my_pos.distance_to(sup_pos) < 58.0 and my_pos.distance_to(sup_pos) > 7.0:
+				var line_dir := (sup_pos - sup_from)
+				line_dir.y = 0.0
+				line_dir = line_dir.normalized() if line_dir.length_squared() > 0.04 else Vector3.FORWARD
+				var perp := Vector3(-line_dir.z, 0.0, line_dir.x) * (1.0 if _fighter.ai_role == "north_flank" else -1.0)
+				var flank_pt := Vector3(clampf(sup_pos.x + perp.x * 13.5, -120.0, 120.0), sup_pos.y, clampf(sup_pos.z + perp.z * 13.5, -80.0, 70.0))
+				_set_goal(flank_pt)
+				return
 
 	# Priority 4: Close-range / visible enemy engagement vs. Role Lane Flanking!
 	var under_fire: bool = _fighter._time_since_damage < 2.5
@@ -545,6 +633,9 @@ func _has_line_of_sight(other: FighterController) -> bool:
 	var space := _fighter.get_world_3d().direct_space_state
 	var a := _fighter.global_position + Vector3(0.0, 1.45, 0.0)
 	var b := other.global_position + Vector3(0.0, 1.25, 0.0)
+	# Volumetric tactical Smoke Grenades genuinely break AI sightlines!
+	if WorldSim.is_segment_blocked_by_smoke(a, b):
+		return false
 	var q := PhysicsRayQueryParameters3D.create(a, b)
 	q.exclude = [_fighter]
 	var res := space.intersect_ray(q)

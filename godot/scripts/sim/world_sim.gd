@@ -33,6 +33,8 @@ var red_spawn_points: Array[Vector3] = []
 var sniper_perches: Array[Vector3] = []
 var sniper_perch_routes: Array[Dictionary] = []
 var flank_waypoints: Array[Vector3] = []
+var active_smoke_clouds: Array[Dictionary] = [] ## { pos: Vector3, radius: float, expire_ms: int }
+var squad_suppress_orders: Dictionary = {} ## team_id -> { target: Node, pos: Vector3, suppressor: Node, expire_ms: int }
 var scores: Dictionary = {}
 var deaths: Dictionary = {}
 var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 = Red Squad (5 Enemy AI)
@@ -58,6 +60,50 @@ var _water_grid: Node = null
 var _compartment_thermal: Node = null
 var _rebake_queued: bool = false
 var _puff_tex: ImageTexture = null
+
+func register_smoke_cloud(pos: Vector3, radius: float, duration: float) -> void:
+	var now_ms := Time.get_ticks_msec()
+	active_smoke_clouds.append({ "pos": pos, "radius": radius, "expire_ms": now_ms + int(duration * 1000.0) })
+	while active_smoke_clouds.size() > 12:
+		active_smoke_clouds.pop_front()
+
+func is_segment_blocked_by_smoke(a: Vector3, b: Vector3) -> bool:
+	if active_smoke_clouds.is_empty():
+		return false
+	var now_ms := Time.get_ticks_msec()
+	var ab := b - a
+	var ab_len_sq := ab.length_squared()
+	if ab_len_sq < 0.001:
+		return false
+	for i in range(active_smoke_clouds.size() - 1, -1, -1):
+		var sc: Dictionary = active_smoke_clouds[i]
+		if now_ms > int(sc["expire_ms"]):
+			active_smoke_clouds.remove_at(i)
+			continue
+		var center: Vector3 = sc["pos"]
+		var r: float = float(sc["radius"])
+		var t := clampf((center - a).dot(ab) / ab_len_sq, 0.0, 1.0)
+		var closest := a + ab * t
+		if closest.distance_squared_to(center) <= r * r:
+			return true
+	return false
+
+func report_squad_suppression(team_id: int, target: Node, pos: Vector3, suppressor: Node) -> void:
+	squad_suppress_orders[team_id] = {
+		"target": target,
+		"pos": pos,
+		"suppressor": suppressor,
+		"expire_ms": Time.get_ticks_msec() + 4500
+	}
+
+func get_squad_suppression(team_id: int) -> Dictionary:
+	if not squad_suppress_orders.has(team_id):
+		return {}
+	var ord: Dictionary = squad_suppress_orders[team_id]
+	if Time.get_ticks_msec() > int(ord["expire_ms"]):
+		squad_suppress_orders.erase(team_id)
+		return {}
+	return ord
 
 func register_terrain(t: Node) -> void:
 	_terrain = t

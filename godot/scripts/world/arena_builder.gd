@@ -1692,7 +1692,7 @@ func _setup_hud() -> void:
 
 	_hud_controls = Label.new()
 	_style_glass_label(_hud_controls, 12)
-	_hud_controls.text = "WASD | Q Cover | RMB+C Roll | Shift+C Slide | R Reload | TAB Score | E Use"
+	_hud_controls.text = "WASD | Q Cover | RMB+C Roll | T Smoke | G Frag | R Reload | TAB Score | E Use"
 	_hud_controls.modulate = Color(0.84, 0.90, 0.96)
 	vbox.add_child(_hud_controls)
 
@@ -1863,7 +1863,7 @@ func _sync_mode_ui() -> void:
 		if is_sb:
 			_hud_controls.text = "LMB Tool | RMB Look | WASD+Q/E Fly | V Cut | P AI | R Reset"
 		else:
-			_hud_controls.text = "WASD | Q Cover | RMB+C Roll | Shift+C Slide | R Reload | TAB Score | E Use"
+			_hud_controls.text = "WASD | Q Cover | RMB+C Roll | T Smoke | G Frag | R Reload | TAB Score | E Use"
 
 func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():

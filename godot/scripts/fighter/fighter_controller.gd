@@ -19,6 +19,7 @@ const EuphoriaRagdollScript := preload("res://scripts/fighter/euphoria_ragdoll.g
 const GoreSystemScript := preload("res://scripts/fighter/gore_system.gd")
 const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 const WeaponModelsScript := preload("res://scripts/fighter/weapon_models.gd")
+const SmokeGrenadeScript := preload("res://scripts/world/smoke_grenade.gd")
 
 const GRAVITY: float = 19.6
 const MELEE_RANGE: float = 2.35
@@ -66,6 +67,7 @@ var spawn_protection: float = SPAWN_PROTECTION_DURATION
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
+var smoke_cooldown: float = 0.0
 var hit_flash_timer: float = 0.0
 var burn_timer: float = 0.0
 var _burn_attacker: Node = null
@@ -545,6 +547,7 @@ func _process(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	grenade_cooldown = maxf(0.0, grenade_cooldown - delta)
+	smoke_cooldown = maxf(0.0, smoke_cooldown - delta)
 	grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
 	if reload_timer > 0.0:
 		reload_timer = maxf(0.0, reload_timer - delta)
@@ -552,6 +555,8 @@ func _physics_process(delta: float) -> void:
 			ammo_in_mag[weapon_slot] = int(MAG_CAPACITIES[weapon_slot])
 	if is_player and not WorldSim.is_sandbox() and not is_ko and not is_crippled and Input.is_key_pressed(KEY_R):
 		_start_reload()
+	if is_player and not WorldSim.is_sandbox() and not WorldSim.is_melee_only() and not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null and smoke_cooldown <= 0.0 and Input.is_key_pressed(KEY_T):
+		throw_smoke_grenade()
 	if _cover_toggle_cd > 0.0:
 		_cover_toggle_cd = maxf(0.0, _cover_toggle_cd - delta)
 	if is_player and not WorldSim.is_sandbox() and not is_ko and not is_crippled and not is_climbing_ladder and driving_vehicle == null and _cover_toggle_cd <= 0.0 and Input.is_key_pressed(KEY_Q):
@@ -1030,12 +1035,7 @@ func _try_interact_world() -> void:
 	# 1. Check nearby driveable Jeepneys first
 	for veh in get_tree().get_nodes_in_group("driveable_vehicles"):
 		if is_instance_valid(veh) and veh.driver == null and not bool(veh.get("is_wrecked")) and (veh as Node3D).global_position.distance_to(global_position) <= 3.6:
-			driving_vehicle = veh
-			veh.driver = self
-			if _body_collider != null:
-				_body_collider.disabled = true
-			if _contact_shadow != null:
-				_contact_shadow.visible = false
+			enter_vehicle(veh)
 			return
 	# 2. Otherwise toggle nearby house door (with physical Door-Push hand animation!)
 	for door in get_tree().get_nodes_in_group("house_doors"):
@@ -1043,6 +1043,41 @@ func _try_interact_world() -> void:
 			door.toggle_door()
 			_door_push_timer = 0.34
 			return
+
+func enter_vehicle(veh: Node) -> bool:
+	if veh == null or not is_instance_valid(veh) or veh.driver != null or bool(veh.get("is_wrecked")) or driving_vehicle != null:
+		return false
+	exit_cover()
+	stop_ladder_climb()
+	driving_vehicle = veh
+	veh.driver = self
+	if _body_collider != null:
+		_body_collider.disabled = true
+	if _contact_shadow != null:
+		_contact_shadow.visible = false
+	return true
+
+func throw_smoke_grenade(target_pos: Vector3 = Vector3.INF) -> void:
+	if smoke_cooldown > 0.0 or is_ko or is_crippled:
+		return
+	smoke_cooldown = 10.5
+	_grenade_anim_timer = 0.44
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var origin := global_position + Vector3(0.0, 1.50, 0.0)
+	var throw_dir: Vector3
+	if target_pos.is_finite():
+		var diff := target_pos - origin
+		diff.y = 0.0
+		throw_dir = diff.normalized() if diff.length_squared() > 0.04 else (-Basis(Vector3.UP, _aim_yaw).z)
+	else:
+		throw_dir = (Basis(Vector3.UP, _aim_yaw) * Basis(Vector3.RIGHT, _aim_pitch) * Vector3.FORWARD).normalized()
+	var sg: Node = SmokeGrenadeScript.new()
+	root.add_child(sg)
+	var dist_speed := clampf(origin.distance_to(target_pos) * 0.95, 8.0, 15.5) if target_pos.is_finite() else 13.5
+	sg.launch(origin + throw_dir * 0.55, throw_dir * dist_speed + Vector3.UP * 5.2, self)
+	SoundFX.play_3d("melee", origin, -5.0 if is_player else -11.0, 0.10, 120)
 
 func _exit_vehicle() -> void:
 	if driving_vehicle == null:
