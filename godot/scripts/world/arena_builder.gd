@@ -1805,9 +1805,9 @@ func _push_feed(msg: String) -> void:
 func _on_disaster_status(msg: String) -> void:
 	_push_feed(msg)
 
-func _on_player_hit(was_kill: bool) -> void:
+func _on_player_hit(was_kill: bool, is_headshot: bool = false) -> void:
 	if _crosshair_hud != null:
-		_crosshair_hud.trigger_hitmarker(was_kill)
+		_crosshair_hud.trigger_hitmarker(was_kill, is_headshot)
 
 func _on_player_damaged(amount: float) -> void:
 	if _crosshair_hud != null:

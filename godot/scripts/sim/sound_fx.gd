@@ -290,19 +290,26 @@ func _synth_door() -> AudioStreamWAV:
 	return _make_wav(out)
 
 func _synth_hitmarker(is_kill: bool) -> AudioStreamWAV:
-	var dur := 0.11 if is_kill else 0.055
+	# Iconic Call of Duty percussive hitmarker:
+	# - Hit: crisp 2.1kHz transient "thwip-tick" + tight 165Hz chest punch
+	# - Kill: deep 88Hz bass-drop confirm thud + crunchy double-tick snap!
+	var dur := 0.22 if is_kill else 0.065
 	var n := int(SAMPLE_RATE * dur)
 	var out := PackedFloat32Array()
 	out.resize(n)
-	var f1 := 2400.0 if is_kill else 1850.0
-	var f2 := 3200.0 if is_kill else 1420.0
 	for i in range(n):
 		var t := float(i) / float(SAMPLE_RATE)
-		var v := sin(TAU * f1 * t) * exp(-t * 75.0) * 0.65
-		if is_kill and t > 0.035:
-			var dt := t - 0.035
-			v += sin(TAU * f2 * dt) * exp(-dt * 52.0) * 0.72
-		out[i] = clampf(v, -1.0, 1.0)
+		var tick := (randf_range(-1.0, 1.0) * 0.55 + sin(TAU * 2250.0 * t) * 0.65) * exp(-t * 95.0)
+		var punch := sin(TAU * (170.0 * exp(-t * 28.0) + 55.0) * t) * exp(-t * 48.0) * 0.68
+		var v := tick * 0.85 + punch
+		if is_kill:
+			var bass := sin(TAU * (105.0 * exp(-t * 10.0) + 42.0) * t) * exp(-t * 14.0) * 0.92
+			v += bass
+			if t > 0.042:
+				var dt := t - 0.042
+				var tick2 := (randf_range(-1.0, 1.0) * 0.45 + sin(TAU * 3150.0 * dt) * 0.75) * exp(-dt * 68.0)
+				v += tick2 * 0.85
+		out[i] = clampf(v * 0.92, -1.0, 1.0)
 	return _make_wav(out)
 
 func _synth_pickup() -> AudioStreamWAV:
@@ -367,13 +374,16 @@ func _synth_footstep() -> AudioStreamWAV:
 	return _make_wav(out)
 
 func _synth_headshot_bell() -> AudioStreamWAV:
-	var n := int(SAMPLE_RATE * 0.26)
+	# Iconic CoD helmet-crack + crisp metallic "dink" headshot confirm!
+	var n := int(SAMPLE_RATE * 0.24)
 	var out := PackedFloat32Array()
 	out.resize(n)
 	for i in range(n):
 		var t := float(i) / float(SAMPLE_RATE)
-		var v := (sin(TAU * 2850.0 * t) * 0.55 + sin(TAU * 4280.0 * t) * 0.35) * exp(-t * 18.0)
-		out[i] = clampf(v * 0.8, -1.0, 1.0)
+		var crunch := (randf_range(-1.0, 1.0) * 0.75 + sin(TAU * 1350.0 * t) * 0.45) * exp(-t * 72.0)
+		var dink := (sin(TAU * 3180.0 * t) * 0.60 + sin(TAU * 4760.0 * t) * 0.35) * exp(-t * 20.0)
+		var bass := sin(TAU * 115.0 * t) * exp(-t * 26.0) * 0.55
+		out[i] = clampf((crunch + dink + bass) * 0.88, -1.0, 1.0)
 	return _make_wav(out)
 
 func _synth_killstreak() -> AudioStreamWAV:

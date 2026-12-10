@@ -9,6 +9,8 @@ var is_sniper_scope: bool = false
 var _hit_timer: float = 0.0
 var _hit_duration: float = 0.20
 var _hit_was_kill: bool = false
+var _hit_was_headshot: bool = false
+var _score_pops: Array[Dictionary] = []
 var _damage_vignette: float = 0.0
 var _concussion_flash: float = 0.0
 var _dir_angle: float = 0.0
@@ -23,10 +25,26 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 
-func trigger_hitmarker(was_kill: bool) -> void:
+func trigger_hitmarker(was_kill: bool, is_headshot: bool = false) -> void:
 	_hit_was_kill = was_kill
-	_hit_duration = 0.30 if was_kill else 0.18
+	_hit_was_headshot = is_headshot
+	_hit_duration = 0.32 if was_kill else (0.22 if is_headshot else 0.16)
 	_hit_timer = _hit_duration
+	if was_kill:
+		# Stack existing popups slightly upward so multi-kills remain crisp & readable
+		for p in _score_pops:
+			p["y_off"] = float(p["y_off"]) + 20.0
+		var label_txt: String = "+150  HEADSHOT" if is_headshot else "+100  ELIMINATION"
+		var label_col: Color = Color(1.0, 0.84, 0.20) if is_headshot else Color(1.0, 0.95, 0.72)
+		_score_pops.append({
+			"text": label_txt,
+			"col": label_col,
+			"timer": 1.15,
+			"duration": 1.15,
+			"y_off": 0.0
+		})
+		while _score_pops.size() > 4:
+			_score_pops.pop_front()
 	queue_redraw()
 
 func trigger_damage_vignette(strength: float = 0.75) -> void:
@@ -76,6 +94,12 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	if _callout_timer > 0.0:
 		_callout_timer = maxf(0.0, _callout_timer - delta)
+		queue_redraw()
+	if not _score_pops.is_empty():
+		for i in range(_score_pops.size() - 1, -1, -1):
+			_score_pops[i]["timer"] = float(_score_pops[i]["timer"]) - delta
+			if float(_score_pops[i]["timer"]) <= 0.0:
+				_score_pops.remove_at(i)
 		queue_redraw()
 
 func _draw() -> void:
@@ -135,17 +159,46 @@ func _draw() -> void:
 			draw_line(p1, p2, shadow_col, 3.6, true)
 			draw_line(p1, p2, base_col, 1.8, true)
 
-	# Crisp CoD-style diagonal 'X' hitmarker on hit / kill
+	# Crisp CoD-style animated 'X' hitmarker (white body, double-line gold headshot, bold crimson kill)
 	if _hit_timer > 0.0:
 		var t := clampf(_hit_timer / _hit_duration, 0.0, 1.0)
-		var hm_col := Color(1.0, 0.18, 0.16, t) if _hit_was_kill else Color(1.0, 0.88, 0.22, t)
-		var inner := 6.0 + (1.0 - t) * 4.0
-		var outer := (18.0 if _hit_was_kill else 14.0) + (1.0 - t) * 5.0
-		var width := 3.2 if _hit_was_kill else 2.4
+		var prog := 1.0 - t
+		var punch := sin(minf(prog * 4.5, 1.0) * PI * 0.5)
+		var hm_col: Color
+		if _hit_was_kill:
+			hm_col = Color(1.0, 0.16, 0.14, t)
+		elif _hit_was_headshot:
+			hm_col = Color(1.0, 0.84, 0.16, t)
+		else:
+			hm_col = Color(1.0, 0.98, 0.92, t)
+		var inner := (6.5 if _hit_was_kill else 5.5) + punch * 3.5
+		var outer := (21.0 if _hit_was_kill else (16.5 if _hit_was_headshot else 14.0)) + punch * 5.0
+		var width := 3.4 if _hit_was_kill else (2.7 if _hit_was_headshot else 2.2)
 		for diag in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
 			var dn: Vector2 = diag.normalized()
-			draw_line(c + dn * inner, c + dn * outer, Color(0, 0, 0, t * 0.65), width + 1.8, true)
+			draw_line(c + dn * inner, c + dn * outer, Color(0, 0, 0, t * 0.72), width + 2.0, true)
 			draw_line(c + dn * inner, c + dn * outer, hm_col, width, true)
+			# Signature CoD double-line outer chevron on Headshot (and Headshot Kill)!
+			if _hit_was_headshot:
+				var hs_in := outer + 3.2
+				var hs_out := outer + 8.5
+				var hs_col := Color(1.0, 0.86, 0.22, t)
+				draw_line(c + dn * hs_in, c + dn * hs_out, Color(0, 0, 0, t * 0.72), width + 1.6, true)
+				draw_line(c + dn * hs_in, c + dn * hs_out, hs_col, width * 0.88, true)
+
+	# CoD floating "+100 ELIMINATION" / "+150 HEADSHOT" score popups beside crosshair
+	if not _score_pops.is_empty():
+		var font := ThemeDB.fallback_font
+		for p in _score_pops:
+			var pt: float = float(p["timer"])
+			var pd: float = float(p["duration"])
+			var alpha: float = clampf(pt / 0.35, 0.0, 1.0)
+			var rise: float = (1.0 - clampf(pt / pd, 0.0, 1.0)) * 22.0 + float(p["y_off"])
+			var txt: String = str(p["text"])
+			var col: Color = p["col"] as Color
+			var pos := Vector2(c.x + 36.0, c.y - 4.0 - rise)
+			draw_string(font, pos + Vector2(1.5, 1.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.0, 0.0, 0.0, alpha * 0.85))
+			draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(col.r, col.g, col.b, alpha))
 
 	# Directional incoming-fire crimson arc indicator (points toward attacker)
 	if _dir_timer > 0.0:

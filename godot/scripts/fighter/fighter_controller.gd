@@ -30,7 +30,7 @@ const SNIPER_DAMAGE: float = 72.0
 
 enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4, GRAVITY_GUN = 5, SNIPER = 6 }
 
-signal hit_confirmed(was_kill: bool)
+signal hit_confirmed(was_kill: bool, is_headshot: bool)
 signal weapon_picked_up(label: String)
 signal damage_taken(amount: float)
 signal combat_callout(text: String, col: Color)
@@ -1018,11 +1018,16 @@ func _query_camera_aim(max_range: float) -> Dictionary:
 	return { "point": cam_to, "enemy_hover": false }
 
 func _emit_hit_confirmed(killed: bool, is_headshot: bool = false) -> void:
-	hit_confirmed.emit(killed)
+	hit_confirmed.emit(killed, is_headshot)
 	if not is_player:
 		return
 	if killed:
-		SoundFX.play_ui("headshot_bell" if is_headshot else "kill_chime", -1.5 if is_headshot else -3.0)
+		if is_headshot:
+			# Layered CoD headshot kill: crisp metallic helmet-dink + deep bass kill-confirm thump!
+			SoundFX.play_ui("headshot_bell", -1.0, randf_range(0.98, 1.04))
+			SoundFX.play_ui("kill_chime", -2.2)
+		else:
+			SoundFX.play_ui("kill_chime", -1.8)
 		# Crisp 35ms AAA kill hit-stop micro-freeze (ignores time_scale so it always restores cleanly)
 		if Engine.time_scale > 0.9:
 			Engine.time_scale = 0.38
@@ -1050,9 +1055,11 @@ func _emit_hit_confirmed(killed: bool, is_headshot: bool = false) -> void:
 		elif is_headshot:
 			combat_callout.emit("HEADSHOT!", Color(1.0, 0.34, 0.22))
 	else:
-		SoundFX.play_ui("headshot_bell" if is_headshot else "hitmarker", -3.5 if is_headshot else -5.5)
 		if is_headshot:
+			SoundFX.play_ui("headshot_bell", -2.2, randf_range(0.98, 1.05))
 			combat_callout.emit("HEADSHOT!", Color(1.0, 0.78, 0.24))
+		else:
+			SoundFX.play_ui("hitmarker", -3.2, randf_range(0.96, 1.05))
 
 func _start_reload() -> void:
 	if reload_timer > 0.0 or not MAG_CAPACITIES.has(weapon_slot):
@@ -1144,11 +1151,12 @@ func _perform_rifle_shot() -> void:
 			var dmg := RIFLE_DAMAGE * (1.45 if is_headshot else 1.0)
 			var killed: bool = target_f.hp - dmg <= 0.0
 			target_f.take_damage(dmg, self, Vector3.ZERO, "Assault Rifle", res.position, dir * 72.0 + Vector3.UP * 14.0)
+			_spawn_hit_blood_mist(res.position, dir, is_headshot)
 			_emit_hit_confirmed(killed, is_headshot)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position, self)
-				hit_confirmed.emit(false)
+				hit_confirmed.emit(false, false)
 			else:
 				col.apply_structural_damage(RIFLE_DAMAGE, "bullet", res.position)
 			_spawn_impact_sparks(res.position, res.normal)
@@ -1199,6 +1207,47 @@ func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
 	sp.emitting = true
 	get_tree().create_timer(0.35).timeout.connect(sp.queue_free)
 
+func _spawn_hit_blood_mist(pos: Vector3, bullet_dir: Vector3, heavy: bool = false) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var mist := GPUParticles3D.new()
+	mist.one_shot = true
+	mist.explosiveness = 0.94
+	mist.amount = 14 if heavy else 8
+	mist.lifetime = 0.30 if heavy else 0.24
+	var pm := ParticleProcessMaterial.new()
+	var spray_dir := (bullet_dir * 0.65 + Vector3.UP * 0.35).normalized()
+	pm.direction = spray_dir
+	pm.spread = 48.0 if heavy else 38.0
+	pm.gravity = Vector3(0.0, -9.8, 0.0)
+	pm.initial_velocity_min = 2.4 if heavy else 1.6
+	pm.initial_velocity_max = 5.8 if heavy else 4.0
+	pm.scale_min = 0.14 if heavy else 0.10
+	pm.scale_max = 0.32 if heavy else 0.22
+	var grad := Gradient.new()
+	grad.add_point(0.0, Color(0.76, 0.03, 0.04, 0.94))
+	grad.add_point(0.55, Color(0.42, 0.01, 0.02, 0.68))
+	grad.add_point(1.0, Color(0.18, 0.0, 0.01, 0.0))
+	var gt := GradientTexture1D.new()
+	gt.gradient = grad
+	pm.color_ramp = gt
+	mist.process_material = pm
+	var q := QuadMesh.new()
+	q.size = Vector2(0.28, 0.28)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_texture = WorldSim.get_soft_puff_texture()
+	q.material = mat
+	mist.draw_pass_1 = q
+	root.add_child(mist)
+	mist.global_position = pos + bullet_dir * 0.06
+	mist.emitting = true
+	get_tree().create_timer(0.42).timeout.connect(mist.queue_free)
+
 func _perform_sniper_shot() -> void:
 	if reload_timer > 0.0:
 		return
@@ -1238,6 +1287,7 @@ func _perform_sniper_shot() -> void:
 			var dmg := SNIPER_DAMAGE * (1.6 if is_headshot else 1.0)
 			var killed: bool = target_f.hp - dmg <= 0.0
 			target_f.take_damage(dmg, self, dir * 4.0, "Sniper Rifle", res.position, dir * 115.0 + Vector3.UP * 18.0)
+			_spawn_hit_blood_mist(res.position, dir, true)
 			_emit_hit_confirmed(killed, is_headshot)
 		elif col != null and col.has_method("apply_structural_damage"):
 			if col is ExplosiveProp:
@@ -1317,7 +1367,7 @@ func _fire_watergun_stream() -> void:
 			var tf := col as FighterController
 			tf.extinguish_burn()
 			tf.velocity += dir * 4.5 + Vector3.UP * 0.8
-			hit_confirmed.emit(false)
+			hit_confirmed.emit(false, false)
 	# Suppress any fire hazards near the water stream impact point & deposit real shallow water!
 	WorldSim.add_water_at(end_pos, 0.55, 1.5)
 	for fire in get_tree().get_nodes_in_group("fire_hazards"):
@@ -1344,13 +1394,13 @@ func _fire_flamethrower_stream() -> void:
 			tf.ignite_burn(4.2, self)
 			var killed: bool = tf.hp - 5.5 <= 0.0
 			tf.take_damage(5.5, self, Vector3.ZERO, "Flamethrower", res.position, dir * 32.0)
-			hit_confirmed.emit(killed)
+			hit_confirmed.emit(killed, false)
 		elif col is ExplosiveProp:
 			col.apply_structural_damage(40.0, "explosive", res.position, self)
-			hit_confirmed.emit(false)
+			hit_confirmed.emit(false, false)
 		elif col != null and col.has_method("ignite"):
 			col.ignite(1.0)
-			hit_confirmed.emit(false)
+			hit_confirmed.emit(false, false)
 		# Spawn a lingering 3D FireHazard patch on the ground/wall (capped at 12 active fires)
 		if get_tree().get_nodes_in_group("fire_hazards").size() < 12 and randf() < 0.28:
 			var root := get_tree().current_scene
@@ -1476,7 +1526,7 @@ func _fire_gravity_gun_launch() -> void:
 		if to_f.length() <= 8.5 and to_f.normalized().dot(dir) > 0.65:
 			var kb: Vector3 = dir * 12.0 + Vector3.UP * 4.0
 			f.take_damage(10.0, self, kb, "Gravity Pulse", f.global_position + Vector3(0.0, 1.0, 0.0), kb * 9.0)
-			hit_confirmed.emit(f.hp <= 0.0)
+			hit_confirmed.emit(f.hp <= 0.0, false)
 
 func _spawn_stream_beam(from_pos: Vector3, to_pos: Vector3, color: Color, radius: float) -> void:
 	var root := get_tree().current_scene
