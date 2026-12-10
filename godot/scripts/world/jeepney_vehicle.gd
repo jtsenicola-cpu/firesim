@@ -65,14 +65,20 @@ func _build_jeepney_mesh() -> void:
 		for sz in [-1.25, 0.45, 2.20]:
 			_add_box(Vector3(sx, 1.72, sz), Vector3(0.09, 0.88, 0.09), chrome_mat)
 
-	# Glowing twin headlights
+	# Glowing twin headlights + red brake taillights (pops with ACES Filmic Bloom!)
 	var hl_mat := StandardMaterial3D.new()
 	hl_mat.albedo_color = Color(1.0, 0.96, 0.80)
 	hl_mat.emission_enabled = true
 	hl_mat.emission = Color(1.0, 0.94, 0.72)
-	hl_mat.emission_energy_multiplier = 2.0
+	hl_mat.emission_energy_multiplier = 2.8
+	var tl_mat := StandardMaterial3D.new()
+	tl_mat.albedo_color = Color(0.95, 0.14, 0.12)
+	tl_mat.emission_enabled = true
+	tl_mat.emission = Color(1.0, 0.16, 0.12)
+	tl_mat.emission_energy_multiplier = 2.6
 	for sx in [-0.66, 0.66]:
 		_add_box(Vector3(sx, 0.92, -2.54), Vector3(0.24, 0.18, 0.06), hl_mat)
+		_add_box(Vector3(sx, 0.88, 2.50), Vector3(0.24, 0.14, 0.06), tl_mat)
 
 	# 4 grounded wheels with clean clearance
 	for sx in [-0.96, 0.96]:

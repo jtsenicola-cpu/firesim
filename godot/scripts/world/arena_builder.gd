@@ -28,6 +28,7 @@ var _hud_mode: Label = null
 var _hud_weapon: Label = null
 var _hud_controls: Label = null
 var _hud_feed: Label = null
+var _feed_lines: Array[String] = []
 var _crosshair_hud: Control = null
 var _cutaway_enabled: bool = false
 var _front_facade_nodes: Array[Node3D] = []
@@ -53,6 +54,7 @@ func _ready() -> void:
 	WorldSim.building_collapsed.connect(_on_building_collapsed)
 	if _player != null:
 		_player.hit_confirmed.connect(_on_player_hit)
+		_player.damage_taken.connect(_on_player_damaged)
 	_check_cli_screenshot()
 
 func _check_cli_screenshot() -> void:
@@ -221,6 +223,10 @@ func _setup_environment_and_sun() -> void:
 	env.glow_bloom = 0.14
 	env.glow_intensity = 0.68
 	env.glow_hdr_threshold = 1.12
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.02
+	env.adjustment_contrast = 1.09
+	env.adjustment_saturation = 1.12
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.76, 0.80, 0.88)
 	env.fog_density = 0.0014
@@ -395,15 +401,15 @@ func _setup_nav_region_and_world() -> void:
 
 	# 18 Scattered Weapon Pickups across the 340m town (everyone spawns with Fists only!)
 	var loot_table := [
-		# Near West Blue Base & East Red Base (quick initial rifles, RPGs & base Snipers!)
-		{ "pos": Vector3(-102.0, 0.1, 12.0), "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
-		{ "pos": Vector3(-98.0, 0.1, 4.2),   "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
-		{ "pos": Vector3(-90.0, 0.1, 6.0),   "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
-		{ "pos": Vector3(-84.0, 0.1, 14.5),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
-		{ "pos": Vector3(102.0, 0.1, 12.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
-		{ "pos": Vector3(98.0, 0.1, 4.2),    "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
-		{ "pos": Vector3(90.0, 0.1, 6.0),    "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
-		{ "pos": Vector3(84.0, 0.1, 14.5),   "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+		# Near SW Blue Base & NE Red Base (quick initial rifles, RPGs & base Snipers!)
+		{ "pos": Vector3(-94.0, 0.1, 36.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-102.0, 0.1, 30.0), "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
+		{ "pos": Vector3(-86.0, 0.1, 28.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(-82.0, 0.1, 42.0),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
+		{ "pos": Vector3(94.0, 0.1, -60.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(102.0, 0.1, -54.0), "slot": 6, "label": "Sniper Rifle",  "col": Color(0.26, 0.95, 0.56) },
+		{ "pos": Vector3(86.0, 0.1, -52.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
+		{ "pos": Vector3(82.0, 0.1, -66.0),  "slot": 2, "label": "RPG-7",         "col": Color(0.96, 0.34, 0.14) },
 		# Central Boulevard, Stores, Alleys & Civic Plaza
 		{ "pos": Vector3(-38.0, 0.1, 12.0),  "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
 		{ "pos": Vector3(38.0, 0.1, 12.0),   "slot": 1, "label": "Assault Rifle", "col": Color(0.95, 0.80, 0.18) },
@@ -437,24 +443,26 @@ func _setup_nav_region_and_world() -> void:
 		Vector3(-32.0, 0.2, 12.0),  Vector3(32.0, 0.2, 12.0),
 	]
 
-	# Opposite-End Team Stronghold Archways (Blue Base at West End, Red Base at East End!)
-	_build_team_base_arch(Vector3(-118.0, 0.0, 9.5), Color(0.14, 0.56, 0.98))
-	_build_team_base_arch(Vector3(118.0, 0.0, 9.5),  Color(0.92, 0.18, 0.16))
+	# Diagonally Opposite, Sightline-Shielded Team Strongholds (Zero Spawn-Killing!):
+	# - BLUE BASE: South-West Corner (-106, +44), facing North-East behind protective concrete walls!
+	# - RED BASE:  North-East Corner (+106, -68), facing South-West behind protective concrete walls!
+	_build_team_base_arch(Vector3(-106.0, 0.0, 44.0), Color(0.14, 0.56, 0.98), -45.0)
+	_build_team_base_arch(Vector3(106.0, 0.0, -68.0), Color(0.92, 0.18, 0.16), 135.0)
 
-	# Opposite-End Team Spawn Pools (5v5 TDM: West End = Blue Squad, East End = Red Squad!)
+	# Diagonally Opposite Team Spawn Pools (5v5 TDM: SW Blue Base vs NE Red Base!)
 	WorldSim.blue_spawn_points = [
-		Vector3(-112.0, 0.2, 9.5),
-		Vector3(-106.0, 0.2, 5.8),
-		Vector3(-106.0, 0.2, 13.2),
-		Vector3(-114.0, 0.2, 14.5),
-		Vector3(-114.0, 0.2, 4.5),
+		Vector3(-108.0, 0.2, 46.0),
+		Vector3(-102.0, 0.2, 48.0),
+		Vector3(-112.0, 0.2, 40.0),
+		Vector3(-100.0, 0.2, 40.0),
+		Vector3(-108.0, 0.2, 36.0),
 	]
 	WorldSim.red_spawn_points = [
-		Vector3(112.0, 0.2, 9.5),
-		Vector3(106.0, 0.2, 5.8),
-		Vector3(106.0, 0.2, 13.2),
-		Vector3(114.0, 0.2, 14.5),
-		Vector3(114.0, 0.2, 4.5),
+		Vector3(108.0, 0.2, -70.0),
+		Vector3(102.0, 0.2, -72.0),
+		Vector3(112.0, 0.2, -64.0),
+		Vector3(100.0, 0.2, -64.0),
+		Vector3(108.0, 0.2, -60.0),
 	]
 
 	# 14 Fighter Spawn Points across the massive 340m Barangay Town (FFA / Melee)
@@ -483,21 +491,21 @@ func _setup_disasters_and_vehicles() -> void:
 	add_child(_disaster_mgr)
 	_disaster_mgr.disaster_status_changed.connect(_on_disaster_status)
 
-	# 4 Iconic Driveable Filipino Jeepneys (including 1 at West Blue Base & 1 at East Red Base!)
+	# 4 Iconic Driveable Filipino Jeepneys (including 1 at SW Blue Base & 1 at NE Red Base!)
 	var j1 := JeepneyScript.new()
 	j1.vehicle_name = "Blue Base Bayanihan Jeepney"
 	j1.body_color = Color(0.12, 0.42, 0.84)
 	j1.stripe_color = Color(0.96, 0.80, 0.10)
-	j1.position = Vector3(-96.0, 0.12, 9.5)
-	j1.rotation_degrees.y = -90.0
+	j1.position = Vector3(-92.0, 0.12, 42.0)
+	j1.rotation_degrees.y = -45.0
 	add_child(j1)
 
 	var j2 := JeepneyScript.new()
 	j2.vehicle_name = "Red Base Fiesta Jeepney"
 	j2.body_color = Color(0.82, 0.16, 0.16)
 	j2.stripe_color = Color(0.98, 0.86, 0.14)
-	j2.position = Vector3(96.0, 0.12, 9.5)
-	j2.rotation_degrees.y = 90.0
+	j2.position = Vector3(92.0, 0.12, -66.0)
+	j2.rotation_degrees.y = 135.0
 	add_child(j2)
 
 	var j3 := JeepneyScript.new()
@@ -1014,19 +1022,25 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	# Register perch vantage position for AI snipers!
 	WorldSim.sniper_perches.append(origin + Vector3(0.0, plat_h + 0.35, 0.0))
 
-func _build_team_base_arch(origin: Vector3, team_col: Color) -> void:
-	# Iconic Barangay Welcome / Team Stronghold Archway spanning the boulevard at West & East ends!
+func _build_team_base_arch(origin: Vector3, team_col: Color, yaw_deg: float = 0.0) -> void:
+	# Sightline-Shielded Team Stronghold Archway + Protective Anti-Spawn-Kill Concrete Bunker Walls!
 	var arch := Node3D.new()
 	arch.position = origin
+	arch.rotation_degrees.y = yaw_deg
 	_nav_region.add_child(arch)
-	var concrete := PBRMaterials.make_concrete(Color(0.86, 0.86, 0.88))
-	_add_static_box_mat(arch, Vector3(0.0, 3.6, -5.8), Vector3(0.75, 7.2, 0.75), concrete)
-	_add_static_box_mat(arch, Vector3(0.0, 3.6, 5.8),  Vector3(0.75, 7.2, 0.75), concrete)
-	_add_visual_box(arch, Vector3(0.0, 6.9, 0.0), Vector3(0.9, 1.15, 12.6), team_col, 0.45)
+	var concrete := PBRMaterials.make_concrete(Color(0.82, 0.82, 0.84))
+	var bunker_mat := PBRMaterials.make_concrete(Color(0.56, 0.56, 0.54))
+	_add_static_box_mat(arch, Vector3(-5.8, 3.6, 0.0), Vector3(0.75, 7.2, 0.75), concrete)
+	_add_static_box_mat(arch, Vector3(5.8, 3.6, 0.0),  Vector3(0.75, 7.2, 0.75), concrete)
+	_add_visual_box(arch, Vector3(0.0, 6.9, 0.0), Vector3(12.6, 1.15, 0.9), team_col, 0.45)
+	# Protective L-shaped anti-spawn-kill concrete walls flanking the base exit (blocks long-range sniping!)
+	_add_static_box_mat(arch, Vector3(-6.2, 1.45, -5.2), Vector3(4.6, 2.9, 0.45), bunker_mat)
+	_add_static_box_mat(arch, Vector3(6.2, 1.45, -5.2),  Vector3(4.6, 2.9, 0.45), bunker_mat)
+	_add_static_box_mat(arch, Vector3(0.0, 1.45, 5.8),   Vector3(14.0, 2.9, 0.45), bunker_mat)
 	# Glowing team beacon bar on top of the archway (pops with Filmic Bloom!)
 	var beacon := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(0.35, 0.25, 11.4)
+	bm.size = Vector3(11.4, 0.25, 0.35)
 	beacon.mesh = bm
 	beacon.position = Vector3(0.0, 7.62, 0.0)
 	var bmat := StandardMaterial3D.new()
@@ -1185,20 +1199,20 @@ func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, 
 	return mesh
 
 func _spawn_fighters() -> void:
-	# 10 Fighters (5v5 Default TDM): Opposite-End Bases + 5 Distinct Tactical Roles per Squad!
+	# 10 Fighters (5v5 Default TDM): Diagonally Opposite Shielded Bases (SW Blue vs NE Red) + 5 Tactical Roles!
 	var configs := [
-		# BLUE SQUAD (Team 0 — West End Base)
-		{ "name": "Vanguard (You)", "player": true,  "team": 0, "role": "assault",     "pos": Vector3(-112.0, 0.2, 9.5),  "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Apex",           "player": false, "team": 0, "role": "north_flank", "pos": Vector3(-108.0, 0.2, 5.2),  "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Nova",           "player": false, "team": 0, "role": "south_flank", "pos": Vector3(-108.0, 0.2, 13.8), "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Ghost",          "player": false, "team": 0, "role": "sniper",      "pos": Vector3(-113.0, 0.2, 4.5),  "col": Color(0.16, 0.68, 1.0) },
-		{ "name": "Echo",           "player": false, "team": 0, "role": "demo",        "pos": Vector3(-113.0, 0.2, 14.5), "col": Color(0.16, 0.68, 1.0) },
-		# RED SQUAD (Team 1 — East End Base, Red Uniforms!)
-		{ "name": "Viper",          "player": false, "team": 1, "role": "assault",     "pos": Vector3(112.0, 0.2, 9.5),   "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Blaze",          "player": false, "team": 1, "role": "north_flank", "pos": Vector3(108.0, 0.2, 5.2),   "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Titan",          "player": false, "team": 1, "role": "south_flank", "pos": Vector3(108.0, 0.2, 13.8),  "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Reaper",         "player": false, "team": 1, "role": "sniper",      "pos": Vector3(113.0, 0.2, 4.5),   "col": Color(0.96, 0.22, 0.22) },
-		{ "name": "Havoc",          "player": false, "team": 1, "role": "demo",        "pos": Vector3(113.0, 0.2, 14.5),  "col": Color(0.96, 0.22, 0.22) },
+		# BLUE SQUAD (Team 0 — South-West Shielded Corner Base, facing North-East!)
+		{ "name": "Vanguard (You)", "player": true,  "team": 0, "role": "assault",     "pos": Vector3(-108.0, 0.2, 46.0),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Apex",           "player": false, "team": 0, "role": "north_flank", "pos": Vector3(-102.0, 0.2, 48.0),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Nova",           "player": false, "team": 0, "role": "south_flank", "pos": Vector3(-112.0, 0.2, 40.0),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Ghost",          "player": false, "team": 0, "role": "sniper",      "pos": Vector3(-100.0, 0.2, 40.0),  "col": Color(0.16, 0.68, 1.0) },
+		{ "name": "Echo",           "player": false, "team": 0, "role": "demo",        "pos": Vector3(-108.0, 0.2, 36.0),  "col": Color(0.16, 0.68, 1.0) },
+		# RED SQUAD (Team 1 — North-East Shielded Corner Base, facing South-West!)
+		{ "name": "Viper",          "player": false, "team": 1, "role": "assault",     "pos": Vector3(108.0, 0.2, -70.0),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Blaze",          "player": false, "team": 1, "role": "north_flank", "pos": Vector3(102.0, 0.2, -72.0),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Titan",          "player": false, "team": 1, "role": "south_flank", "pos": Vector3(112.0, 0.2, -64.0),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Reaper",         "player": false, "team": 1, "role": "sniper",      "pos": Vector3(100.0, 0.2, -64.0),  "col": Color(0.96, 0.22, 0.22) },
+		{ "name": "Havoc",          "player": false, "team": 1, "role": "demo",        "pos": Vector3(108.0, 0.2, -60.0),  "col": Color(0.96, 0.22, 0.22) },
 	]
 	for cfg in configs:
 		var f := FighterController.new()
@@ -1283,14 +1297,19 @@ func _process(_delta: float) -> void:
 					Engine.get_frames_per_second()
 				]
 			elif WorldSim.is_tdm():
-				_hud_hp.text = "BLUE SQUAD: %d  vs  RED SQUAD: %d   |   HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
+				var shield_tag := "  [SPAWN SHIELD]" if _player.spawn_protection > 0.0 else ""
+				var ko_tag := "  [RESPAWNING %.1fs]" % _player.respawn_timer if _player.is_ko else ""
+				_hud_hp.text = "BLUE SQUAD: %d  vs  RED SQUAD: %d   |   HP: %d / %d%s%s  |  Kills: %d  |  FPS: %d" % [
 					int(WorldSim.team_scores.get(0, 0)),
 					int(WorldSim.team_scores.get(1, 0)),
 					int(round(_player.hp)),
 					int(round(_player.max_hp)),
+					shield_tag,
+					ko_tag,
 					int(WorldSim.scores.get(_player.fighter_name, 0)),
 					Engine.get_frames_per_second()
 				]
+				_hud_hp.modulate = Color(1.0, 0.32, 0.26) if _player.hp < 35.0 else Color.WHITE
 			else:
 				_hud_hp.text = "HP: %d / %d  |  Kills: %d  |  FPS: %d" % [
 					int(round(_player.hp)),
@@ -1324,21 +1343,29 @@ func _on_sandbox_tool_changed(label: String) -> void:
 	if _hud_weapon != null and WorldSim.is_sandbox():
 		_hud_weapon.text = "SANDBOX TOOL: %s   ([1] Fire | [2] Water | [3] C4 | [4] LPG | [5] Spawn Bot | [6] Meteor)" % label
 
-func _on_disaster_status(msg: String) -> void:
+func _push_feed(msg: String) -> void:
+	_feed_lines.append(msg)
+	while _feed_lines.size() > 3:
+		_feed_lines.pop_front()
 	if _hud_feed != null:
-		_hud_feed.text = msg
+		_hud_feed.text = "\n".join(_feed_lines)
+
+func _on_disaster_status(msg: String) -> void:
+	_push_feed(msg)
 
 func _on_player_hit(was_kill: bool) -> void:
 	if _crosshair_hud != null:
 		_crosshair_hud.trigger_hitmarker(was_kill)
 
+func _on_player_damaged(amount: float) -> void:
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_damage_vignette(clampf(amount / 40.0, 0.35, 1.0))
+
 func _on_mode_changed(_new_mode: int) -> void:
 	_sync_mode_ui()
 
 func _on_kill_recorded(killer_name: String, victim_name: String, weapon: String) -> void:
-	if _hud_feed != null:
-		_hud_feed.text = "%s eliminated %s (%s)" % [killer_name, victim_name, weapon]
+	_push_feed("%s eliminated %s (%s)" % [killer_name, victim_name, weapon])
 
 func _on_building_collapsed(house_id: int, floor_index: int) -> void:
-	if _hud_feed != null:
-		_hud_feed.text = "HOUSE %d STRUCTURAL COLLAPSE! (Floor %d load-bearing failure!)" % [house_id + 1, floor_index + 1]
+	_push_feed("HOUSE %d STRUCTURAL COLLAPSE! (Floor %d load-bearing failure!)" % [house_id + 1, floor_index + 1])

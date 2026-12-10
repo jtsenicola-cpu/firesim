@@ -31,6 +31,7 @@ enum WeaponSlot { FISTS = 0, RIFLE = 1, RPG = 2, WATERGUN = 3, FLAMETHROWER = 4,
 
 signal hit_confirmed(was_kill: bool)
 signal weapon_picked_up(label: String)
+signal damage_taken(amount: float)
 
 var hp: float = 100.0
 var _time_since_damage: float = 10.0
@@ -38,7 +39,7 @@ var last_attacker: Node = null
 var last_hit_from: Vector3 = Vector3.INF
 var last_hit_weapon: String = ""
 var is_ko: bool = false
-var spawn_protection: float = 1.5
+var spawn_protection: float = 3.0
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
 var grenade_cooldown: float = 0.0
@@ -103,7 +104,7 @@ func _ready() -> void:
 	unlocked_weapons = { 0: true }
 	carried_weapons.clear()
 	if WorldSim.is_tdm():
-		_aim_yaw = -PI * 0.5 if team_id == 0 else PI * 0.5
+		_aim_yaw = -PI * 0.25 if team_id == 0 else PI * 0.75
 		rotation.y = _aim_yaw
 	_setup_team_ring()
 	WorldSim.mode_changed.connect(_on_world_mode_changed)
@@ -1046,6 +1047,8 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 		return
 	hp = maxf(0.0, hp - amount)
 	_time_since_damage = 0.0
+	if is_player:
+		damage_taken.emit(amount)
 	last_hit_weapon = weapon
 	if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
 		last_attacker = attacker
@@ -1152,10 +1155,13 @@ func _respawn() -> void:
 	last_attacker = null
 	last_hit_from = Vector3.INF
 	last_hit_weapon = ""
-	spawn_protection = 1.5
+	spawn_protection = 3.0
 	unlocked_weapons = { 0: true }
 	carried_weapons.clear()
 	weapon_slot = WeaponSlot.FISTS
+	if WorldSim.is_tdm():
+		_aim_yaw = -PI * 0.25 if team_id == 0 else PI * 0.75
+		rotation.y = _aim_yaw
 	if _ragdoll != null:
 		_ragdoll.deactivate()
 	if _skeleton != null:
@@ -1328,7 +1334,8 @@ func _on_world_mode_changed(_new_mode: int) -> void:
 		var sp := WorldSim.pick_respawn_point(self)
 		global_position = sp
 		velocity = Vector3.ZERO
-		_aim_yaw = -PI * 0.5 if team_id == 0 else PI * 0.5
+		spawn_protection = 3.0
+		_aim_yaw = -PI * 0.25 if team_id == 0 else PI * 0.75
 		rotation.y = _aim_yaw
 
 func refresh_team_visuals() -> void:

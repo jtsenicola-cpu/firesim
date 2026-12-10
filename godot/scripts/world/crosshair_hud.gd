@@ -8,6 +8,7 @@ var is_aiming: bool = false
 var _hit_timer: float = 0.0
 var _hit_duration: float = 0.20
 var _hit_was_kill: bool = false
+var _damage_vignette: float = 0.0
 var _spread: float = 10.0
 
 func _ready() -> void:
@@ -18,6 +19,10 @@ func trigger_hitmarker(was_kill: bool) -> void:
 	_hit_was_kill = was_kill
 	_hit_duration = 0.30 if was_kill else 0.18
 	_hit_timer = _hit_duration
+	queue_redraw()
+
+func trigger_damage_vignette(strength: float = 0.75) -> void:
+	_damage_vignette = clampf(maxf(_damage_vignette, strength), 0.0, 1.0)
 	queue_redraw()
 
 func set_aim_state(enemy_under_reticle: bool, aiming_ads: bool) -> void:
@@ -35,9 +40,22 @@ func _process(delta: float) -> void:
 	if _hit_timer > 0.0:
 		_hit_timer = maxf(0.0, _hit_timer - delta)
 		queue_redraw()
+	if _damage_vignette > 0.0:
+		_damage_vignette = maxf(0.0, _damage_vignette - delta * 2.2)
+		queue_redraw()
 
 func _draw() -> void:
-	var c := get_viewport_rect().size * 0.5
+	var vp := get_viewport_rect().size
+	var c := vp * 0.5
+	# Translucent crimson edge damage flash vignette!
+	if _damage_vignette > 0.01:
+		var a := _damage_vignette * 0.42
+		var edge := Color(0.88, 0.08, 0.08, a)
+		var border := 44.0
+		draw_rect(Rect2(0.0, 0.0, vp.x, border), edge, true)
+		draw_rect(Rect2(0.0, vp.y - border, vp.x, border), edge, true)
+		draw_rect(Rect2(0.0, border, border, vp.y - border * 2.0), edge, true)
+		draw_rect(Rect2(vp.x - border, border, border, vp.y - border * 2.0), edge, true)
 	var base_col := Color(1.0, 0.26, 0.22, 0.96) if hovering_enemy else Color(1.0, 1.0, 1.0, 0.90)
 	var shadow_col := Color(0.0, 0.0, 0.0, 0.65)
 	var gap := _spread

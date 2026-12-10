@@ -42,9 +42,9 @@ func _draw() -> void:
 	draw_line(Vector2(ns_w_x, 22.0), Vector2(ns_w_x, MAP_SIZE - 22.0), road_col, 4.0)
 	draw_line(Vector2(ns_e_x, 22.0), Vector2(ns_e_x, MAP_SIZE - 22.0), road_col, 4.0)
 
-	# Blue Base (West End) & Red Base (East End) stronghold markers
-	var blue_base := _world_to_map(-108.0, 9.5)
-	var red_base := _world_to_map(108.0, 9.5)
+	# Diagonally Opposite Stronghold Markers (SW Blue Base & NE Red Base!)
+	var blue_base := _world_to_map(-106.0, 44.0)
+	var red_base := _world_to_map(106.0, -68.0)
 	draw_circle(blue_base, 8.5, Color(0.14, 0.58, 1.0, 0.32))
 	draw_arc(blue_base, 8.5, 0.0, TAU, 18, Color(0.24, 0.72, 1.0, 0.95), 1.6)
 	draw_circle(red_base, 8.5, Color(0.95, 0.18, 0.18, 0.32))
