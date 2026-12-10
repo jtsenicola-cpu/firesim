@@ -74,7 +74,7 @@ func _build_role_route() -> void:
 
 func compute_command(delta: float) -> InputCommand:
 	var cmd := InputCommand.new()
-	if _fighter == null or _nav_agent == null or not _nav_agent.is_inside_tree() or _fighter.is_ko:
+	if _fighter == null or _nav_agent == null or not _nav_agent.is_inside_tree() or _fighter.is_ko or _fighter.is_crippled:
 		_cover_timer = 0.0
 		_cover_hold_timer = 0.0
 		_cover_pos = Vector3.INF

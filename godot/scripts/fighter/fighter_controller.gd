@@ -16,6 +16,7 @@ extends CharacterBody3D
 @export var model_yaw_offset: float = 0.0 ## Faces away from over-the-shoulder camera (-Z)
 
 const EuphoriaRagdollScript := preload("res://scripts/fighter/euphoria_ragdoll.gd")
+const GoreSystemScript := preload("res://scripts/fighter/gore_system.gd")
 const FireHazardScript := preload("res://scripts/sim/fire_sim.gd")
 const WeaponModelsScript := preload("res://scripts/fighter/weapon_models.gd")
 
@@ -42,6 +43,10 @@ var last_hit_from: Vector3 = Vector3.INF
 var last_hit_weapon: String = ""
 const SPAWN_PROTECTION_DURATION: float = 10.0
 var is_ko: bool = false
+var is_crippled: bool = false
+var _cripple_time: float = 0.0
+var _cripple_attacker: Node = null
+var _cripple_weapon: String = ""
 var spawn_protection: float = SPAWN_PROTECTION_DURATION
 var respawn_timer: float = 0.0
 var attack_cooldown: float = 0.0
@@ -91,6 +96,7 @@ var _weapon_models: Node = null
 var _last_visual_slot: int = -1
 var _skeleton: Skeleton3D = null
 var _ragdoll: Node = null
+var _gore: Node = null
 
 func _ready() -> void:
 	hp = max_hp
@@ -150,6 +156,10 @@ func _setup_soldier_model() -> void:
 			_ragdoll.name = "EuphoriaRagdoll"
 			add_child(_ragdoll)
 			_ragdoll.setup(_skeleton)
+			_gore = GoreSystemScript.new()
+			_gore.name = "GoreSystem"
+			add_child(_gore)
+			_gore.setup(_skeleton, _ragdoll)
 			_weapon_models = WeaponModelsScript.new()
 			_weapon_models.setup(_skeleton)
 			_weapon_models.set_weapon_slot(weapon_slot)
@@ -282,6 +292,8 @@ func _process(delta: float) -> void:
 		is_hovering_enemy = bool(hover_info["enemy_hover"])
 	else:
 		is_hovering_enemy = false
+	if _gore != null:
+		_gore.apply_severed_scales()
 
 func _physics_process(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
@@ -332,6 +344,10 @@ func _physics_process(delta: float) -> void:
 		respawn_timer -= delta
 		if respawn_timer <= 0.0 and WorldSim.is_authority():
 			_respawn()
+		return
+
+	if is_crippled:
+		_update_crippled_flailing(delta)
 		return
 
 	var cmd: InputCommand
@@ -1224,7 +1240,28 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	velocity += knockback
 	hit_flash_timer = 0.14
 	_update_hit_flash()
+
+	# Gore & Dismemberment check on high-caliber Sniper Rifle & Explosive weapons!
+	var can_dismember := (weapon == "Sniper Rifle" or weapon == "RPG" or weapon == "Grenade" or weapon == "LPG" or weapon == "C4" or weapon == "Meteor" or weapon == "Jeepney")
+	if can_dismember and _gore != null and amount >= 18.0:
+		var is_exp := weapon != "Sniper Rifle"
+		var limb: String = _gore.detect_limb_from_hit(hit_pos, is_exp, hp <= 0.0)
+		if limb != "":
+			var imp_dir := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else (knockback if knockback.length_squared() > 0.1 else Vector3.UP)
+			_gore.sever_limb(limb, imp_dir, global_position)
+			if limb == "head":
+				hp = 0.0
+			elif limb == "arm_r" and _weapon_models != null:
+				_weapon_models.set_weapon_slot(0)
+			if hp > 0.0 and not is_crippled and (limb == "leg_l" or limb == "leg_r" or amount >= 45.0):
+				_enter_crippled_state(attacker, weapon)
+
 	if hp <= 0.0:
+		var was_crippled := is_crippled
+		is_crippled = false
+		if was_crippled and _model_root != null:
+			_model_root.position = Vector3.ZERO
+			_model_root.rotation_degrees = Vector3.ZERO
 		is_ko = true
 		respawn_timer = 4.2
 		_death_handoff_token += 1
@@ -1244,10 +1281,10 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 			_contact_shadow.visible = false
 		if _team_ring != null:
 			_team_ring.visible = false
-		if _ragdoll != null and is_explosive_kill:
+		if _ragdoll != null and (is_explosive_kill or was_crippled):
 			if _anim_player != null:
 				_anim_player.stop()
-			_ragdoll.activate(pre_vel, imp, impact_pt, true)
+			_ragdoll.activate(pre_vel, imp, impact_pt, is_explosive_kill)
 		elif _ragdoll != null:
 			# TRUE EUPHORIA 2-STAGE DEATH:
 			# 1) 0.48s directional mocap stagger/knee-buckle (preserves full muscular posture & recoil)
@@ -1311,9 +1348,63 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	mist.emitting = true
 	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
 
+func _enter_crippled_state(attacker: Node, weapon: String) -> void:
+	is_crippled = true
+	_cripple_time = 0.0
+	_cripple_attacker = attacker
+	_cripple_weapon = weapon
+	if driving_vehicle != null:
+		_exit_vehicle()
+	if _anim_player != null:
+		_anim_player.stop()
+	if _body_collider != null:
+		_body_collider.position = Vector3(0.0, 0.36, 0.0)
+	if _model_root != null:
+		_model_root.position = Vector3(0.0, 0.24, 0.0)
+		_model_root.rotation_degrees = Vector3(-84.0, 0.0, 0.0)
+
+func _update_crippled_flailing(delta: float) -> void:
+	_cripple_time += delta
+	velocity.x = lerpf(velocity.x, 0.0, clampf(8.0 * delta, 0.0, 1.0))
+	velocity.z = lerpf(velocity.z, 0.0, clampf(8.0 * delta, 0.0, 1.0))
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	move_and_slide()
+
+	# Frantic ground-flailing agony motion: writhing torso + thrashing remaining limbs!
+	if _model_root != null:
+		var writhe_roll := sin(_cripple_time * 8.5) * 18.0 + sin(_cripple_time * 3.7) * 10.0
+		_model_root.position = Vector3(sin(_cripple_time * 4.2) * 0.08, 0.22, cos(_cripple_time * 3.5) * 0.06)
+		_model_root.rotation_degrees = Vector3(-84.0 + sin(_cripple_time * 6.0) * 6.0, 0.0, writhe_roll)
+
+	if _skeleton != null:
+		var t := _cripple_time
+		for flail in [
+			["ArmL_2",    Vector3(sin(t * 11.0) * 0.75, 0.2, cos(t * 9.5) * 0.55)],
+			["ForeL_1",   Vector3(0.65 + sin(t * 13.0) * 0.45, 0.0, 0.0)],
+			["ArmR_5",    Vector3(cos(t * 10.5) * 0.75, -0.2, sin(t * 8.8) * 0.55)],
+			["ForeR_4",   Vector3(0.65 + cos(t * 12.0) * 0.45, 0.0, 0.0)],
+			["ThighL_12", Vector3(sin(t * 9.0) * 0.55, 0.0, 0.15)],
+			["ShinL_11",  Vector3(0.55 + cos(t * 11.5) * 0.45, 0.0, 0.0)],
+			["ThighR_15", Vector3(cos(t * 8.5) * 0.55, 0.0, -0.15)],
+			["ShinR_14",  Vector3(0.55 + sin(t * 10.8) * 0.45, 0.0, 0.0)],
+			["Head_6",    Vector3(sin(t * 7.5) * 0.35, cos(t * 6.2) * 0.42, 0.0)],
+		]:
+			var bidx := _skeleton.find_bone(String(flail[0]))
+			if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+				var rot_v: Vector3 = flail[1]
+				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rot_v))
+
+	# Bleed out steadily unless finished off!
+	take_damage(6.5 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
+
 func _respawn() -> void:
 	_death_handoff_token += 1
 	is_ko = false
+	is_crippled = false
+	_cripple_time = 0.0
+	_cripple_attacker = null
+	_cripple_weapon = ""
 	_kill_streak = 0
 	_multi_kill_count = 0
 	_multi_kill_timer = 0.0
@@ -1329,11 +1420,17 @@ func _respawn() -> void:
 	if WorldSim.is_tdm():
 		_aim_yaw = -PI * 0.25 if team_id == 0 else PI * 0.75
 		rotation.y = _aim_yaw
+	if _model_root != null:
+		_model_root.position = Vector3.ZERO
+		_model_root.rotation_degrees = Vector3.ZERO
+	if _gore != null:
+		_gore.reset_all()
 	if _ragdoll != null:
 		_ragdoll.deactivate()
 	if _skeleton != null:
 		_skeleton.reset_bone_poses()
 	if _body_collider != null:
+		_body_collider.position = Vector3(0.0, 0.88, 0.0)
 		_body_collider.disabled = false
 	if _contact_shadow != null:
 		_contact_shadow.visible = true

@@ -1158,6 +1158,10 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	var wood_mat := PBRMaterials.make_concrete(Color(0.46, 0.34, 0.22))
 	var deck_mat := PBRMaterials.make_concrete(Color(0.54, 0.44, 0.32))
 	var plat_h := 4.2
+	# Fortified solid concrete guardhouse base underneath the deck (physically blocks anyone from walking/stalling under the tower!)
+	var bunker_base_mat := PBRMaterials.make_concrete(Color(0.48, 0.47, 0.44))
+	_add_static_box_mat(tower, Vector3(0.0, (plat_h - 0.14) * 0.5, 0.0), Vector3(3.75, plat_h - 0.14, 3.75), bunker_base_mat)
+	_add_visual_box(tower, Vector3(0.0, 1.15, 1.90), Vector3(1.10, 2.20, 0.08), Color(0.24, 0.26, 0.28), 0.55)
 	# 4 corner timber/steel support posts
 	for px in [-2.0, 2.0]:
 		for pz in [-2.0, 2.0]:

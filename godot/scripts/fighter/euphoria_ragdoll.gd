@@ -30,6 +30,7 @@ var _simulator: PhysicalBoneSimulator3D = null
 var _phys_bones: Dictionary = {} ## bone_name -> PhysicalBone3D
 var _bone_indices: Array[int] = []
 var _rest_positions: Dictionary = {} ## bone_idx -> Vector3 (exact rest local origin, locks zero stretching!)
+var _severed_bones: Dictionary = {} ## bone_idx -> true (keeps dismembered limbs collapsed at 0.001 scale!)
 var _hips_idx: int = -1
 var _elapsed: float = 0.0
 var _hit_local_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
@@ -122,11 +123,17 @@ func setup(skeleton: Skeleton3D) -> bool:
 	_simulator.active = false
 	return _phys_bones.size() > 0
 
+func set_severed_bones(bones_map: Dictionary) -> void:
+	_severed_bones = bones_map.duplicate()
+
 func _restore_bone_scales() -> void:
 	if not is_active or _skeleton == null:
 		return
 	for bidx in _bone_indices:
-		_skeleton.set_bone_pose_scale(bidx, Vector3.ONE)
+		if _severed_bones.has(bidx):
+			_skeleton.set_bone_pose_scale(bidx, Vector3(0.001, 0.001, 0.001))
+		else:
+			_skeleton.set_bone_pose_scale(bidx, Vector3.ONE)
 		if bidx != _hips_idx:
 			_skeleton.set_bone_pose_position(bidx, _rest_positions[bidx])
 
