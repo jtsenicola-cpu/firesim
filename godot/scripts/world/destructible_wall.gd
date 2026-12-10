@@ -17,6 +17,7 @@ var floor_index: int = 0
 var is_load_bearing: bool = true
 var is_slab: bool = false
 var is_roof: bool = false
+var is_wood: bool = false
 var can_carve: bool = true
 var char_amount: float = 0.0
 var heat_amount: float = 0.0
@@ -32,7 +33,7 @@ var _orig_y: float = 0.0
 func _ready() -> void:
 	add_to_group("destructible_walls")
 
-func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0, p_load_bearing: bool = true, p_slab: bool = false, p_roof: bool = false, p_can_carve: bool = true) -> void:
+func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0, p_load_bearing: bool = true, p_slab: bool = false, p_roof: bool = false, p_can_carve: bool = true, p_is_wood: bool = false) -> void:
 	_wall_size = size
 	_base_color = color
 	house_id = p_house_id
@@ -40,8 +41,10 @@ func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int =
 	is_load_bearing = p_load_bearing
 	is_slab = p_slab
 	is_roof = p_roof
+	is_wood = p_is_wood
 	can_carve = p_can_carve and not p_slab and not p_roof
-	hp = max_hp * (1.35 if (p_slab or p_roof) else 1.0)
+	var wood_hp_mul := 0.78 if p_is_wood else 1.0
+	hp = max_hp * (1.35 if (p_slab or p_roof) else 1.0) * wood_hp_mul
 	max_hp = hp
 	_orig_y = position.y
 	collision_layer = 1
@@ -54,7 +57,8 @@ func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int =
 	_shader_mat = ShaderMaterial.new()
 	_shader_mat.shader = DestructionShader
 	_shader_mat.set_shader_parameter("albedo_tint", color)
-	_shader_mat.set_shader_parameter("u_is_concrete", 1.0 if (p_slab or p_roof) else 0.0)
+	_shader_mat.set_shader_parameter("u_is_concrete", 1.0 if ((p_slab or p_roof) and not p_is_wood) else 0.0)
+	_shader_mat.set_shader_parameter("u_is_wood", 1.0 if p_is_wood else 0.0)
 	_mesh.material_override = _shader_mat
 	add_child(_mesh)
 
@@ -80,9 +84,15 @@ func apply_sag(amount: float, tilt_rad: float = 0.0) -> void:
 func apply_thermal_weakening(heat_delta: float) -> void:
 	if is_destroyed or not WorldSim.is_authority():
 		return
-	char_amount = clampf(char_amount + heat_delta * 0.015, 0.0, 0.95)
-	heat_amount = clampf(heat_amount + heat_delta * 0.03, 0.0, 1.0)
-	hp = maxf(0.0, hp - heat_delta)
+	# STRICT FIRE PHYSICS: Only wood surfaces are flammable and burn down!
+	# Concrete / masonry / metal walls pick up light smoke soot but NEVER burn or collapse from fire!
+	if not is_wood:
+		char_amount = clampf(char_amount + heat_delta * 0.004, 0.0, 0.36)
+		_refresh_damage_tint()
+		return
+	char_amount = clampf(char_amount + heat_delta * 0.024, 0.0, 0.95)
+	heat_amount = clampf(heat_amount + heat_delta * 0.045, 0.0, 1.0)
+	hp = maxf(0.0, hp - heat_delta * 1.25)
 	_refresh_damage_tint()
 	if hp <= 0.0:
 		collapse_now(global_position, Vector3(0.0, -2.5, 0.0))
@@ -197,7 +207,7 @@ func _try_geomod_hole_punch(world_hit_pos: Vector3) -> bool:
 		piece.position = position + offset
 		piece.max_hp = max_hp * 0.65
 		parent_node.add_child(piece)
-		piece.setup_box(sub_size, _base_color.darkened(0.14), house_id, floor_index, is_load_bearing, false, false, false)
+		piece.setup_box(sub_size, _base_color.darkened(0.14), house_id, floor_index, is_load_bearing, false, false, false, is_wood)
 		piece.char_amount = minf(0.92, char_amount + 0.18)
 		piece._refresh_damage_tint()
 	return true
@@ -259,15 +269,16 @@ func _spawn_collapsed_slab_fragments(impact_origin: Vector3, extra_vel: Vector3)
 		var rb := RigidBody3D.new()
 		rb.collision_layer = 1 | 4
 		rb.collision_mask = 1 | 4
-		rb.mass = 46.0 if is_slab else 32.0
+		rb.mass = (18.0 if is_slab else 14.0) if is_wood else (46.0 if is_slab else 32.0)
 		rb.linear_damp = 0.35
 		rb.angular_damp = 0.55
-		rb.set_meta("buoyant_density", 2.3)
+		rb.set_meta("buoyant_density", 0.55 if is_wood else 2.3)
 
 		var slab_mat := ShaderMaterial.new()
 		slab_mat.shader = DestructionShader
 		slab_mat.set_shader_parameter("albedo_tint", _base_color.darkened(0.14 if is_roof else 0.18))
-		slab_mat.set_shader_parameter("u_is_concrete", 1.0)
+		slab_mat.set_shader_parameter("u_is_concrete", 0.0 if is_wood else 1.0)
+		slab_mat.set_shader_parameter("u_is_wood", 1.0 if is_wood else 0.0)
 		slab_mat.set_shader_parameter("u_damage", 0.92)
 		slab_mat.set_shader_parameter("u_stress", 0.85)
 		slab_mat.set_shader_parameter("u_char", clampf(char_amount + 0.25, 0.22, 0.92))
@@ -290,8 +301,9 @@ func _spawn_collapsed_slab_fragments(impact_origin: Vector3, extra_vel: Vector3)
 		jag.rotation = Vector3(0.0, randf_range(-0.45, 0.45), 0.0)
 		rb.add_child(jag)
 
-		# Exposed bent steel rebar poking from the fractured slab break line
-		_add_rebar_rods(rb, 3, frag_w, frag_d, false, rebar_mat)
+		# Exposed bent steel rebar poking from concrete slabs (no steel rebar in wooden decks/roofs!)
+		if not is_wood:
+			_add_rebar_rods(rb, 3, frag_w, frag_d, false, rebar_mat)
 
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
@@ -327,7 +339,8 @@ func _spawn_broken_wall_stump() -> void:
 	var stump_mat := ShaderMaterial.new()
 	stump_mat.shader = DestructionShader
 	stump_mat.set_shader_parameter("albedo_tint", _base_color.darkened(0.22))
-	stump_mat.set_shader_parameter("u_is_concrete", 1.0)
+	stump_mat.set_shader_parameter("u_is_concrete", 0.0 if is_wood else 1.0)
+	stump_mat.set_shader_parameter("u_is_wood", 1.0 if is_wood else 0.0)
 	stump_mat.set_shader_parameter("u_damage", 0.95)
 	stump_mat.set_shader_parameter("u_char", clampf(char_amount + 0.30, 0.25, 0.92))
 	var rebar_mat := _make_rebar_material()
@@ -357,7 +370,8 @@ func _spawn_broken_wall_stump() -> void:
 		tooth.position = seg_pos + Vector3(0.0, sh * 0.5 + pm.size.y * 0.42, 0.0)
 		stump_root.add_child(tooth)
 
-	_add_rebar_rods(stump_root, segs + 1, _wall_size.x, _wall_size.z, true, rebar_mat)
+	if not is_wood:
+		_add_rebar_rods(stump_root, segs + 1, _wall_size.x, _wall_size.z, true, rebar_mat)
 
 	var col := CollisionShape3D.new()
 	var cs := BoxShape3D.new()
@@ -384,8 +398,8 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 	push_dir = push_dir.normalized() if push_dir.length_squared() > 0.01 else Vector3(0.0, 0.0, 1.0)
 
 	for i in range(count):
-		var is_timber := (i % 4 == 3)
-		var is_wedge := (i % 4 == 1 or i % 4 == 2)
+		var is_timber := is_wood or (i % 4 == 3)
+		var is_wedge := (not is_wood) and (i % 4 == 1 or i % 4 == 2)
 		var rb := RigidBody3D.new()
 		rb.collision_layer = 4
 		rb.collision_mask = 1 | 4

@@ -226,23 +226,29 @@ func _step_thermal_effects(step_dt: float) -> void:
 		if (prop as Node3D).global_position.distance_to(global_position) <= r * 1.15:
 			prop.apply_structural_damage(42.0 * step_dt, "explosive", global_position, owner_fighter)
 
+	var nearest_wood_pos := Vector3.INF
+	var nearest_wood_d := 5.8
 	for wall in get_tree().get_nodes_in_group("destructible_walls"):
 		if not is_instance_valid(wall) or bool(wall.get("is_destroyed")):
 			continue
-		var wd: float = (wall as Node3D).global_position.distance_to(global_position)
+		var wp := (wall as Node3D).global_position
+		var wd: float = wp.distance_to(global_position)
 		if wd <= r * 1.45 and wall.has_method("apply_thermal_weakening"):
 			var falloff := clampf(1.0 - wd / (r * 1.45), 0.2, 1.0)
 			wall.apply_thermal_weakening(12.0 * intensity * falloff * step_dt)
+		# Track nearby flammable WOOD surfaces so fire spreads across wooden buildings!
+		if bool(wall.get("is_wood")) and wd > 1.25 and wd < nearest_wood_d:
+			nearest_wood_d = wd
+			nearest_wood_pos = wp
 
-	# Organic fire extension: intense blazes spread secondary fires to nearby spots/rooms!
+	# Realistic Wood-Only Fire Propagation: fire ONLY spreads to adjacent flammable wood walls/roofs/floors!
+	# Concrete/masonry buildings will NOT catch fire and burn down from a single flame!
 	_spread_timer -= step_dt
-	if _spread_timer <= 0.0 and intensity >= 0.85:
-		_spread_timer = randf_range(5.5, 9.0)
+	if _spread_timer <= 0.0 and intensity >= 0.72 and nearest_wood_pos.is_finite():
+		_spread_timer = randf_range(3.2, 5.8)
 		var existing := get_tree().get_nodes_in_group("fire_hazards")
-		if existing.size() < 20:
-			var angle := randf_range(0.0, TAU)
-			var dist := randf_range(1.6, 2.8)
-			var next_pos := global_position + Vector3(cos(angle) * dist, 0.0, sin(angle) * dist)
+		if existing.size() < 24:
+			var next_pos := global_position.lerp(nearest_wood_pos, 0.72) + Vector3(randf_range(-0.4, 0.4), 0.0, randf_range(-0.4, 0.4))
 			var too_close := false
 			for ef in existing:
 				if is_instance_valid(ef) and (ef as Node3D).global_position.distance_to(next_pos) < 1.35:
@@ -253,4 +259,4 @@ func _step_thermal_effects(step_dt: float) -> void:
 				if root != null:
 					var child_fire: Node = (get_script() as Script).new()
 					root.add_child(child_fire)
-					child_fire.setup(next_pos, clampf(intensity * 0.88, 0.6, 1.2), owner_fighter)
+					child_fire.setup(next_pos, clampf(intensity * 0.94, 0.7, 1.25), owner_fighter)

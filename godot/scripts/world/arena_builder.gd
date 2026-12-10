@@ -449,6 +449,13 @@ func _setup_nav_region_and_world() -> void:
 	_build_bungalow_villa(Vector3(19.0, 0.0, 24.5),   Color(0.88, 0.82, 0.70), Color(0.24, 0.36, 0.52), 20, 180.0)
 	_build_bungalow_villa(Vector3(41.0, 0.0, 24.5),   Color(0.88, 0.78, 0.76), Color(0.48, 0.20, 0.26), 21, 180.0)
 
+	# Type E: 5 All-Wood Traditional Filipino Timber Houses (100% flammable hardwood — can burn completely down!)
+	_build_wooden_house(Vector3(-34.0, 0.0, 22.0), Color(0.58, 0.38, 0.22), Color(0.42, 0.28, 0.16), 22, 180.0)
+	_build_wooden_house(Vector3(3.0, 0.0, 24.0),   Color(0.54, 0.34, 0.19), Color(0.38, 0.24, 0.14), 23, 180.0)
+	_build_wooden_house(Vector3(-64.0, 0.0, -28.0),Color(0.62, 0.42, 0.24), Color(0.44, 0.28, 0.16), 24, 90.0)
+	_build_wooden_house(Vector3(68.0, 0.0, -28.0), Color(0.52, 0.33, 0.18), Color(0.36, 0.23, 0.14), 25, -90.0)
+	_build_wooden_house(Vector3(0.0, 0.0, -66.0),  Color(0.60, 0.40, 0.22), Color(0.40, 0.26, 0.15), 26, 0.0)
+
 	_bldg_scale = 1.0
 
 	# Barangay Basketball Court in the South-West Village Plaza (right beside the Carenderia!)
@@ -764,16 +771,20 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 	for f in range(3):
 		var by := float(f) * floor_h
 		var wy := by + floor_h * 0.5 + 0.08
-		# 4 Reinforced-concrete corner columns per floor (survive partial breaches & leave rebar stumps!)
+		# Traditional Bahay-na-Bato mix: odd rowhouses have a flammable hardwood 3rd story over fireproof concrete lower floors!
+		var is_wood_floor := (f == 2 and idx % 2 == 1)
+		var f_wall_col := Color(0.56, 0.36, 0.20) if is_wood_floor else wall_col
+		var f_col_tint := f_wall_col.darkened(0.12)
+		# 4 corner columns per floor (concrete on lower floors, hardwood timber posts on wood upper story!)
 		for cpos in [Vector3(-4.02, wy, -2.92), Vector3(4.02, wy, -2.92), Vector3(-4.02, wy, 2.92), Vector3(4.02, wy, 2.92)]:
-			var pillar := _add_destructible_wall(house, cpos, Vector3(0.36, floor_h, 0.36), col_tint, idx, f)
+			var pillar := _add_destructible_wall(house, cpos, Vector3(0.36, floor_h, 0.36), f_col_tint, idx, f, is_wood_floor)
 			pillar.can_carve = false
-			pillar.max_hp = 145.0
-			pillar.hp = 145.0
+			pillar.max_hp = 110.0 if is_wood_floor else 145.0
+			pillar.hp = pillar.max_hp
 		# Back, left, and right load-bearing walls
-		var back_w := _add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), wall_col, idx, f)
-		var left_w := _add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
-		var right_w := _add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), wall_col, idx, f)
+		var back_w := _add_destructible_wall(house, Vector3(0.0, wy, -2.9), Vector3(8.2, floor_h, 0.22), f_wall_col, idx, f, is_wood_floor)
+		var left_w := _add_destructible_wall(house, Vector3(-4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), f_wall_col, idx, f, is_wood_floor)
+		var right_w := _add_destructible_wall(house, Vector3(4.0, wy, 0.0), Vector3(0.22, floor_h, 5.8), f_wall_col, idx, f, is_wood_floor)
 		var _keep_ref := [back_w, left_w, right_w]
 		var front_anchor_wall: DestructibleWall = null
 		var front_left_wall: DestructibleWall = null
@@ -814,17 +825,17 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 				_front_facade_nodes.append(fn)
 		else:
 			# Front 2nd & 3rd Floors: Two wide shatterable windows with sills & lintels bound to their walls
-			var fl_l := _add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			var fl_l := _add_destructible_wall(house, Vector3(-3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), f_wall_col, idx, f, is_wood_floor)
 			front_left_wall = fl_l
-			front_anchor_wall = _add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), wall_col, idx, f)
-			var fl_r := _add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), wall_col, idx, f)
+			front_anchor_wall = _add_destructible_wall(house, Vector3(0.0, wy, 2.9), Vector3(1.8, floor_h, 0.22), f_wall_col, idx, f, is_wood_floor)
+			var fl_r := _add_destructible_wall(house, Vector3(3.4, wy, 2.9), Vector3(1.2, floor_h, 0.22), f_wall_col, idx, f, is_wood_floor)
 			front_right_wall = fl_r
 			_front_facade_nodes.append(fl_l)
 			_front_facade_nodes.append(front_anchor_wall)
 			_front_facade_nodes.append(fl_r)
 			for wx in [-1.85, 1.85]:
-				var sw := _add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), wall_col, idx, f)
-				var lw := _add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), wall_col, idx, f)
+				var sw := _add_destructible_wall(house, Vector3(wx, by + 0.55, 2.9), Vector3(1.9, 0.96, 0.22), f_wall_col, idx, f, is_wood_floor)
+				var lw := _add_destructible_wall(house, Vector3(wx, by + 2.68, 2.9), Vector3(1.9, 0.72, 0.22), f_wall_col, idx, f, is_wood_floor)
 				var w1 := _add_shatterable_window(house, Vector3(wx, by + 1.68, 2.9), Vector3(1.84, 1.32, 0.10))
 				var s1 := _add_visual_box(house, Vector3(wx, by + 1.0, 3.04), Vector3(2.04, 0.08, 0.16), trim_col, 0.65)
 				var l1 := _add_visual_box(house, Vector3(wx, by + 2.38, 3.04), Vector3(2.08, 0.10, 0.14), trim_col, 0.65)
@@ -923,9 +934,9 @@ func _build_sari_sari_store(origin: Vector3, wall_col: Color, roof_col: Color, a
 	_add_destructible_wall(shop, Vector3(-3.65, wy, 0.0), Vector3(0.22, h, 5.5), wall_col, idx, 0)
 	_add_destructible_wall(shop, Vector3(3.65, wy, 0.0), Vector3(0.22, h, 5.5), wall_col, idx, 0)
 
-	# Front storefront: wide service counter opening on left (-0.9) + entry door on right (+2.25)
+	# Front storefront: flammable wooden service counter on left (-0.85) + concrete entry surround on right (+2.25)
 	var fl := _add_destructible_wall(shop, Vector3(-3.1, wy, 2.75), Vector3(1.1, h, 0.22), wall_col, idx, 0)
-	var counter_wall := _add_destructible_wall(shop, Vector3(-0.85, 0.62, 2.75), Vector3(3.3, 1.08, 0.26), wall_col.darkened(0.06), idx, 0)
+	var counter_wall := _add_destructible_wall(shop, Vector3(-0.85, 0.62, 2.75), Vector3(3.3, 1.08, 0.26), Color(0.52, 0.34, 0.18), idx, 0, true)
 	var front_lintel := _add_destructible_wall(shop, Vector3(-0.85, 2.74, 2.75), Vector3(3.3, 0.72, 0.22), wall_col, idx, 0)
 	var shop_glass := _add_shatterable_window(shop, Vector3(-0.85, 1.78, 2.75), Vector3(3.2, 1.22, 0.08))
 	var counter_top := _add_visual_box(shop, Vector3(-0.85, 1.18, 2.86), Vector3(3.5, 0.08, 0.42), Color(0.46, 0.30, 0.16), 0.78)
@@ -968,6 +979,69 @@ func _build_sari_sari_store(origin: Vector3, wall_col: Color, roof_col: Color, a
 
 	# Destructible overhanging corrugated roof slab
 	_add_destructible_slab(shop, Vector3(0.0, h + 0.18, 0.15), Vector3(8.4, 0.24, 6.6), roof_col, idx, 0, true)
+
+func _build_wooden_house(origin: Vector3, timber_col: Color, roof_col: Color, idx: int, yaw_deg: float = 0.0) -> void:
+	# Type E: 100% All-Wood Traditional Filipino Timber House (Bahay Kubo / Hardwood Cottage)
+	# Every wall, timber post, veranda rail, and pitched roof deck is flammable wood — a single blaze can burn the whole structure down!
+	var cabin := Node3D.new()
+	cabin.position = origin
+	cabin.rotation_degrees.y = yaw_deg
+	_nav_region.add_child(cabin)
+
+	var h := 3.0
+	var wy := h * 0.5 + 0.26
+	var post_col := timber_col.darkened(0.24)
+	var trim_col := timber_col.darkened(0.32)
+
+	# Elevated timber floor deck + porch steps
+	_add_destructible_slab(cabin, Vector3(0.0, 0.16, 0.45), Vector3(7.4, 0.22, 6.6), post_col, idx, 0, false, true)
+	# 4 Solid hardwood corner posts + 2 front veranda posts
+	for cpos in [
+		Vector3(-3.45, wy, -2.55), Vector3(3.45, wy, -2.55),
+		Vector3(-3.45, wy, 2.45),  Vector3(3.45, wy, 2.45),
+		Vector3(-3.45, wy, 3.65),  Vector3(3.45, wy, 3.65),
+	]:
+		var post := _add_destructible_wall(cabin, cpos, Vector3(0.28, h, 0.28), post_col, idx, 0, true)
+		post.can_carve = false
+
+	# Back, left, and right load-bearing hardwood plank walls (all flammable wood!)
+	_add_destructible_wall(cabin, Vector3(0.0, wy, -2.55), Vector3(6.9, h, 0.20), timber_col, idx, 0, true)
+	_add_destructible_wall(cabin, Vector3(-3.45, wy, -0.05), Vector3(0.20, h, 5.0), timber_col, idx, 0, true)
+	_add_destructible_wall(cabin, Vector3(3.45, wy, -0.05), Vector3(0.20, h, 5.0), timber_col, idx, 0, true)
+
+	# Front hardwood facade: wide window (-1.45) + wooden swing door (+1.75)
+	_add_destructible_wall(cabin, Vector3(-2.95, wy, 2.45), Vector3(1.0, h, 0.20), timber_col, idx, 0, true)
+	var sill := _add_destructible_wall(cabin, Vector3(-1.45, 0.72, 2.45), Vector3(2.0, 0.94, 0.20), timber_col, idx, 0, true)
+	var lint := _add_destructible_wall(cabin, Vector3(-1.45, 2.86, 2.45), Vector3(2.0, 0.72, 0.20), timber_col, idx, 0, true)
+	var win := _add_shatterable_window(cabin, Vector3(-1.45, 1.84, 2.45), Vector3(1.94, 1.32, 0.08))
+	var w_sill_trim := _add_visual_box(cabin, Vector3(-1.45, 1.20, 2.56), Vector3(2.12, 0.08, 0.14), trim_col, 0.85)
+	WorldSim.register_house_decor(idx, 0, win, sill)
+	WorldSim.register_house_decor(idx, 0, w_sill_trim, sill)
+
+	_add_destructible_wall(cabin, Vector3(0.28, wy, 2.45), Vector3(1.5, h, 0.20), timber_col, idx, 0, true)
+	var d_lint := _add_destructible_wall(cabin, Vector3(1.75, 2.88, 2.45), Vector3(1.42, 0.68, 0.20), timber_col, idx, 0, true)
+	_add_destructible_wall(cabin, Vector3(2.96, wy, 2.45), Vector3(1.0, h, 0.20), timber_col, idx, 0, true)
+
+	var door := HouseDoor.new()
+	door.position = Vector3(1.75, 0.27, 2.45) * _bldg_scale
+	cabin.add_child(door)
+	WorldSim.register_house_decor(idx, 0, door, d_lint)
+
+	# Front wooden veranda balustrade rail
+	_add_destructible_wall(cabin, Vector3(-1.25, 0.72, 3.65), Vector3(4.2, 0.90, 0.16), post_col, idx, 0, true)
+
+	# Furnished warm wooden cabin interior
+	var accent := Color(0.76, 0.42, 0.20) if (idx % 2 == 0) else Color(0.26, 0.56, 0.44)
+	_spawn_furniture(cabin, "sofa", Vector3(-1.6, 0.30, -1.65), accent, idx, 0)
+	_spawn_furniture(cabin, "coffee_table", Vector3(-1.6, 0.30, -0.35), accent, idx, 0)
+	_spawn_furniture(cabin, "dining_table", Vector3(1.6, 0.30, -1.25), accent, idx, 0)
+	_spawn_furniture(cabin, "dresser", Vector3(2.7, 0.30, -2.05), accent, idx, 0)
+
+	# All-wood overhanging roof deck (burns & collapses cleanly when walls burn through!)
+	_add_destructible_slab(cabin, Vector3(0.0, h + 0.36, 0.55), Vector3(8.2, 0.24, 7.2), roof_col, idx, 0, true, true)
+	# Decorative timber ridge beam along the roof peak
+	var ridge := _add_visual_box(cabin, Vector3(0.0, h + 0.64, 0.55), Vector3(8.4, 0.26, 0.42), trim_col, 0.88)
+	WorldSim.register_house_decor(idx, 0, ridge)
 
 func _build_barangay_hall(origin: Vector3, wall_col: Color, roof_col: Color, idx: int, yaw_deg: float = 0.0) -> void:
 	# Type C: Grand 2-Story Barangay Hall / Civic Center Landmark (pillared front colonnade, flagpole & meeting halls!)
@@ -1452,18 +1526,18 @@ func _add_catenary_seg(p0: Vector3, p1: Vector3, thick: float, mat: Material) ->
 	m.global_position = p0.lerp(p1, 0.5)
 	m.look_at(p1, Vector3.UP)
 
-func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0) -> DestructibleWall:
+func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0, p_is_wood: bool = false) -> DestructibleWall:
 	var wall := DestructibleWall.new()
 	wall.position = pos * _bldg_scale
 	parent.add_child(wall)
-	wall.setup_box(size * _bldg_scale, color, p_house_id, p_floor, true, false, false, true)
+	wall.setup_box(size * _bldg_scale, color, p_house_id, p_floor, true, false, false, true, p_is_wood)
 	return wall
 
-func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int, p_floor: int, p_is_roof: bool) -> DestructibleWall:
+func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int, p_floor: int, p_is_roof: bool, p_is_wood: bool = false) -> DestructibleWall:
 	var slab := DestructibleWall.new()
 	slab.position = pos * _bldg_scale
 	parent.add_child(slab)
-	slab.setup_box(size * _bldg_scale, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false)
+	slab.setup_box(size * _bldg_scale, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false, p_is_wood)
 	return slab
 
 func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> ShatterableWindow:
