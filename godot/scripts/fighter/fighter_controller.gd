@@ -1552,7 +1552,8 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 		final_dmg *= 0.50
 	hp = maxf(0.0, hp - final_dmg)
 	_time_since_damage = 0.0
-	if is_player:
+	var is_dot := (weapon == "Bleed Out" or weapon == "Fire")
+	if is_player and not is_dot:
 		damage_taken.emit(amount)
 		if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
 			var to_atk := (attacker as Node3D).global_position - global_position
@@ -1562,17 +1563,19 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 				var right := Basis(Vector3.UP, _aim_yaw).x
 				var rel_ang := atan2(to_atk.normalized().dot(right), to_atk.normalized().dot(fwd))
 				directional_hit.emit(rel_ang)
-	last_hit_weapon = weapon
-	if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
-		last_attacker = attacker
-		last_hit_from = (attacker as Node3D).global_position
+	if not is_dot:
+		last_hit_weapon = weapon
+		if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
+			last_attacker = attacker
+			last_hit_from = (attacker as Node3D).global_position
 	var impact_sound_pos := hit_pos if hit_pos.is_finite() else (global_position + Vector3(0.0, 1.25, 0.0))
 	if weapon == "Assault Rifle" or weapon == "Sniper Rifle":
 		var is_head := (impact_sound_pos.y - global_position.y) >= 1.42
 		SoundFX.play_3d("headshot_hit" if is_head else "flesh_hit", impact_sound_pos, 1.5 if is_head else -0.5, 0.12, 40)
 	velocity += knockback
-	hit_flash_timer = 0.14
-	_update_hit_flash()
+	if not is_dot:
+		hit_flash_timer = 0.14
+		_update_hit_flash()
 
 	# GTA VI Live Directional Bullet Hit-Flinch + Explosion Shockwave Stumble!
 	if hp > 0.0 and not is_crippled and amount >= 5.0 and weapon != "Fire" and weapon != "Bleed Out":
@@ -2087,8 +2090,8 @@ func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l
 	if _contact_shadow != null:
 		_contact_shadow.visible = false
 	if _model_root != null:
-		_model_root.position = Vector3(0.0, 0.14, 0.0)
-		_model_root.rotation_degrees = Vector3(-84.0, 0.0, 0.0)
+		_model_root.position = Vector3(0.0, 0.12, -0.55)
+		_model_root.rotation_degrees = Vector3(86.0, 0.0, 0.0)
 
 func _update_crippled_flailing(delta: float) -> void:
 	_cripple_time += delta
@@ -2103,15 +2106,15 @@ func _update_crippled_flailing(delta: float) -> void:
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
 
-	# GTA VI-inspired wounded ground-agony motion (100% rest-pose-relative -> natural anatomy, zero pretzel legs!):
+	# GTA VI-inspired wounded ground-agony motion (lying flat ON BACK, clutching wound stump, zero hovering!):
 	var t := _cripple_time
 	var tremor := sin(t * 14.0) * 0.05
 	var heave := sin(t * 3.6)
-	var side_bias := -18.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 18.0
+	var side_bias := -16.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 16.0
 	if _model_root != null:
-		var writhe_roll := side_bias + sin(t * 3.8) * 11.0 + sin(t * 8.2) * 3.0
-		_model_root.position = Vector3(sin(t * 2.6) * 0.05, 0.14, cos(t * 2.2) * 0.04)
-		_model_root.rotation_degrees = Vector3(-84.0 + heave * 5.0, 0.0, writhe_roll)
+		var writhe_roll := side_bias + sin(t * 3.8) * 10.0 + sin(t * 8.0) * 2.5
+		_model_root.position = Vector3(sin(t * 2.6) * 0.04, 0.12, -0.55 + cos(t * 2.2) * 0.04)
+		_model_root.rotation_degrees = Vector3(86.0 + heave * 3.5, 0.0, writhe_roll)
 
 	if _skeleton != null:
 		var poses: Dictionary = {}
@@ -2160,8 +2163,8 @@ func _update_crippled_flailing(delta: float) -> void:
 				poses["ShinR_14"]  = Vector3(0.60 + sin(t * 5.1) * 0.22, 0.0, 0.0)
 		_apply_rest_relative_poses(poses)
 
-	# Bleed out steadily unless finished off!
-	take_damage(6.0 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
+	# Bleed out steadily unless finished off (uses "Bleed Out" tag so hit_flash never stays stuck red!)
+	take_damage(6.0 * delta, _cripple_attacker, Vector3.ZERO, "Bleed Out")
 
 func _respawn() -> void:
 	stop_ladder_climb()
