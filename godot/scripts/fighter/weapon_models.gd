@@ -52,12 +52,12 @@ func setup(skeleton: Skeleton3D) -> void:
 	holder.scale = Vector3.ONE * clampf(inv_s, 0.52, 1.05)
 	if is_mixamo:
 		_slot_offsets = {
-			1: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
-			2: { "pos": Vector3(0.02, 0.10, 0.06), "rot": Vector3(-84.0, 0.0, -90.0) },
-			3: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
-			4: { "pos": Vector3(0.0, 0.08, 0.05),  "rot": Vector3(-86.0, 0.0, -90.0) },
-			5: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(-86.0, 0.0, -90.0) },
-			6: { "pos": Vector3(0.0, 0.07, 0.09),  "rot": Vector3(-88.0, 0.0, -90.0) },
+			1: { "pos": Vector3(0.0, 0.08, 0.03),  "rot": Vector3(90.0, 0.0, 90.0) },
+			2: { "pos": Vector3(0.02, 0.10, 0.05), "rot": Vector3(90.0, 0.0, 90.0) },
+			3: { "pos": Vector3(0.0, 0.08, 0.03),  "rot": Vector3(90.0, 0.0, 90.0) },
+			4: { "pos": Vector3(0.0, 0.08, 0.04),  "rot": Vector3(90.0, 0.0, 90.0) },
+			5: { "pos": Vector3(0.0, 0.08, 0.03),  "rot": Vector3(90.0, 0.0, 90.0) },
+			6: { "pos": Vector3(0.0, 0.07, 0.07),  "rot": Vector3(90.0, 0.0, 90.0) },
 		}
 		_base_pos = _slot_offsets[1]["pos"]
 		_base_rot_deg = _slot_offsets[1]["rot"]

@@ -1898,22 +1898,20 @@ func _update_procedural_mixamo_pose(delta: float) -> void:
 	var crouching := (is_in_cover and cover_type == "low" and not is_peeking_cover) or (slide_timer > 0.0)
 	var has_gun := (weapon_slot != WeaponSlot.FISTS and not WorldSim.is_melee_only())
 
-	# Natural relaxed drop out of Mixamo T-pose into tactical ready stance!
-	# In Mixamo bone local space (Y along bone toward forearm, Z forward):
-	# LeftArm drops downward with +X / -Z, RightArm drops downward with +X / +Z!
+	# Exact Mixamo Ch15 bone-axis math (+X drops both arms down; +Z swings LeftArm forward, -Z swings RightArm forward!):
 	var poses := {
 		"Spine_9":   Vector3(0.18 if crouching else 0.04, s * 0.08, 0.0),
 		"Chest_8":   Vector3(0.14 if crouching else 0.03, -s * 0.12, 0.0),
 		"Neck_7":    Vector3(-0.08 if crouching else 0.0, 0.0, 0.0),
 		"Head_6":    Vector3(-0.06 if crouching else 0.0, 0.0, 0.0),
-		"ArmL_2":    Vector3(1.12 if not has_gun else 0.82, 0.0, -0.45 if has_gun else -0.18 + s * 0.42),
-		"ForeL_1":   Vector3(0.0, 0.0, -0.85 if has_gun else (-0.42 - maxf(0.0, -s) * 0.35)),
-		"ArmR_5":    Vector3(1.12 if not has_gun else 0.82, 0.0, 0.45 if has_gun else 0.18 + s * 0.42),
-		"ForeR_4":   Vector3(0.0, 0.0, 0.85 if has_gun else (0.42 + maxf(0.0, s) * 0.35)),
-		"ThighL_12": Vector3((-0.65 if crouching else 0.0) + s * 0.56, 0.0, 0.04),
-		"ShinL_11":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, -c) * 0.72, 0.0, 0.0),
-		"ThighR_15": Vector3((-0.65 if crouching else 0.0) - s * 0.56, 0.0, -0.04),
-		"ShinR_14":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, c) * 0.72, 0.0, 0.0),
+		"ArmL_2":    Vector3(0.85 if has_gun else 1.26, 0.0, (0.78 if has_gun else (0.12 - s * 0.45))),
+		"ForeL_1":   Vector3(0.0, 0.0, (1.05 if has_gun else (0.28 + maxf(0.0, -s) * 0.40))),
+		"ArmR_5":    Vector3(0.88 if has_gun else 1.26, 0.0, (-0.52 if has_gun else (-0.12 - s * 0.45))),
+		"ForeR_4":   Vector3(0.0, 0.0, (-1.15 if has_gun else (-0.28 - maxf(0.0, s) * 0.40))),
+		"ThighL_12": Vector3((-0.65 if crouching else 0.0) + s * 0.54, 0.0, 0.03),
+		"ShinL_11":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, -c) * 0.68, 0.0, 0.0),
+		"ThighR_15": Vector3((-0.65 if crouching else 0.0) - s * 0.54, 0.0, -0.03),
+		"ShinR_14":  Vector3((1.10 if crouching else 0.08) + maxf(0.0, c) * 0.68, 0.0, 0.0),
 	}
 	_apply_rest_relative_poses(poses)
 
