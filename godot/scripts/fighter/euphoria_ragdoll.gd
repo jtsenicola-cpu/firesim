@@ -6,20 +6,20 @@ extends Node
 ## - Mass-proportional impact impulses + high angular damping + gentle decaying Euphoria brace curl
 
 const BONE_SPECS := [
-	# Anatomical 6DOF limits (lo/hi in degrees around X, Y, Z) so limbs NEVER fold into jelly!
+	# Anatomical ConeTwist limits (swing/twist in degrees): frees arms from T-pose while preventing jelly folding!
 	{ "name": "Hips_16",   "child": "Spine_9",   "radius": 0.16, "len": 0.24, "mass": 18.0, "joint": "none" },
-	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.15, "len": 0.24, "mass": 14.0, "joint": "6dof", "lo": Vector3(-16, -12, -14), "hi": Vector3(18, 12, 14) },
-	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.17, "len": 0.30, "mass": 18.0, "joint": "6dof", "lo": Vector3(-14, -12, -14), "hi": Vector3(16, 12, 14) },
-	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.075,"len": 0.12, "mass": 2.8,  "joint": "6dof", "lo": Vector3(-20, -25, -16), "hi": Vector3(22, 25, 16) },
-	{ "name": "Head_6",    "child": "",          "radius": 0.115,"len": 0.22, "mass": 5.0,  "joint": "6dof", "lo": Vector3(-18, -22, -14), "hi": Vector3(20, 22, 14) },
-	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-55, -45, -55), "hi": Vector3(55, 45, 55) },
-	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-12, -14, -12), "hi": Vector3(85, 14, 12) },
-	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "6dof", "lo": Vector3(-55, -45, -55), "hi": Vector3(55, 45, 55) },
-	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "6dof", "lo": Vector3(-12, -14, -12), "hi": Vector3(85, 14, 12) },
-	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-52, -20, -26), "hi": Vector3(28, 20, 22) },
-	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -8, -8),    "hi": Vector3(92, 8, 8) },
-	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "6dof", "lo": Vector3(-52, -20, -22), "hi": Vector3(28, 20, 26) },
-	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "6dof", "lo": Vector3(-8, -8, -8),    "hi": Vector3(92, 8, 8) },
+	{ "name": "Spine_9",   "child": "Chest_8",   "radius": 0.15, "len": 0.24, "mass": 14.0, "joint": "cone", "swing": 28.0, "twist": 20.0 },
+	{ "name": "Chest_8",   "child": "Neck_7",    "radius": 0.17, "len": 0.30, "mass": 18.0, "joint": "cone", "swing": 26.0, "twist": 18.0 },
+	{ "name": "Neck_7",    "child": "Head_6",    "radius": 0.075,"len": 0.12, "mass": 2.8,  "joint": "cone", "swing": 35.0, "twist": 32.0 },
+	{ "name": "Head_6",    "child": "",          "radius": 0.115,"len": 0.22, "mass": 5.0,  "joint": "cone", "swing": 32.0, "twist": 30.0 },
+	{ "name": "ArmL_2",    "child": "ForeL_1",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "cone", "swing": 108.0,"twist": 45.0 },
+	{ "name": "ForeL_1",   "child": "HandL_0",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "cone", "swing": 96.0, "twist": 24.0 },
+	{ "name": "ArmR_5",    "child": "ForeR_4",   "radius": 0.065,"len": 0.28, "mass": 3.5,  "joint": "cone", "swing": 108.0,"twist": 45.0 },
+	{ "name": "ForeR_4",   "child": "HandR_3",   "radius": 0.055,"len": 0.26, "mass": 2.4,  "joint": "cone", "swing": 96.0, "twist": 24.0 },
+	{ "name": "ThighL_12", "child": "ShinL_11",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "cone", "swing": 72.0, "twist": 28.0 },
+	{ "name": "ShinL_11",  "child": "FootL_10",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "cone", "swing": 95.0, "twist": 16.0 },
+	{ "name": "ThighR_15", "child": "ShinR_14",  "radius": 0.090,"len": 0.40, "mass": 9.0,  "joint": "cone", "swing": 72.0, "twist": 28.0 },
+	{ "name": "ShinR_14",  "child": "FootR_13",  "radius": 0.072,"len": 0.38, "mass": 5.2,  "joint": "cone", "swing": 95.0, "twist": 16.0 },
 ]
 
 var is_active: bool = false
@@ -80,28 +80,13 @@ func setup(skeleton: Skeleton3D) -> bool:
 		col.shape = cap
 		pb.add_child(col)
 
-		if String(spec["joint"]) == "6dof":
-			pb.joint_type = PhysicalBone3D.JOINT_TYPE_6DOF
-			var lo: Vector3 = spec["lo"]
-			var hi: Vector3 = spec["hi"]
-			# Lock all linear translation axes (zero stretching / zero dislocated limbs!)
-			for axis in ["x", "y", "z"]:
-				pb.set("joint_constraints/%s/linear_limit_enabled" % axis, true)
-				pb.set("joint_constraints/%s/linear_limit_lower" % axis, 0.0)
-				pb.set("joint_constraints/%s/linear_limit_upper" % axis, 0.0)
-				pb.set("joint_constraints/%s/linear_limit_softness" % axis, 0.9)
-				pb.set("joint_constraints/%s/linear_limit_damping" % axis, 1.4)
-				pb.set("joint_constraints/%s/angular_limit_enabled" % axis, true)
-				pb.set("joint_constraints/%s/angular_limit_softness" % axis, 0.65)
-				pb.set("joint_constraints/%s/angular_limit_restitution" % axis, 0.0)
-				pb.set("joint_constraints/%s/angular_limit_damping" % axis, 1.8)
-			# Godot 4 PhysicalBone3D 6DOF angular limits are stored in RADIANS via set()!
-			pb.set("joint_constraints/x/angular_limit_lower", deg_to_rad(lo.x))
-			pb.set("joint_constraints/x/angular_limit_upper", deg_to_rad(hi.x))
-			pb.set("joint_constraints/y/angular_limit_lower", deg_to_rad(lo.y))
-			pb.set("joint_constraints/y/angular_limit_upper", deg_to_rad(hi.y))
-			pb.set("joint_constraints/z/angular_limit_lower", deg_to_rad(lo.z))
-			pb.set("joint_constraints/z/angular_limit_upper", deg_to_rad(hi.z))
+		if String(spec["joint"]) == "cone":
+			pb.joint_type = PhysicalBone3D.JOINT_TYPE_CONE
+			pb.set("joint_constraints/swing_span", deg_to_rad(float(spec["swing"])))
+			pb.set("joint_constraints/twist_span", deg_to_rad(float(spec["twist"])))
+			pb.set("joint_constraints/bias", 0.3)
+			pb.set("joint_constraints/softness", 0.85)
+			pb.set("joint_constraints/relaxation", 1.0)
 
 		_simulator.add_child(pb)
 		_phys_bones[bname] = pb
@@ -141,11 +126,15 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 		var p: PhysicalBone3D = pb
 		p.linear_velocity += whole_kick
 
-	# Extra localized stagger on struck bone & chest so head/torso folds naturally around the shot
+	# Extra localized stagger on struck bone & chest + subtle limb-relaxation torque (breaks T-pose symmetry!)
 	if closest_pb != null:
 		closest_pb.linear_velocity += kick_dir * (kick_speed * 0.45)
 	if _phys_bones.has("Chest_8"):
 		(_phys_bones["Chest_8"] as PhysicalBone3D).linear_velocity += kick_dir * (kick_speed * 0.25)
+	for limb_name in ["ArmL_2", "ArmR_5", "ForeL_1", "ForeR_4", "ShinL_11", "ShinR_14"]:
+		if _phys_bones.has(limb_name):
+			var lpb := _phys_bones[limb_name] as PhysicalBone3D
+			lpb.angular_velocity += Vector3(randf_range(-2.2, 2.2), randf_range(-1.8, 1.8), randf_range(-2.2, 2.2))
 
 func deactivate() -> void:
 	if _simulator == null:
