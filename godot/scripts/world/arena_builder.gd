@@ -165,7 +165,7 @@ func _check_cli_screenshot() -> void:
 			victim.global_position = Vector3(1.2, 0.15, 7.2)
 			victim.spawn_protection = 0.0
 			victim.take_damage(200.0, _player, Vector3.ZERO, "Assault Rifle", victim.global_position + Vector3(0.0, 1.35, 0.0), Vector3(0.0, 12.0, -68.0))
-		for _j in range(36):
+		for _j in range(110):
 			await get_tree().process_frame
 	else:
 		for _i in range(8):
