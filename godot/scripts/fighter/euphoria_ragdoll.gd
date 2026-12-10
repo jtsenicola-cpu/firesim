@@ -69,10 +69,12 @@ func setup(skeleton: Skeleton3D) -> bool:
 					seg_len = clampf(delta_local.length(), 0.12, 0.44)
 					local_dir = delta_local.normalized()
 
-		# CapsuleMesh/Shape extends along local Y; orient Y along local_dir and center at mid-segment
+		# CapsuleMesh/Shape extends along local Y; orient Y along local_dir and center at mid-segment.
+		# CRITICAL: joint_offset is relative to the PhysicalBone3D center (body_offset), so the anatomical
+		# joint pivot at bone origin (0,0,0) is body_offset.affine_inverse()!
 		var rot_q := Quaternion(Vector3.UP, local_dir)
 		pb.body_offset = Transform3D(Basis(rot_q), local_dir * (seg_len * 0.5))
-		pb.joint_offset = Transform3D.IDENTITY
+		pb.joint_offset = pb.body_offset.affine_inverse()
 
 		var col := CollisionShape3D.new()
 		var cap := CapsuleShape3D.new()
