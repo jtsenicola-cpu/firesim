@@ -14,6 +14,8 @@ var _target: FighterController = null
 var _move_goal: Vector3 = Vector3.ZERO
 var _has_move_goal: bool = false
 var _assigned_perch: Vector3 = Vector3.INF
+var _assigned_perch_route: Dictionary = {}
+var _climbing_ramp: bool = false
 var _cover_pos: Vector3 = Vector3.INF
 var _cover_timer: float = 0.0
 var _cover_hold_timer: float = 0.0
@@ -76,6 +78,7 @@ func compute_command(delta: float) -> InputCommand:
 		_cover_timer = 0.0
 		_cover_hold_timer = 0.0
 		_cover_pos = Vector3.INF
+		_climbing_ramp = false
 		return cmd
 	if WorldSim.is_sandbox() and not WorldSim.sandbox_ai_hostile:
 		return cmd
@@ -181,8 +184,9 @@ func compute_command(delta: float) -> InputCommand:
 		has_los = _has_line_of_sight(_target)
 
 	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies across the map!
-	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.distance_to(_assigned_perch) < 3.0
+	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.y >= (_assigned_perch.y - 1.0) and my_pos.distance_to(_assigned_perch) < 3.0
 	if on_perch:
+		_climbing_ramp = false
 		cmd.crouch = true
 		cmd.weapon_slot = FighterController.WeaponSlot.SNIPER
 		if _target != null and has_los and target_dist <= FighterController.SNIPER_RANGE * 0.94:
@@ -191,6 +195,39 @@ func compute_command(delta: float) -> InputCommand:
 			cmd.secondary_held = true
 			cmd.primary_pressed = true
 		return cmd
+
+	# 1b. Direct Ramp Climb Execution when ascending a Sniper Watchtower!
+	if not melee_only and not _assigned_perch_route.is_empty():
+		var p_deck: Vector3 = _assigned_perch_route["deck"]
+		var p_entry: Vector3 = _assigned_perch_route["ramp_entry"]
+		var p_top: Vector3 = _assigned_perch_route["ramp_top"]
+		if my_pos.y < p_deck.y - 0.75:
+			var entry_xz := Vector2(my_pos.x - p_entry.x, my_pos.z - p_entry.z).length()
+			var mid_pt: Vector3 = _assigned_perch_route["ramp_mid"]
+			var ramp_xz := Vector2(my_pos.x - mid_pt.x, my_pos.z - mid_pt.z).length()
+			if _climbing_ramp and ramp_xz > 7.8 and entry_xz > 3.2:
+				_climbing_ramp = false
+			if _climbing_ramp or entry_xz < 2.6 or (my_pos.y > 0.55 and ramp_xz < 6.8):
+				_climbing_ramp = true
+				var climb_target := p_top if Vector2(my_pos.x - p_top.x, my_pos.z - p_top.z).length() > 1.4 else p_deck
+				var cdir := climb_target - my_pos
+				cdir.y = 0.0
+				if cdir.length_squared() > 0.04:
+					cdir = cdir.normalized()
+					cmd.aim_yaw = atan2(-cdir.x, -cdir.z)
+					cmd.move_dir = Vector2(0.0, -1.0)
+					cmd.sprint = true
+				return cmd
+		else:
+			# Already at deck elevation — step smoothly into deck center!
+			_climbing_ramp = false
+			var to_deck := p_deck - my_pos
+			to_deck.y = 0.0
+			if to_deck.length() > 1.1:
+				var ddir := to_deck.normalized()
+				cmd.aim_yaw = atan2(-ddir.x, -ddir.z)
+				cmd.move_dir = Vector2(0.0, -1.0)
+				return cmd
 
 	# 2. Active Combat Engagement + Role-Smart Weapon Switching & Strafe-Dodging!
 	var engaging := false
@@ -305,18 +342,35 @@ func _update_tactical_goal(melee_only: bool) -> void:
 	if needs_weapon:
 		var best_wp := _find_best_weapon_pickup(my_pos)
 		if best_wp != null:
-			_set_goal(best_wp.global_position)
+			var wp_pos := best_wp.global_position
+			# If this weapon pickup sits atop a Sniper Watchtower, route to its ramp entry first!
+			if wp_pos.y > 2.5:
+				var match_route := _find_route_for_elevated_pos(wp_pos)
+				if not match_route.is_empty():
+					_assigned_perch_route = match_route
+					_assigned_perch = match_route["deck"]
+					_set_goal(match_route["ramp_entry"])
+					return
+			_assigned_perch_route = {}
+			_climbing_ramp = false
+			_set_goal(wp_pos)
 			return
 
 	# Priority 3: Designated Sniper with Sniper Rifle -> climb onto nearest unoccupied Sniper Watchtower!
-	if not melee_only and _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and not WorldSim.sniper_perches.is_empty():
-		if not _assigned_perch.is_finite():
-			_assigned_perch = _pick_sniper_perch()
-		if _assigned_perch.is_finite():
-			_set_goal(_assigned_perch)
+	if not melee_only and _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and not WorldSim.sniper_perch_routes.is_empty():
+		if _assigned_perch_route.is_empty():
+			_assigned_perch_route = _pick_sniper_perch_route()
+			_assigned_perch = _assigned_perch_route["deck"] if not _assigned_perch_route.is_empty() else Vector3.INF
+		if not _assigned_perch_route.is_empty():
+			if my_pos.y < _assigned_perch.y - 0.85:
+				_set_goal(_assigned_perch_route["ramp_entry"])
+			else:
+				_set_goal(_assigned_perch)
 			return
 	else:
 		_assigned_perch = Vector3.INF
+		_assigned_perch_route = {}
+		_climbing_ramp = false
 
 	# Priority 4: Close-range / visible enemy engagement vs. Role Lane Flanking!
 	var under_fire: bool = _fighter._time_since_damage < 2.5
@@ -371,16 +425,25 @@ func _set_goal(pos: Vector3) -> void:
 	if _nav_agent != null and _nav_agent.is_inside_tree():
 		_nav_agent.target_position = pos
 
-func _pick_sniper_perch() -> Vector3:
-	var best := Vector3.INF
+func _find_route_for_elevated_pos(pos: Vector3) -> Dictionary:
+	for route in WorldSim.sniper_perch_routes:
+		var deck: Vector3 = route["deck"]
+		if deck.distance_to(pos) < 3.5:
+			return route
+	return {}
+
+func _pick_sniper_perch_route() -> Dictionary:
+	var best: Dictionary = {}
 	var best_d := 1e9
 	var my_pos := _fighter.global_position
-	for perch in WorldSim.sniper_perches:
+	for route in WorldSim.sniper_perch_routes:
+		var perch: Vector3 = route["deck"]
 		var occupied := false
 		for f in WorldSim.fighters:
 			if f == _fighter or not is_instance_valid(f) or f.is_ko:
 				continue
-			if (f as Node3D).global_position.distance_to(perch) < 3.2:
+			var fp: Vector3 = (f as Node3D).global_position
+			if fp.y >= perch.y - 1.0 and fp.distance_to(perch) < 3.2:
 				occupied = true
 				break
 		if occupied:
@@ -388,7 +451,7 @@ func _pick_sniper_perch() -> Vector3:
 		var d := my_pos.distance_to(perch)
 		if d < best_d:
 			best_d = d
-			best = perch
+			best = route
 	return best
 
 func _pick_best_target() -> FighterController:

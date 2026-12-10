@@ -12,6 +12,16 @@ var _recoil_z: float = 0.0
 var _recoil_pitch: float = 0.0
 var _muzzle_flash: MeshInstance3D = null
 var _flash_timer: float = 0.0
+var _rifle_mag: MeshInstance3D = null
+var _rifle_mag_base: Vector3 = Vector3(0.0, -0.075, -0.11)
+var _sniper_mag: MeshInstance3D = null
+var _sniper_mag_base: Vector3 = Vector3(0.0, -0.055, -0.10)
+var _rpg_warhead: Node3D = null
+var _reload_timer: float = 0.0
+var _reload_duration: float = 1.45
+var _reload_slot: int = 1
+var _mag_dropped: bool = false
+var _bolt_racked: bool = false
 
 func setup(skeleton: Skeleton3D) -> void:
 	if skeleton == null:
@@ -62,6 +72,7 @@ func setup(skeleton: Skeleton3D) -> void:
 	set_weapon_slot(1)
 
 func set_weapon_slot(slot: int) -> void:
+	cancel_reload()
 	for k in _models.keys():
 		var m: Node3D = _models[k]
 		if is_instance_valid(m):
@@ -76,17 +87,129 @@ func trigger_recoil(kick_z: float = 0.045, kick_pitch_deg: float = 7.5) -> void:
 	_recoil_z = minf(0.11, _recoil_z + kick_z)
 	_recoil_pitch = minf(22.0, _recoil_pitch + kick_pitch_deg)
 
+func trigger_reload(duration: float, slot: int) -> void:
+	_reload_duration = maxf(0.4, duration)
+	_reload_timer = _reload_duration
+	_reload_slot = slot
+	_mag_dropped = false
+	_bolt_racked = false
+
+func cancel_reload() -> void:
+	_reload_timer = 0.0
+	if _rifle_mag != null:
+		_rifle_mag.position = _rifle_mag_base
+		_rifle_mag.visible = true
+	if _sniper_mag != null:
+		_sniper_mag.position = _sniper_mag_base
+		_sniper_mag.visible = true
+	if _rpg_warhead != null:
+		_rpg_warhead.position = Vector3.ZERO
+		_rpg_warhead.visible = true
+	if _holder != null:
+		_holder.position = _base_pos
+		_holder.rotation_degrees = _base_rot_deg
+
+func _drop_empty_mag(src_mag: MeshInstance3D) -> void:
+	if src_mag == null or not src_mag.is_inside_tree():
+		return
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var rb := RigidBody3D.new()
+	rb.collision_layer = 0
+	rb.collision_mask = 1
+	rb.mass = 0.25
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.032, 0.16, 0.062)
+	mi.mesh = bm
+	mi.material_override = src_mag.material_override
+	rb.add_child(mi)
+	var cs := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = bm.size
+	cs.shape = sh
+	rb.add_child(cs)
+	root.add_child(rb)
+	rb.global_transform = src_mag.global_transform
+	rb.linear_velocity = Vector3(randf_range(-0.6, 0.6), -1.2, randf_range(-0.6, 0.6))
+	rb.angular_velocity = Vector3(randf_range(-6.0, 6.0), randf_range(-6.0, 6.0), randf_range(-6.0, 6.0))
+	get_tree().create_timer(3.5).timeout.connect(rb.queue_free)
+
 func _process(delta: float) -> void:
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
 		if _flash_timer <= 0.0 and _muzzle_flash != null:
 			_muzzle_flash.visible = false
-	if _holder != null:
-		if _recoil_z > 0.0005 or _recoil_pitch > 0.05:
-			_recoil_z = lerpf(_recoil_z, 0.0, clampf(delta * 16.0, 0.0, 1.0))
-			_recoil_pitch = lerpf(_recoil_pitch, 0.0, clampf(delta * 14.0, 0.0, 1.0))
-			_holder.position = _base_pos + Vector3(0.0, -_recoil_z * 0.5, _recoil_z)
-			_holder.rotation_degrees = _base_rot_deg + Vector3(_recoil_pitch, 0.0, 0.0)
+	if _holder == null:
+		return
+
+	# Multi-phase 3D Reload Animation (tilt -> mag drop -> fresh mag insert -> bolt rack)
+	if _reload_timer > 0.0:
+		_reload_timer = maxf(0.0, _reload_timer - delta)
+		var p := 1.0 - clampf(_reload_timer / maxf(0.01, _reload_duration), 0.0, 1.0)
+		# Smooth bell curve for weapon cant/tilt during reload
+		var tilt_env := 0.0
+		if p < 0.20:
+			tilt_env = smoothstep(0.0, 0.20, p)
+		elif p < 0.80:
+			tilt_env = 1.0
+		else:
+			tilt_env = 1.0 - smoothstep(0.80, 1.0, p)
+
+		var bump_y := 0.0
+		var bolt_kick := 0.0
+		var active_mag: MeshInstance3D = _rifle_mag if _reload_slot == 1 else (_sniper_mag if _reload_slot == 6 else null)
+		var mag_base: Vector3 = _rifle_mag_base if _reload_slot == 1 else _sniper_mag_base
+
+		if active_mag != null:
+			if p < 0.22:
+				active_mag.visible = true
+				active_mag.position = mag_base
+			elif p < 0.42:
+				var out_t := (p - 0.22) / 0.20
+				active_mag.visible = true
+				active_mag.position = mag_base + Vector3(0.0, -0.24 * out_t, 0.0)
+			elif p < 0.56:
+				if not _mag_dropped:
+					_mag_dropped = true
+					_drop_empty_mag(active_mag)
+				active_mag.visible = false
+			elif p < 0.78:
+				var in_t := (p - 0.56) / 0.22
+				active_mag.visible = true
+				active_mag.position = mag_base + Vector3(0.0, -0.24 * (1.0 - in_t), 0.0)
+				if in_t > 0.82:
+					bump_y = sin((in_t - 0.82) / 0.18 * PI) * 0.032
+			else:
+				active_mag.visible = true
+				active_mag.position = mag_base
+				if not _bolt_racked and p >= 0.82:
+					_bolt_racked = true
+				bolt_kick = sin(clampf((p - 0.80) / 0.14, 0.0, 1.0) * PI) * 0.045
+		elif _reload_slot == 2 and _rpg_warhead != null:
+			if p < 0.35:
+				_rpg_warhead.visible = false
+			elif p < 0.80:
+				var slide_t := (p - 0.35) / 0.45
+				_rpg_warhead.visible = true
+				_rpg_warhead.position = Vector3(0.0, 0.0, -0.36 * (1.0 - slide_t))
+			else:
+				_rpg_warhead.visible = true
+				_rpg_warhead.position = Vector3.ZERO
+				bump_y = sin(clampf((p - 0.80) / 0.14, 0.0, 1.0) * PI) * 0.025
+
+		_holder.position = _base_pos + Vector3(0.03 * tilt_env, -0.05 * tilt_env + bump_y, bolt_kick)
+		_holder.rotation_degrees = _base_rot_deg + Vector3(-24.0 * tilt_env + bolt_kick * 120.0, 14.0 * tilt_env, 36.0 * tilt_env)
+		if _reload_timer <= 0.0:
+			cancel_reload()
+		return
+
+	if _recoil_z > 0.0005 or _recoil_pitch > 0.05:
+		_recoil_z = lerpf(_recoil_z, 0.0, clampf(delta * 16.0, 0.0, 1.0))
+		_recoil_pitch = lerpf(_recoil_pitch, 0.0, clampf(delta * 14.0, 0.0, 1.0))
+		_holder.position = _base_pos + Vector3(0.0, -_recoil_z * 0.5, _recoil_z)
+		_holder.rotation_degrees = _base_rot_deg + Vector3(_recoil_pitch, 0.0, 0.0)
 
 func _make_mat(col: Color, rough: float = 0.48, metal: float = 0.35, emit: Color = Color.BLACK, emit_e: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -99,7 +222,7 @@ func _make_mat(col: Color, rough: float = 0.48, metal: float = 0.35, emit: Color
 		m.emission_energy_multiplier = emit_e
 	return m
 
-func _add_box(p: Node3D, pos: Vector3, sz: Vector3, mat: Material, rot_deg: Vector3 = Vector3.ZERO) -> void:
+func _add_box(p: Node3D, pos: Vector3, sz: Vector3, mat: Material, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = sz
@@ -108,6 +231,7 @@ func _add_box(p: Node3D, pos: Vector3, sz: Vector3, mat: Material, rot_deg: Vect
 	mi.position = pos
 	mi.rotation_degrees = rot_deg
 	p.add_child(mi)
+	return mi
 
 func _add_cyl(p: Node3D, pos: Vector3, r_bot: float, r_top: float, h: float, mat: Material, rot_deg: Vector3 = Vector3(90.0, 0.0, 0.0)) -> void:
 	var mi := MeshInstance3D.new()
@@ -135,7 +259,7 @@ func _build_assault_rifle(parent: Node3D) -> Node3D:
 	# Stock, pistol grip & curved magazine
 	_add_box(root, Vector3(0.0, 0.04, 0.22), Vector3(0.044, 0.105, 0.24), polymer)
 	_add_box(root, Vector3(0.0, -0.045, 0.04), Vector3(0.036, 0.11, 0.045), polymer, Vector3(-18.0, 0.0, 0.0))
-	_add_box(root, Vector3(0.0, -0.075, -0.11), Vector3(0.032, 0.17, 0.062), gunmetal, Vector3(14.0, 0.0, 0.0))
+	_rifle_mag = _add_box(root, _rifle_mag_base, Vector3(0.032, 0.17, 0.062), gunmetal, Vector3(14.0, 0.0, 0.0))
 	# Holo optic sight on top rail
 	_add_box(root, Vector3(0.0, 0.115, -0.05), Vector3(0.042, 0.048, 0.085), polymer)
 	return root
@@ -153,10 +277,12 @@ func _build_rpg_launcher(parent: Node3D) -> Node3D:
 	_add_cyl(root, Vector3(0.0, 0.08, 0.46), 0.056, 0.034, 0.16, steel)
 	# Pistol grip & foregrip
 	_add_box(root, Vector3(0.0, -0.02, -0.02), Vector3(0.036, 0.12, 0.045), wood, Vector3(-16.0, 0.0, 0.0))
-	# Iconic PG-7V conical warhead protruding from muzzle!
-	_add_cyl(root, Vector3(0.0, 0.08, -0.58), 0.038, 0.068, 0.16, warhead)
-	_add_cyl(root, Vector3(0.0, 0.08, -0.73), 0.068, 0.012, 0.16, warhead)
-	_add_cyl(root, Vector3(0.0, 0.08, -0.82), 0.014, 0.008, 0.05, brass)
+	# Iconic PG-7V conical warhead protruding from muzzle! (animated on reload)
+	_rpg_warhead = Node3D.new()
+	root.add_child(_rpg_warhead)
+	_add_cyl(_rpg_warhead, Vector3(0.0, 0.08, -0.58), 0.038, 0.068, 0.16, warhead)
+	_add_cyl(_rpg_warhead, Vector3(0.0, 0.08, -0.73), 0.068, 0.012, 0.16, warhead)
+	_add_cyl(_rpg_warhead, Vector3(0.0, 0.08, -0.82), 0.014, 0.008, 0.05, brass)
 	return root
 
 func _build_water_cannon(parent: Node3D) -> Node3D:
@@ -221,6 +347,6 @@ func _build_sniper_rifle(parent: Node3D) -> Node3D:
 	_add_cyl(root, Vector3(0.0, 0.145, -0.10), 0.024, 0.028, 0.34, gunmetal)
 	_add_cyl(root, Vector3(0.0, 0.145, -0.28), 0.028, 0.028, 0.02, lens)
 	# Magazine & pistol grip
-	_add_box(root, Vector3(0.0, -0.055, -0.10), Vector3(0.036, 0.12, 0.075), gunmetal)
+	_sniper_mag = _add_box(root, _sniper_mag_base, Vector3(0.036, 0.12, 0.075), gunmetal)
 	_add_box(root, Vector3(0.0, -0.045, 0.06), Vector3(0.036, 0.11, 0.045), gunmetal, Vector3(-18.0, 0.0, 0.0))
 	return root

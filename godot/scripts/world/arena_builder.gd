@@ -1062,8 +1062,19 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 	add_child(sniper_wp)
 	sniper_wp.setup_pickup(6, "Sniper Rifle", Color(0.26, 0.95, 0.56))
 
-	# Register perch vantage position for AI snipers!
-	WorldSim.sniper_perches.append(origin + Vector3(0.0, plat_h + 0.35, 0.0))
+	# Register perch vantage position AND explicit ramp climb route for AI snipers!
+	var rot_b := Basis(Vector3.UP, deg_to_rad(yaw_deg))
+	var deck_pt := origin + Vector3(0.0, plat_h + 0.35, 0.0)
+	var entry_pt := origin + rot_b * Vector3(0.0, 0.25, -13.4)
+	var mid_pt := origin + rot_b * Vector3(0.0, plat_h * 0.5 + 0.35, -6.9)
+	var top_pt := origin + rot_b * Vector3(0.0, plat_h + 0.35, -1.6)
+	WorldSim.sniper_perches.append(deck_pt)
+	WorldSim.sniper_perch_routes.append({
+		"deck": deck_pt,
+		"ramp_entry": entry_pt,
+		"ramp_mid": mid_pt,
+		"ramp_top": top_pt,
+	})
 
 func _build_team_base_arch(origin: Vector3, team_col: Color, yaw_deg: float = 0.0) -> void:
 	# Sightline-Shielded Team Stronghold Archway + Protective Anti-Spawn-Kill Concrete Bunker Walls!

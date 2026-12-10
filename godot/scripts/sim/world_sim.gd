@@ -31,6 +31,7 @@ var spawn_points: Array[Vector3] = [
 var blue_spawn_points: Array[Vector3] = []
 var red_spawn_points: Array[Vector3] = []
 var sniper_perches: Array[Vector3] = []
+var sniper_perch_routes: Array[Dictionary] = []
 var flank_waypoints: Array[Vector3] = []
 var scores: Dictionary = {}
 var deaths: Dictionary = {}

@@ -727,6 +727,8 @@ func _start_reload() -> void:
 		return
 	reload_timer = 1.9 if weapon_slot == WeaponSlot.SNIPER else (2.0 if weapon_slot == WeaponSlot.RPG else 1.45)
 	SoundFX.play_3d("reload", global_position + Vector3(0.0, 1.4, 0.0), -2.0 if is_player else -8.0, 0.06, 200)
+	if _weapon_models != null:
+		_weapon_models.trigger_reload(reload_timer, weapon_slot)
 
 func get_ammo_hud_text() -> String:
 	if reload_timer > 0.0:
@@ -1354,7 +1356,15 @@ func _update_mocap_animation(cmd: InputCommand) -> void:
 	var horiz := Vector3(velocity.x, 0.0, velocity.z)
 	var spd := horiz.length()
 	if spd < 0.45:
-		if cmd.crouch:
+		if reload_timer > 0.0:
+			var reload_clip := _find_exact_anim("reload")
+			if reload_clip != "":
+				_play_anim(reload_clip, 0.12, false, 1.0)
+			elif cmd.crouch:
+				_play_anim("rifle_idle_crouching", 0.16, true)
+			else:
+				_play_anim("rifle_idle_aiming", 0.14, true)
+		elif cmd.crouch:
 			_play_anim("rifle_idle_crouching", 0.18, true)
 		elif cmd.secondary_held:
 			_play_anim("rifle_idle_aiming", 0.16, true)
@@ -1399,6 +1409,15 @@ func _play_anim(clip_name: String, blend: float = 0.16, loop: bool = true, speed
 	if _current_anim != matched:
 		_current_anim = matched
 		_anim_player.play(matched, blend)
+
+func _find_exact_anim(keyword: String) -> String:
+	if _anim_player == null:
+		return ""
+	var lower := keyword.to_lower()
+	for a in _anim_player.get_animation_list():
+		if a.to_lower().contains(lower):
+			return a
+	return ""
 
 func _resolve_anim_name(target: String) -> String:
 	if _anim_player.has_animation(target):
