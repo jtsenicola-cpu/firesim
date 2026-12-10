@@ -109,7 +109,7 @@ func setup(skeleton: Skeleton3D) -> bool:
 	_simulator.active = false
 	return _phys_bones.size() > 0
 
-func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3) -> void:
+func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3, is_explosive: bool = false) -> void:
 	if _simulator == null or _phys_bones.is_empty():
 		return
 	is_active = true
@@ -119,37 +119,51 @@ func activate(initial_vel: Vector3, hit_impulse: Vector3, hit_world_pos: Vector3
 	_simulator.active = true
 	_simulator.physical_bones_start_simulation()
 
-	# Find the closest bone for subtle localized hit reaction
+	# Find the closest struck bone for realistic localized stagger (headshot vs torso vs leg)
 	var closest_pb: PhysicalBone3D = null
 	var closest_dist: float = 999.0
 	var base_vel := initial_vel.limit_length(7.5)
 	for pb in _phys_bones.values():
 		var p: PhysicalBone3D = pb
-		p.linear_velocity = base_vel * 0.65
+		p.linear_velocity = base_vel * 0.72
 		p.angular_velocity = Vector3.ZERO
 		var d: float = p.global_position.distance_to(hit_world_pos)
 		if d < closest_dist:
 			closest_dist = d
 			closest_pb = p
 
-	# Convert raw impulse into a realistic, mass-scaled velocity kick (never tears limbs apart!)
-	var kick_dir := hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.2, 1.0)
-	var kick_speed := clampf(hit_impulse.length() * 0.085, 2.2, 8.5)
-	var whole_kick := kick_dir * (kick_speed * 0.55) + Vector3.UP * clampf(kick_speed * 0.22, 0.6, 2.2)
+	var kick_dir := hit_impulse.normalized() if hit_impulse.length_squared() > 0.01 else Vector3(0.0, 0.1, 1.0)
+	var kick_speed := clampf(hit_impulse.length() * (0.095 if is_explosive else 0.055), 1.4, 9.5 if is_explosive else 4.6)
 
-	for pb in _phys_bones.values():
-		var p: PhysicalBone3D = pb
-		p.linear_velocity += whole_kick
+	if is_explosive:
+		# Explosions & Grapple Throws hurl the whole body airborne with realistic center-of-mass tumble!
+		var whole_kick := kick_dir * (kick_speed * 0.72) + Vector3.UP * clampf(kick_speed * 0.34, 1.6, 4.2)
+		var spin_axis := Vector3.UP.cross(kick_dir)
+		spin_axis = spin_axis.normalized() if spin_axis.length_squared() > 0.01 else Vector3.RIGHT
+		for pb in _phys_bones.values():
+			var p: PhysicalBone3D = pb
+			p.linear_velocity += whole_kick
+			p.angular_velocity += spin_axis * randf_range(2.2, 4.2)
+	else:
+		# Bullet / Melee handoff after mocap stagger: keep hips heavy & grounded, snap upper torso/head back!
+		for bname in _phys_bones.keys():
+			var p: PhysicalBone3D = _phys_bones[bname]
+			if bname == "Head_6" or bname == "Neck_7" or bname == "Chest_8":
+				p.linear_velocity += kick_dir * (kick_speed * 0.75) + Vector3(0.0, -0.45, 0.0)
+			elif bname == "Hips_16" or bname == "Spine_9":
+				p.linear_velocity += kick_dir * (kick_speed * 0.25) + Vector3(0.0, -1.15, 0.0)
+			else:
+				p.linear_velocity += kick_dir * (kick_speed * 0.18)
 
-	# Extra localized stagger on struck bone & chest + subtle limb-relaxation torque (breaks T-pose symmetry!)
+	# Extra localized stagger on struck bone so the body folds naturally around the wound
 	if closest_pb != null:
-		closest_pb.linear_velocity += kick_dir * (kick_speed * 0.45)
-	if _phys_bones.has("Chest_8"):
-		(_phys_bones["Chest_8"] as PhysicalBone3D).linear_velocity += kick_dir * (kick_speed * 0.25)
+		closest_pb.linear_velocity += kick_dir * (kick_speed * 0.52)
+
+	# Subtle organic limb-relaxation angular velocity so arms & knees never freeze stiff
 	for limb_name in ["ArmL_2", "ArmR_5", "ForeL_1", "ForeR_4", "ShinL_11", "ShinR_14"]:
 		if _phys_bones.has(limb_name):
 			var lpb := _phys_bones[limb_name] as PhysicalBone3D
-			lpb.angular_velocity += Vector3(randf_range(-2.2, 2.2), randf_range(-1.8, 1.8), randf_range(-2.2, 2.2))
+			lpb.angular_velocity += Vector3(randf_range(-1.8, 1.8), randf_range(-1.4, 1.4), randf_range(-1.8, 1.8))
 
 func deactivate() -> void:
 	if _simulator == null:

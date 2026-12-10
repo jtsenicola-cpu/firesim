@@ -41,6 +41,7 @@ var _slide_dir: Vector3 = Vector3.ZERO
 var driving_vehicle: Node = null
 var _grav_held_body: RigidBody3D = null
 var grapple_cooldown: float = 0.0
+var _death_handoff_token: int = 0
 var weapon_slot: int = WeaponSlot.RIFLE
 var is_hovering_enemy: bool = false
 var is_aiming_ads: bool = false
@@ -856,26 +857,84 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	_update_hit_flash()
 	if hp <= 0.0:
 		is_ko = true
-		respawn_timer = 3.5
+		respawn_timer = 4.2
+		_death_handoff_token += 1
+		var my_token := _death_handoff_token
 		var pre_vel := velocity
 		velocity = Vector3.ZERO
 		hit_flash_timer = 0.0
 		_update_hit_flash()
 		WorldSim.report_kill(attacker, self, weapon)
-		if _ragdoll != null:
-			if _body_collider != null:
-				_body_collider.set_deferred("disabled", true)
-			if _contact_shadow != null:
-				_contact_shadow.visible = false
+		var impact_pt := hit_pos if hit_pos.is_finite() else (global_position + Vector3(0.0, 1.25, 0.0))
+		var imp := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else (pre_vel * 8.0 + Vector3.UP * 14.0)
+		_spawn_death_impact_mist(impact_pt, imp.normalized() if imp.length_squared() > 0.01 else Vector3.UP)
+		var is_explosive_kill := (weapon == "RPG" or weapon == "Grenade" or weapon == "LPG" or weapon == "C4" or weapon == "Grapple Throw" or weapon == "Building Collapse" or weapon == "Meteor" or weapon == "Jeepney" or imp.length() > 110.0)
+		if _body_collider != null:
+			_body_collider.set_deferred("disabled", true)
+		if _contact_shadow != null:
+			_contact_shadow.visible = false
+		if _ragdoll != null and is_explosive_kill:
 			if _anim_player != null:
 				_anim_player.stop()
-			var impact_pt := hit_pos if hit_pos.is_finite() else (global_position + Vector3(0.0, 1.2, 0.0))
-			var imp := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else (pre_vel * 8.0 + Vector3.UP * 18.0)
-			_ragdoll.activate(pre_vel, imp, impact_pt)
+			_ragdoll.activate(pre_vel, imp, impact_pt, true)
+		elif _ragdoll != null:
+			# AAA 2-Stage Hybrid Death: play real mocap flinch/knee-buckle (0.34s), then hand off seamlessly to Euphoria ragdoll!
+			_play_anim("rifle_death_from_front_headshot", 0.08, false, 1.22)
+			get_tree().create_timer(0.34).timeout.connect(func() -> void:
+				if not is_instance_valid(self) or not is_ko or _death_handoff_token != my_token:
+					return
+				if _anim_player != null:
+					_anim_player.stop()
+				if _ragdoll != null:
+					_ragdoll.activate(pre_vel * 0.5, imp, impact_pt, false)
+			)
 		else:
 			_play_anim("rifle_death_from_front_headshot", 0.12, false)
 
+func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var mist := GPUParticles3D.new()
+	mist.one_shot = true
+	mist.explosiveness = 0.94
+	mist.amount = 14
+	mist.lifetime = 0.42
+	var mp := ParticleProcessMaterial.new()
+	mp.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	mp.emission_sphere_radius = 0.12
+	mp.direction = dir
+	mp.spread = 48.0
+	mp.gravity = Vector3(0.0, -7.5, 0.0)
+	mp.initial_velocity_min = 1.6
+	mp.initial_velocity_max = 4.2
+	mp.scale_min = 0.18
+	mp.scale_max = 0.42
+	var mg := Gradient.new()
+	mg.add_point(0.0, Color(0.55, 0.04, 0.04, 0.85))
+	mg.add_point(0.65, Color(0.32, 0.02, 0.02, 0.45))
+	mg.add_point(1.0, Color(0.18, 0.02, 0.02, 0.0))
+	var mgt := GradientTexture1D.new()
+	mgt.gradient = mg
+	mp.color_ramp = mgt
+	mist.process_material = mp
+	var mq := QuadMesh.new()
+	mq.size = Vector2(0.45, 0.45)
+	var mmat := StandardMaterial3D.new()
+	mmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mmat.vertex_color_use_as_albedo = true
+	mmat.albedo_texture = WorldSim.get_soft_puff_texture()
+	mq.material = mmat
+	mist.draw_pass_1 = mq
+	root.add_child(mist)
+	mist.global_position = origin
+	mist.emitting = true
+	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
+
 func _respawn() -> void:
+	_death_handoff_token += 1
 	is_ko = false
 	hp = max_hp
 	spawn_protection = 1.5
