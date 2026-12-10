@@ -493,7 +493,10 @@ func _process(delta: float) -> void:
 			_model_root.position.y = -_landing_absorb * 0.22 + _hip_ik_drop
 			_model_root.rotation_degrees.x = lerpf(_model_root.rotation_degrees.x, _slope_tilt.x, clampf(delta * 10.0, 0.0, 1.0))
 			_model_root.rotation_degrees.z = lerpf(_model_root.rotation_degrees.z, _slope_tilt.y, clampf(delta * 10.0, 0.0, 1.0))
-		_apply_upper_body_aim_offset()
+		# Only layer additive upper-body deltas when AnimationTree (or procedural Mixamo) writes fresh poses every frame!
+		# Prevents compounding bone twists while jumping or playing non-looping clips!
+		if is_on_floor() and ((_anim_tree != null and _anim_tree.active) or (_is_mixamo_rig and _mixamo_anim_cache.is_empty())):
+			_apply_upper_body_aim_offset()
 	if _gore != null:
 		_gore.apply_severed_scales()
 
@@ -2409,7 +2412,7 @@ func _update_mocap_animation(cmd: InputCommand) -> void:
 		return
 	if not is_on_floor():
 		_set_anim_tree_active(false)
-		_play_anim("pistol_jump", 0.12, false)
+		_play_anim("pistol_jump", 0.12, true)
 		return
 
 	var horiz := Vector3(velocity.x, 0.0, velocity.z)
