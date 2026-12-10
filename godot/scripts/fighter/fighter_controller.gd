@@ -45,6 +45,8 @@ const SPAWN_PROTECTION_DURATION: float = 10.0
 var is_ko: bool = false
 var is_crippled: bool = false
 var _cripple_time: float = 0.0
+var _cripple_bleed_decal_timer: float = 0.0
+var _crippled_limb: String = "leg_l"
 var _cripple_attacker: Node = null
 var _cripple_weapon: String = ""
 var spawn_protection: float = SPAWN_PROTECTION_DURATION
@@ -1241,6 +1243,11 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 	hit_flash_timer = 0.14
 	_update_hit_flash()
 
+	# Permanent ground blood splatter decal on every bullet / melee / blast hit (persists until end of match!)
+	if _gore != null and amount >= 6.0 and weapon != "Fire" and weapon != "Bleed Out":
+		var shot_push := ragdoll_impulse if ragdoll_impulse.length_squared() > 0.1 else knockback
+		_gore.spawn_hit_blood_splatter(global_position, shot_push, amount >= 30.0)
+
 	# Gore & Dismemberment check on high-caliber Sniper Rifle & Explosive weapons!
 	var can_dismember := (weapon == "Sniper Rifle" or weapon == "RPG" or weapon == "Grenade" or weapon == "LPG" or weapon == "C4" or weapon == "Meteor" or weapon == "Jeepney")
 	if can_dismember and _gore != null and amount >= 18.0:
@@ -1253,8 +1260,8 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 				hp = 0.0
 			elif limb == "arm_r" and _weapon_models != null:
 				_weapon_models.set_weapon_slot(0)
-			if hp > 0.0 and not is_crippled and (limb == "leg_l" or limb == "leg_r" or amount >= 45.0):
-				_enter_crippled_state(attacker, weapon)
+			if hp > 0.0 and not is_crippled and (limb == "leg_l" or limb == "leg_r" or limb == "arm_l" or limb == "arm_r" or amount >= 45.0):
+				_enter_crippled_state(attacker, weapon, limb)
 
 	if hp <= 0.0:
 		var was_crippled := is_crippled
@@ -1348,55 +1355,115 @@ func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	mist.emitting = true
 	get_tree().create_timer(0.65).timeout.connect(mist.queue_free)
 
-func _enter_crippled_state(attacker: Node, weapon: String) -> void:
+func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
 	is_crippled = true
 	_cripple_time = 0.0
+	_cripple_bleed_decal_timer = 0.8
+	_crippled_limb = limb if limb != "" else "leg_l"
 	_cripple_attacker = attacker
 	_cripple_weapon = weapon
 	if driving_vehicle != null:
 		_exit_vehicle()
 	if _anim_player != null:
 		_anim_player.stop()
+	if _weapon_models != null:
+		_weapon_models.set_weapon_slot(0)
 	if _body_collider != null:
 		_body_collider.position = Vector3(0.0, 0.36, 0.0)
 	if _model_root != null:
 		_model_root.position = Vector3(0.0, 0.24, 0.0)
-		_model_root.rotation_degrees = Vector3(-84.0, 0.0, 0.0)
+		_model_root.rotation_degrees = Vector3(-82.0, 0.0, 0.0)
 
 func _update_crippled_flailing(delta: float) -> void:
 	_cripple_time += delta
+	_cripple_bleed_decal_timer -= delta
+	if _cripple_bleed_decal_timer <= 0.0 and _gore != null:
+		_cripple_bleed_decal_timer = 1.25
+		_gore.spawn_hit_blood_splatter(global_position, Vector3(randf_range(-1.0, 1.0), 0.0, randf_range(-1.0, 1.0)), false)
+
 	velocity.x = lerpf(velocity.x, 0.0, clampf(8.0 * delta, 0.0, 1.0))
 	velocity.z = lerpf(velocity.z, 0.0, clampf(8.0 * delta, 0.0, 1.0))
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
 
-	# Frantic ground-flailing agony motion: writhing torso + thrashing remaining limbs!
+	# GTA VI-inspired wounded ground-agony motion:
+	# Fighter curls toward the injured side, clutches the EXACT severed stump tightly with trembling hands,
+	# lifts/shakes head in shock looking at the wound, and kicks/pushes weakly with their intact limbs!
+	var t := _cripple_time
+	var tremor := sin(t * 15.0) * 0.07
+	var heave := sin(t * 3.8)
+	var side_bias := -22.0 if (_crippled_limb == "leg_l" or _crippled_limb == "arm_l") else 22.0
 	if _model_root != null:
-		var writhe_roll := sin(_cripple_time * 8.5) * 18.0 + sin(_cripple_time * 3.7) * 10.0
-		_model_root.position = Vector3(sin(_cripple_time * 4.2) * 0.08, 0.22, cos(_cripple_time * 3.5) * 0.06)
-		_model_root.rotation_degrees = Vector3(-84.0 + sin(_cripple_time * 6.0) * 6.0, 0.0, writhe_roll)
+		var writhe_roll := side_bias + sin(t * 4.4) * 14.0 + sin(t * 9.5) * 4.5
+		_model_root.position = Vector3(sin(t * 2.8) * 0.06, 0.22, cos(t * 2.4) * 0.05)
+		_model_root.rotation_degrees = Vector3(-80.0 + heave * 7.5, 0.0, writhe_roll)
 
 	if _skeleton != null:
-		var t := _cripple_time
-		for flail in [
-			["ArmL_2",    Vector3(sin(t * 11.0) * 0.75, 0.2, cos(t * 9.5) * 0.55)],
-			["ForeL_1",   Vector3(0.65 + sin(t * 13.0) * 0.45, 0.0, 0.0)],
-			["ArmR_5",    Vector3(cos(t * 10.5) * 0.75, -0.2, sin(t * 8.8) * 0.55)],
-			["ForeR_4",   Vector3(0.65 + cos(t * 12.0) * 0.45, 0.0, 0.0)],
-			["ThighL_12", Vector3(sin(t * 9.0) * 0.55, 0.0, 0.15)],
-			["ShinL_11",  Vector3(0.55 + cos(t * 11.5) * 0.45, 0.0, 0.0)],
-			["ThighR_15", Vector3(cos(t * 8.5) * 0.55, 0.0, -0.15)],
-			["ShinR_14",  Vector3(0.55 + sin(t * 10.8) * 0.45, 0.0, 0.0)],
-			["Head_6",    Vector3(sin(t * 7.5) * 0.35, cos(t * 6.2) * 0.42, 0.0)],
-		]:
-			var bidx := _skeleton.find_bone(String(flail[0]))
+		var poses: Dictionary = {}
+		# Spine & Chest curl forward in pain toward the wound
+		poses["Spine_9"] = Vector3(0.32 + heave * 0.12, 0.0, -0.18 if side_bias < 0.0 else 0.18)
+		poses["Chest_8"] = Vector3(0.38 + heave * 0.14, 0.18 if side_bias > 0.0 else -0.18, 0.0)
+		# Head lifts slightly, looking down toward the wound & trembling in shock
+		poses["Neck_7"]  = Vector3(0.42 + sin(t * 3.2) * 0.12, -0.22 if side_bias < 0.0 else 0.22, 0.0)
+		poses["Head_6"]  = Vector3(0.28 + sin(t * 5.0) * 0.10, sin(t * 6.5) * 0.24, sin(t * 4.0) * 0.12)
+
+		match _crippled_limb:
+			"leg_l":
+				# Both hands reach down & inward to tightly clutch the LEFT thigh/hip stump!
+				poses["ArmL_2"]    = Vector3(0.85 + tremor, 0.35, -0.45 + tremor)
+				poses["ForeL_1"]   = Vector3(0.95 + tremor, 0.15, 0.10)
+				poses["ArmR_5"]    = Vector3(0.95 + tremor, -0.68, 0.55 - tremor)
+				poses["ForeR_4"]   = Vector3(1.05 + tremor, -0.25, -0.15)
+				# Intact RIGHT leg bends & kicks/pushes spasmodically against the ground
+				poses["ThighR_15"] = Vector3(-0.75 + sin(t * 6.8) * 0.38, 0.0, -0.18)
+				poses["ShinR_14"]  = Vector3(1.15 + cos(t * 6.8) * 0.45, 0.0, 0.0)
+			"leg_r":
+				# Both hands reach down & inward to tightly clutch the RIGHT thigh/hip stump!
+				poses["ArmR_5"]    = Vector3(0.85 + tremor, -0.35, 0.45 - tremor)
+				poses["ForeR_4"]   = Vector3(0.95 + tremor, -0.15, -0.10)
+				poses["ArmL_2"]    = Vector3(0.95 + tremor, 0.68, -0.55 + tremor)
+				poses["ForeL_1"]   = Vector3(1.05 + tremor, 0.25, 0.15)
+				# Intact LEFT leg bends & kicks/pushes spasmodically against the ground
+				poses["ThighL_12"] = Vector3(-0.75 + sin(t * 6.8) * 0.38, 0.0, 0.18)
+				poses["ShinL_11"]  = Vector3(1.15 + cos(t * 6.8) * 0.45, 0.0, 0.0)
+			"arm_l":
+				# Intact RIGHT arm reaches across chest to clutch the severed LEFT shoulder stump!
+				poses["ArmR_5"]    = Vector3(1.15 + tremor, -0.92, 0.72 + tremor)
+				poses["ForeR_4"]   = Vector3(1.45 + tremor, -0.20, 0.0)
+				# Both legs draw up into a fetal pain curl & kick weakly
+				poses["ThighL_12"] = Vector3(-0.92 + sin(t * 5.8) * 0.28, 0.0, 0.15)
+				poses["ShinL_11"]  = Vector3(1.32 + cos(t * 6.2) * 0.32, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.84 + cos(t * 5.4) * 0.30, 0.0, -0.15)
+				poses["ShinR_14"]  = Vector3(1.25 + sin(t * 5.9) * 0.35, 0.0, 0.0)
+			"arm_r":
+				# Intact LEFT arm reaches across chest to clutch the severed RIGHT shoulder stump!
+				poses["ArmL_2"]    = Vector3(1.15 + tremor, 0.92, -0.72 - tremor)
+				poses["ForeL_1"]   = Vector3(1.45 + tremor, 0.20, 0.0)
+				# Both legs draw up into a fetal pain curl & kick weakly
+				poses["ThighL_12"] = Vector3(-0.84 + cos(t * 5.4) * 0.30, 0.0, 0.15)
+				poses["ShinL_11"]  = Vector3(1.25 + sin(t * 5.9) * 0.35, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.92 + sin(t * 5.8) * 0.28, 0.0, -0.15)
+				poses["ShinR_14"]  = Vector3(1.32 + cos(t * 6.2) * 0.32, 0.0, 0.0)
+			_:
+				# Torso/gut wound: both hands clutch stomach/chest tightly while legs writhe
+				poses["ArmL_2"]    = Vector3(0.95 + tremor, 0.55, -0.55)
+				poses["ForeL_1"]   = Vector3(1.25 + tremor, 0.15, 0.0)
+				poses["ArmR_5"]    = Vector3(0.95 + tremor, -0.55, 0.55)
+				poses["ForeR_4"]   = Vector3(1.25 + tremor, -0.15, 0.0)
+				poses["ThighL_12"] = Vector3(-0.80 + sin(t * 6.0) * 0.32, 0.0, 0.15)
+				poses["ShinL_11"]  = Vector3(1.20 + cos(t * 6.4) * 0.35, 0.0, 0.0)
+				poses["ThighR_15"] = Vector3(-0.80 + cos(t * 5.6) * 0.32, 0.0, -0.15)
+				poses["ShinR_14"]  = Vector3(1.20 + sin(t * 6.1) * 0.35, 0.0, 0.0)
+
+		for bname in poses.keys():
+			var bidx := _skeleton.find_bone(String(bname))
 			if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
-				var rot_v: Vector3 = flail[1]
+				var rot_v: Vector3 = poses[bname]
 				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rot_v))
 
 	# Bleed out steadily unless finished off!
-	take_damage(6.5 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
+	take_damage(6.0 * delta, _cripple_attacker, Vector3.ZERO, _cripple_weapon if _cripple_weapon != "" else "Bleed Out")
 
 func _respawn() -> void:
 	_death_handoff_token += 1

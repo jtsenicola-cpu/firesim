@@ -39,8 +39,10 @@ var team_scores: Dictionary = { 0: 0, 1: 0 } ## 0 = Blue Squad (You + 4 AI), 1 =
 var house_structures: Dictionary = {} ## house_id -> { initial_span: {floor: float}, elements: Array[Node], decor: Array, collapsed: {floor: bool} }
 var _persistent_rubble: Array[Node] = []
 var _persistent_slabs: Array[Node] = []
+var match_blood_decals: Array[Node] = []
 const MAX_PERSISTENT_RUBBLE: int = 180
 const MAX_PERSISTENT_SLABS: int = 84
+const MAX_MATCH_BLOOD_DECALS: int = 360
 const FlameParticleShader := preload("res://shaders/flame_particle.gdshader")
 const SmokeParticleShader := preload("res://shaders/smoke_particle.gdshader")
 var _flame_shader_mat: ShaderMaterial = null
@@ -123,12 +125,29 @@ func reset_world_tracking() -> void:
 	match_over = false
 	winner_team = -1
 	sniper_perches.clear()
+	sniper_perch_routes.clear()
+	clear_match_blood_decals()
 	flank_waypoints.clear()
 	_nav_region = null
 	_terrain = null
 	_water_grid = null
 	_compartment_thermal = null
 	_rebake_queued = false
+
+func register_blood_decal(node: Node) -> void:
+	if node == null:
+		return
+	match_blood_decals.append(node)
+	while match_blood_decals.size() > MAX_MATCH_BLOOD_DECALS:
+		var old: Node = match_blood_decals.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+func clear_match_blood_decals() -> void:
+	for d in match_blood_decals:
+		if is_instance_valid(d):
+			d.queue_free()
+	match_blood_decals.clear()
 
 func register_structural_element(elem: Node) -> void:
 	var hid: int = int(elem.get("house_id"))

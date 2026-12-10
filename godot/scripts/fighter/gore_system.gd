@@ -93,8 +93,8 @@ func sever_limb(limb_key: String, impulse_dir: Vector3, body_origin: Vector3) ->
 	else:
 		_spawn_detached_limb(sever_world_pos, dir, float(spec["len"]), float(spec["rad"]), spec["col"], limb_key.begins_with("leg"))
 
-	# 3. Spawn expanding glossy crimson blood pool on the ground beneath
-	spawn_blood_pool(Vector3(body_origin.x, body_origin.y + 0.03, body_origin.z), 1.45 if limb_key == "head" else 1.15)
+	# 3. Spawn permanent glossy crimson blood pool on the ground beneath (persists until end of match!)
+	spawn_blood_pool(body_origin, 1.55 if limb_key == "head" else 1.25)
 
 func apply_severed_scales() -> void:
 	if _skeleton == null or severed_bone_indices.is_empty():
@@ -335,38 +335,99 @@ func _spawn_head_burst(world_pos: Vector3, dir: Vector3) -> void:
 				chunk.queue_free()
 		)
 
-func spawn_blood_pool(ground_pos: Vector3, radius: float = 1.15) -> void:
-	var root := get_tree().current_scene
-	if root == null:
-		return
-	var pool := MeshInstance3D.new()
-	var qm := QuadMesh.new()
-	qm.size = Vector2(radius * 2.0, radius * 2.0)
-	pool.mesh = qm
-	pool.rotation_degrees = Vector3(-90.0, randf_range(0.0, 360.0), 0.0)
-	pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+static var _shared_blood_mat: StandardMaterial3D = null
+
+func _get_blood_decal_mat() -> StandardMaterial3D:
+	if _shared_blood_mat != null:
+		return _shared_blood_mat
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.36, 0.015, 0.015, 0.88)
+	mat.albedo_color = Color(0.34, 0.012, 0.012, 0.90)
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.roughness = 0.12
-	mat.metallic = 0.08
+	mat.roughness = 0.10
+	mat.metallic = 0.12
 	var grad := GradientTexture2D.new()
 	grad.fill = GradientTexture2D.FILL_RADIAL
 	grad.fill_from = Vector2(0.5, 0.5)
 	grad.fill_to = Vector2(0.5, 0.02)
 	var g := Gradient.new()
 	g.set_color(0, Color(1, 1, 1, 1))
-	g.add_point(0.62, Color(1, 1, 1, 0.92))
+	g.add_point(0.58, Color(1, 1, 1, 0.94))
+	g.add_point(0.82, Color(1, 1, 1, 0.45))
 	g.set_color(1, Color(1, 1, 1, 0))
 	grad.gradient = g
 	mat.albedo_texture = grad
-	pool.material_override = mat
-	root.add_child(pool)
-	pool.global_position = ground_pos
-	pool.scale = Vector3(0.25, 0.25, 0.25)
-	var tw := pool.create_tween()
-	tw.tween_property(pool, "scale", Vector3.ONE, 1.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	get_tree().create_timer(18.0).timeout.connect(func() -> void:
-		if is_instance_valid(pool):
-			pool.queue_free()
-	)
+	_shared_blood_mat = mat
+	return _shared_blood_mat
+
+func _raycast_ground_y(world_pos: Vector3) -> float:
+	var root := get_tree().current_scene
+	if root == null or not (root is Node3D):
+		return world_pos.y + 0.03
+	var space := (root as Node3D).get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(world_pos + Vector3(0.0, 0.85, 0.0), world_pos + Vector3(0.0, -5.0, 0.0))
+	q.collision_mask = 1
+	var hit := space.intersect_ray(q)
+	if hit:
+		return float(hit.position.y) + 0.028
+	return maxf(0.028, world_pos.y + 0.028)
+
+func spawn_hit_blood_splatter(world_pos: Vector3, shot_dir: Vector3 = Vector3.ZERO, heavy: bool = false) -> void:
+	# Permanent organic multi-drop blood spatter on the floor/street/roof until the end of the match!
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var gy := _raycast_ground_y(world_pos)
+	var push := Vector3(shot_dir.x, 0.0, shot_dir.z)
+	if push.length_squared() > 0.01:
+		push = push.normalized() * randf_range(0.25, 0.95)
+	var center := Vector3(world_pos.x + push.x, gy, world_pos.z + push.z)
+
+	var cluster := Node3D.new()
+	root.add_child(cluster)
+	cluster.global_position = center
+	var mat := _get_blood_decal_mat()
+	var drop_count := 4 if heavy else 2
+	for di in range(drop_count):
+		var drop := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		var r := randf_range(0.32, 0.68) if di == 0 else randf_range(0.14, 0.34)
+		if heavy:
+			r *= 1.35
+		qm.size = Vector2(r * 2.0, r * 2.0 * randf_range(0.72, 1.28))
+		drop.mesh = qm
+		drop.material_override = mat
+		drop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var off := Vector3.ZERO if di == 0 else Vector3(randf_range(-0.48, 0.48), float(di) * 0.001, randf_range(-0.48, 0.48))
+		drop.position = off
+		drop.rotation_degrees = Vector3(-90.0, randf_range(0.0, 360.0), 0.0)
+		cluster.add_child(drop)
+	WorldSim.register_blood_decal(cluster)
+
+func spawn_blood_pool(ground_pos: Vector3, radius: float = 1.25) -> void:
+	# Permanent expanding wet crimson pool (stays on the battlefield until match reset!)
+	var root := get_tree().current_scene
+	if root == null:
+		return
+	var gy := _raycast_ground_y(ground_pos)
+	var cluster := Node3D.new()
+	root.add_child(cluster)
+	cluster.global_position = Vector3(ground_pos.x, gy, ground_pos.z)
+	var mat := _get_blood_decal_mat()
+
+	# Main irregular pool + 2 satellite lobes for organic wet-blood silhouette
+	for i in range(3):
+		var pool := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		var rad := radius if i == 0 else radius * randf_range(0.42, 0.65)
+		qm.size = Vector2(rad * 2.0, rad * 2.0 * randf_range(0.82, 1.18))
+		pool.mesh = qm
+		pool.material_override = mat
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pool.position = Vector3.ZERO if i == 0 else Vector3(randf_range(-0.55, 0.55), float(i) * 0.001, randf_range(-0.55, 0.55))
+		pool.rotation_degrees = Vector3(-90.0, randf_range(0.0, 360.0), 0.0)
+		cluster.add_child(pool)
+
+	cluster.scale = Vector3(0.24, 1.0, 0.24)
+	var tw := cluster.create_tween()
+	tw.tween_property(cluster, "scale", Vector3.ONE, 1.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	WorldSim.register_blood_decal(cluster)
