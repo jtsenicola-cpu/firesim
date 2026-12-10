@@ -1323,25 +1323,85 @@ func take_damage(amount: float, attacker: Node, knockback: Vector3 = Vector3.ZER
 				_anim_player.stop()
 			_ragdoll.activate(pre_vel, imp, impact_pt, is_explosive_kill)
 		elif _ragdoll != null:
-			# TRUE EUPHORIA 2-STAGE DEATH:
-			# 1) 0.48s directional mocap stagger/knee-buckle (preserves full muscular posture & recoil)
-			# 2) Seamless handoff to zero-stretch Active Euphoria Ragdoll (chin-tuck, arm-brace, wall/ledge physics, limp exhale!)
+			_start_staged_death_animation(attacker, weapon, impact_pt, pre_vel, imp, my_token)
+		else:
+			_play_anim("rifle_death_from_front_headshot", 0.10, false, 1.18)
+
+func _start_staged_death_animation(attacker: Node, weapon: String, impact_pt: Vector3, pre_vel: Vector3, imp: Vector3, my_token: int) -> void:
+	# 5 Distinct Cinematic Staged Death Animations -> Seamless Handoff to Zero-Stretch Active Euphoria Ragdoll!
+	var is_head := (impact_pt.y - global_position.y) >= 1.42
+	var hit_height := impact_pt.y - global_position.y
+	var style: int = randi() % 5
+	if is_head:
+		style = 0 if randf() < 0.65 else 2
+	elif weapon == "Sniper Rifle" and randf() < 0.55:
+		style = 4
+	elif hit_height < 1.05 and randf() < 0.6:
+		style = 3
+
+	var handoff_delay := 0.46
+	var extra_imp := Vector3.ZERO
+	match style:
+		0:
+			# 0: Headshot / High-Impact Backward Snap
 			if attacker != null and is_instance_valid(attacker) and attacker is Node3D:
 				var to_atk := (attacker as Node3D).global_position - global_position
 				to_atk.y = 0.0
 				if to_atk.length_squared() > 0.04:
 					rotation.y = atan2(-to_atk.x, -to_atk.z)
-			_play_anim("rifle_death_from_front_headshot", 0.07, false, 1.20)
-			get_tree().create_timer(0.48).timeout.connect(func() -> void:
-				if not is_instance_valid(self) or not is_ko or _death_handoff_token != my_token:
-					return
-				if _anim_player != null:
-					_anim_player.stop()
-				if _ragdoll != null:
-					_ragdoll.activate(pre_vel * 0.45, imp * 0.85, impact_pt, false)
-			)
-		else:
-			_play_anim("rifle_death_from_front_headshot", 0.10, false, 1.18)
+			_play_anim("rifle_death_from_front_headshot", 0.06, false, 1.24)
+			handoff_delay = 0.46
+		1:
+			# 1: Dramatic Knee-Drop & Chest-Clutch Collapse
+			_play_anim("pistol_stand_to_kneel", 0.08, false, 1.45)
+			handoff_delay = 0.56
+			extra_imp = Vector3(0.0, -6.0, 0.0)
+		2:
+			# 2: Flank Spin-Out Stagger (spins violently away from bullet impact!)
+			var spin_left := randf() < 0.5
+			_play_anim("rifle_turn_90_left" if spin_left else "rifle_turn_90_right", 0.06, false, 1.65)
+			var tw := create_tween()
+			tw.tween_property(self, "rotation:y", rotation.y + (2.1 if spin_left else -2.1), 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			handoff_delay = 0.40
+		3:
+			# 3: Gut-Shot Forward Crumple & Double-Over Fold
+			if _anim_player != null:
+				_anim_player.stop()
+			if _skeleton != null:
+				for gp in [
+					["Spine_9",   Vector3(0.68, 0.0, 0.08)],
+					["Chest_8",   Vector3(0.55, 0.0, -0.06)],
+					["Neck_7",    Vector3(0.45, 0.0, 0.0)],
+					["ArmL_2",    Vector3(0.95, 0.52, -0.50)],
+					["ForeL_1",   Vector3(1.25, 0.0, 0.0)],
+					["ArmR_5",    Vector3(0.95, -0.52, 0.50)],
+					["ForeR_4",   Vector3(1.25, 0.0, 0.0)],
+					["ThighL_12", Vector3(-0.62, 0.0, 0.0)],
+					["ShinL_11",  Vector3(1.05, 0.0, 0.0)],
+					["ThighR_15", Vector3(-0.55, 0.0, 0.0)],
+					["ShinR_14",  Vector3(0.95, 0.0, 0.0)],
+				]:
+					var bidx := _skeleton.find_bone(String(gp[0]))
+					if bidx >= 0 and (_gore == null or not _gore.severed_bone_indices.has(bidx)):
+						var rv: Vector3 = gp[1]
+						_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
+			handoff_delay = 0.44
+			extra_imp = (-global_transform.basis.z) * 14.0 + Vector3(0.0, -8.0, 0.0)
+		_:
+			# 4: Instant Violent Blowback (immediate active Euphoria Ragdoll kick!)
+			if _anim_player != null:
+				_anim_player.stop()
+			_ragdoll.activate(pre_vel * 0.65, imp * 1.25 + Vector3.UP * 16.0, impact_pt, false)
+			return
+
+	get_tree().create_timer(handoff_delay).timeout.connect(func() -> void:
+		if not is_instance_valid(self) or not is_ko or _death_handoff_token != my_token:
+			return
+		if _anim_player != null:
+			_anim_player.stop()
+		if _ragdoll != null:
+			_ragdoll.activate(pre_vel * 0.45, imp * 0.85 + extra_imp, impact_pt, false)
+	)
 
 func _spawn_death_impact_mist(origin: Vector3, dir: Vector3) -> void:
 	var root := get_tree().current_scene
@@ -1477,14 +1537,18 @@ func _update_ladder_climb(cmd: InputCommand, delta: float) -> void:
 				var rv: Vector3 = climb_poses[bname]
 				_skeleton.set_bone_pose_rotation(bidx, Quaternion.from_euler(rv))
 
-	# Reached top -> vault cleanly right onto the sniper watchtower deck center!
-	if climb_input > 0.05 and global_position.y >= ltop.y - 0.12:
-		global_position = Vector3(deck.x, deck.y + 0.12, deck.z)
+	# Reached top -> step cleanly forward all the way into the center of the sniper watchtower deck!
+	if climb_input > 0.05 and global_position.y >= ltop.y - 0.14:
+		var into_deck := Vector3(deck.x - ltop.x, 0.0, deck.z - ltop.z)
+		var into_dir := into_deck.normalized() if into_deck.length_squared() > 0.01 else (-Basis(Vector3.UP, face_yaw).z)
+		var target_center := Vector3(deck.x, deck.y + 0.14, deck.z) + into_dir * 0.55
 		stop_ladder_climb()
+		global_position = target_center
+		velocity = into_dir * 3.6
 	# Reached bottom while climbing down -> step off cleanly
 	elif climb_input < -0.05 and global_position.y <= lbot.y + 0.08:
-		global_position = lbot
 		stop_ladder_climb()
+		global_position = lbot
 
 func _enter_crippled_state(attacker: Node, weapon: String, limb: String = "leg_l") -> void:
 	stop_ladder_climb()
