@@ -20,6 +20,7 @@ const CompartmentThermalScript := preload("res://scripts/sim/compartment_thermal
 const DestructiblePropScript := preload("res://scripts/world/destructible_prop.gd")
 const WeaponPickupScript := preload("res://scripts/world/weapon_pickup.gd")
 const LiquidGlassShader := preload("res://shaders/liquid_glass.gdshader")
+const GrassTuftShader := preload("res://shaders/grass_tuft.gdshader")
 
 var _nav_region: NavigationRegion3D = null
 var _disaster_mgr: Node3D = null
@@ -535,6 +536,10 @@ func _setup_nav_region_and_world() -> void:
 	]:
 		_build_road_puddle(pspec["pos"], pspec["sz"])
 
+	# GPU-instanced 3D swaying tropical grass tufts (single MultiMesh draw call!) + Boulevard curbs, drains & street clutter!
+	_build_instanced_grass_tufts()
+	_build_boulevard_curbs_and_clutter()
+
 	# 10 Destructible CHB tactical cover walls around the town streets & intersections
 	for chb_pos in [
 		Vector3(-42.0, 0.65, 13.6), Vector3(-16.5, 0.65, 13.6),
@@ -844,6 +849,14 @@ func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, id
 				WorldSim.register_house_decor(idx, f, l1, lw)
 				for fn in [sw, lw, w1, s1, l1]:
 					_front_facade_nodes.append(fn)
+			# Wall-mounted outdoor AC condenser unit on Floor 2 front facade for authentic Filipino rowhouse silhouette!
+			if f == 1:
+				var ac_box := _add_visual_box(house, Vector3(0.0, by + 1.55, 3.16), Vector3(0.76, 0.52, 0.34), Color(0.84, 0.84, 0.82), 0.62)
+				var ac_fan := _add_visual_box(house, Vector3(-0.14, by + 1.55, 3.34), Vector3(0.36, 0.36, 0.04), Color(0.16, 0.17, 0.19), 0.78)
+				WorldSim.register_house_decor(idx, f, ac_box, front_anchor_wall)
+				WorldSim.register_house_decor(idx, f, ac_fan, front_anchor_wall)
+				_front_facade_nodes.append(ac_box)
+				_front_facade_nodes.append(ac_fan)
 
 		# Segmented floor-line cornice bands (each bound to its own wall so nothing EVER floats over a blown-out gap!)
 		for cseg in [
@@ -1525,6 +1538,147 @@ func _add_catenary_seg(p0: Vector3, p1: Vector3, thick: float, mat: Material) ->
 	add_child(m)
 	m.global_position = p0.lerp(p1, 0.5)
 	m.look_at(p1, Vector3.UP)
+
+func _build_instanced_grass_tufts() -> void:
+	# Single GPU-instanced MultiMeshInstance3D draw call for 1,400 swaying 3D tropical grass tufts!
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var w := 0.34
+	var h := 0.32
+	for ang_deg in [0.0, 60.0, 120.0]:
+		var rad := deg_to_rad(ang_deg)
+		var dx := cos(rad) * w * 0.5
+		var dz := sin(rad) * w * 0.5
+		var p0 := Vector3(-dx, 0.0, -dz)
+		var p1 := Vector3(dx, 0.0, dz)
+		var p2 := Vector3(dx, h, dz)
+		var p3 := Vector3(-dx, h, -dz)
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(p0)
+		st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(p1)
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(p2)
+		st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(p0)
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(p2)
+		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(p3)
+	st.generate_normals()
+	var grass_mesh := st.commit()
+	var gmat := ShaderMaterial.new()
+	gmat.shader = GrassTuftShader
+	grass_mesh.surface_set_material(0, gmat)
+
+	var positions: Array[Vector3] = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 424242
+	for _attempt in range(3600):
+		if positions.size() >= 1400:
+			break
+		var gx := rng.randf_range(-118.0, 118.0)
+		var gz := rng.randf_range(-78.0, 54.0)
+		# Keep off asphalt roads, sidewalks, basketball court & immediate house pads
+		if gz >= 1.8 and gz <= 17.2:
+			continue
+		if gz >= -57.5 and gz <= -46.5:
+			continue
+		if absf(gx) <= 7.8 or (absf(absf(gx) - 68.0) <= 5.8):
+			continue
+		if gx >= -53.0 and gx <= -29.0 and gz >= 18.0 and gz <= 40.0:
+			continue
+		if gz >= -12.5 and gz <= 2.5 and absf(gx) < 112.0:
+			continue
+		if gz >= -40.0 and gz <= -18.0 and absf(gx) < 62.0 and absf(gx) > 10.0:
+			continue
+		positions.append(Vector3(gx, 0.02, gz))
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = grass_mesh
+	mm.instance_count = positions.size()
+	for i in range(positions.size()):
+		var yaw := rng.randf_range(0.0, TAU)
+		var sc := rng.randf_range(0.75, 1.55)
+		var basis := Basis(Vector3.UP, yaw).scaled(Vector3(sc, sc * rng.randf_range(0.82, 1.25), sc))
+		mm.set_instance_transform(i, Transform3D(basis, positions[i]))
+		var tint := Color(rng.randf_range(0.84, 1.15), rng.randf_range(0.88, 1.16), rng.randf_range(0.75, 1.05))
+		mm.set_instance_color(i, tint)
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "InstancedGrassTufts"
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+
+func _build_boulevard_curbs_and_clutter() -> void:
+	# Raised concrete curb stones & dark iron storm-drain grates along the main E-W Boulevard!
+	var curb_mat := PBRMaterials.make_concrete(Color(0.54, 0.54, 0.52))
+	var drain_mat := StandardMaterial3D.new()
+	drain_mat.albedo_color = Color(0.14, 0.15, 0.16)
+	drain_mat.roughness = 0.58
+	drain_mat.metallic = 0.72
+	for seg_x in [-108.0, -86.0, -40.0, -22.0, 22.0, 40.0, 86.0, 108.0]:
+		for cz in [4.38, 14.62]:
+			var curb := MeshInstance3D.new()
+			var cb := BoxMesh.new()
+			cb.size = Vector3(16.0, 0.14, 0.24)
+			curb.mesh = cb
+			curb.material_override = curb_mat
+			curb.position = Vector3(seg_x, 0.08, cz)
+			curb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(curb)
+			var grate := MeshInstance3D.new()
+			var gb := BoxMesh.new()
+			gb.size = Vector3(0.72, 0.03, 0.44)
+			grate.mesh = gb
+			grate.material_override = drain_mat
+			grate.position = Vector3(seg_x, 0.045, cz + (0.34 if cz < 9.5 else -0.34))
+			grate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(grate)
+
+	# Street-level wooden crates & terracotta potted plants outside Sari-Sari stores, timber houses & villas!
+	var crate_mat := StandardMaterial3D.new()
+	crate_mat.albedo_color = Color(0.56, 0.39, 0.22)
+	crate_mat.roughness = 0.88
+	var pot_mat := StandardMaterial3D.new()
+	pot_mat.albedo_color = Color(0.68, 0.32, 0.18)
+	pot_mat.roughness = 0.82
+	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat.albedo_color = Color(0.18, 0.46, 0.16)
+	leaf_mat.roughness = 0.84
+	for cpos in [
+		Vector3(-19.0, 0.10, 2.2), Vector3(-11.2, 0.10, 2.2), Vector3(18.0, 0.10, 2.2),
+		Vector3(50.2, 0.10, 2.2),  Vector3(-34.0, 0.10, 16.5), Vector3(4.5, 0.10, 17.0),
+		Vector3(-44.0, 0.10, -60.0), Vector3(44.0, 0.10, -60.0), Vector3(-24.0, 0.10, -21.5),
+		Vector3(28.0, 0.10, -21.5),
+	]:
+		var cr := MeshInstance3D.new()
+		var cm := BoxMesh.new()
+		cm.size = Vector3(0.72, 0.62, 0.72)
+		cr.mesh = cm
+		cr.material_override = crate_mat
+		cr.position = cpos + Vector3(0.0, 0.31, 0.0)
+		cr.rotation_degrees.y = randf_range(-18.0, 18.0)
+		add_child(cr)
+		var pot := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.24
+		pm.bottom_radius = 0.17
+		pm.height = 0.36
+		pm.radial_segments = 8
+		pot.mesh = pm
+		pot.material_override = pot_mat
+		pot.position = cpos + Vector3(0.75, 0.18, 0.15)
+		pot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(pot)
+		var plant := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.28
+		sm.height = 0.42
+		sm.radial_segments = 7
+		sm.rings = 4
+		plant.mesh = sm
+		plant.material_override = leaf_mat
+		plant.position = cpos + Vector3(0.75, 0.48, 0.15)
+		plant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(plant)
 
 func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0, p_is_wood: bool = false) -> DestructibleWall:
 	var wall := DestructibleWall.new()

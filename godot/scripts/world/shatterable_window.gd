@@ -11,31 +11,33 @@ func setup_window(size: Vector3) -> void:
 	collision_layer = 1
 	collision_mask = 1 | 2
 
-	# Outer white trim frame
-	var frame := MeshInstance3D.new()
-	var fbox := BoxMesh.new()
-	fbox.size = Vector3(size.x + 0.08, size.y + 0.08, size.z + 0.04)
-	frame.mesh = fbox
 	var fmat := StandardMaterial3D.new()
-	fmat.albedo_color = Color(0.92, 0.93, 0.95)
-	fmat.roughness = 0.55
-	frame.material_override = fmat
-	# Hollow visual look: glass pane sits slightly forward
+	fmat.albedo_color = Color(0.24, 0.26, 0.29)
+	fmat.roughness = 0.42
+	fmat.metallic = 0.58
+
+	var sill_mat := StandardMaterial3D.new()
+	sill_mat.albedo_color = Color(0.84, 0.85, 0.86)
+	sill_mat.roughness = 0.65
+
+	# Glazed main pane with subtle sky reflection + warm interior ambient tint
 	var pane := MeshInstance3D.new()
 	var pbox := BoxMesh.new()
 	pbox.size = Vector3(size.x, size.y, maxf(0.04, size.z))
 	pane.mesh = pbox
 	pane.material_override = PBRMaterials.make_glass()
+	pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(pane)
 
-	# Frame bars (top, bottom, left, right, center mullion)
-	var bar_t := 0.07
+	# Deep recessed architectural shadow surround + dark aluminum frame bars & center mullion
+	var bar_t := 0.075
+	var depth := size.z + 0.14
 	var bars := [
-		[Vector3(0, size.y * 0.5, 0), Vector3(size.x + bar_t, bar_t, size.z + 0.05)],
-		[Vector3(0, -size.y * 0.5, 0), Vector3(size.x + bar_t, bar_t, size.z + 0.05)],
-		[Vector3(-size.x * 0.5, 0, 0), Vector3(bar_t, size.y, size.z + 0.05)],
-		[Vector3(size.x * 0.5, 0, 0), Vector3(bar_t, size.y, size.z + 0.05)],
-		[Vector3(0, 0, 0), Vector3(0.04, size.y, size.z + 0.03)],
+		[Vector3(0, size.y * 0.5, 0), Vector3(size.x + bar_t, bar_t, depth)],
+		[Vector3(0, -size.y * 0.5, 0), Vector3(size.x + bar_t, bar_t, depth)],
+		[Vector3(-size.x * 0.5, 0, 0), Vector3(bar_t, size.y, depth)],
+		[Vector3(size.x * 0.5, 0, 0), Vector3(bar_t, size.y, depth)],
+		[Vector3(0, 0, 0), Vector3(0.05, size.y, size.z + 0.08)],
 	]
 	for b in bars:
 		var bm := MeshInstance3D.new()
@@ -44,7 +46,22 @@ func setup_window(size: Vector3) -> void:
 		bm.mesh = bb
 		bm.position = b[0]
 		bm.material_override = fmat
+		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(bm)
+
+	# Authentic Filipino Jalousie horizontal louver slats (angled subtle slats for real facade texture!)
+	var slat_count := clampi(int(size.y / 0.28), 3, 6)
+	for si in range(slat_count):
+		var sy := -size.y * 0.42 + (float(si) + 0.5) * (size.y * 0.84 / float(slat_count))
+		var slat := MeshInstance3D.new()
+		var sb := BoxMesh.new()
+		sb.size = Vector3(size.x - 0.08, 0.035, 0.07)
+		slat.mesh = sb
+		slat.position = Vector3(0.0, sy, 0.02)
+		slat.rotation_degrees.x = 24.0
+		slat.material_override = sill_mat
+		slat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(slat)
 
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()

@@ -59,6 +59,7 @@ func setup_box(size: Vector3, color: Color, p_house_id: int = -1, p_floor: int =
 	_shader_mat.set_shader_parameter("albedo_tint", color)
 	_shader_mat.set_shader_parameter("u_is_concrete", 1.0 if ((p_slab or p_roof) and not p_is_wood) else 0.0)
 	_shader_mat.set_shader_parameter("u_is_wood", 1.0 if p_is_wood else 0.0)
+	_shader_mat.set_shader_parameter("u_is_roof", 1.0 if (p_roof and not p_is_wood) else 0.0)
 	_mesh.material_override = _shader_mat
 	add_child(_mesh)
 
@@ -279,6 +280,7 @@ func _spawn_collapsed_slab_fragments(impact_origin: Vector3, extra_vel: Vector3)
 		slab_mat.set_shader_parameter("albedo_tint", _base_color.darkened(0.14 if is_roof else 0.18))
 		slab_mat.set_shader_parameter("u_is_concrete", 0.0 if is_wood else 1.0)
 		slab_mat.set_shader_parameter("u_is_wood", 1.0 if is_wood else 0.0)
+		slab_mat.set_shader_parameter("u_is_roof", 1.0 if (is_roof and not is_wood) else 0.0)
 		slab_mat.set_shader_parameter("u_damage", 0.92)
 		slab_mat.set_shader_parameter("u_stress", 0.85)
 		slab_mat.set_shader_parameter("u_char", clampf(char_amount + 0.25, 0.22, 0.92))

@@ -13,6 +13,7 @@ uniform float u_char : hint_range(0.0, 1.0) = 0.0;
 uniform float u_heat : hint_range(0.0, 1.0) = 0.0;
 uniform float u_is_concrete : hint_range(0.0, 1.0) = 0.0;
 uniform float u_is_wood : hint_range(0.0, 1.0) = 0.0;
+uniform float u_is_roof : hint_range(0.0, 1.0) = 0.0;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
@@ -96,8 +97,20 @@ void fragment() {
 	float rain = smoothstep(0.45, 0.84, fbm3d(vec3(v_world_pos.x * 2.4, v_world_pos.y * 0.32, v_world_pos.z * 2.4)));
 	float base_grime = smoothstep(1.05, -0.05, v_world_pos.y) * wall_vert * (0.55 + 0.45 * micro);
 	float plank_groove = 0.0;
+	float roof_rib = 0.0;
+	float rust_mask = 0.0;
 
-	if (u_is_wood > 0.5) {
+	if (u_is_roof > 0.5) {
+		// Corrugated Galvanized-Iron Filipino "Yero" Metal Roof with ribs, sheet seams & tropical rust streaks!
+		float rib = sin(v_world_pos.x * 26.0) * 0.5 + 0.5;
+		roof_rib = rib;
+		float seam = 1.0 - smoothstep(0.0, 0.06, abs(fract(v_world_pos.z / 2.6) - 0.5));
+		rust_mask = smoothstep(0.52, 0.80, fbm3d(vec3(v_world_pos.x * 0.65, 0.0, v_world_pos.z * 0.35))) * (0.65 + 0.35 * seam);
+		col *= mix(0.84, 1.16, rib);
+		col *= mix(1.0, 0.62, seam * 0.65);
+		vec3 rust_col = vec3(0.46, 0.22, 0.10) * (0.82 + 0.36 * micro);
+		col = mix(col, rust_col, rust_mask * 0.72);
+	} else if (u_is_wood > 0.5) {
 		// Authentic Filipino hardwood / timber plank siding (horizontal boards + wood grain + plank seams)
 		float board_coord = (wall_vert > 0.5 ? v_world_pos.y : v_world_pos.z) * 4.2;
 		float board_id = floor(board_coord);
@@ -160,8 +173,8 @@ void fragment() {
 		}
 	}
 
-	// 4. Procedural micro-bump & crack-recess normal perturbation so cracks & wood planks catch sun & firelight!
-	float h_bump = micro * 0.14 - plank_groove * 0.38 - spall_mask * 0.35 - surf_crack * 0.95;
+	// 4. Procedural micro-bump & crack-recess normal perturbation so cracks, wood planks & metal roof ribs catch sun & firelight!
+	float h_bump = micro * 0.14 + roof_rib * 0.42 - plank_groove * 0.38 - spall_mask * 0.35 - surf_crack * 0.95;
 	vec3 dpdx = dFdx(VERTEX);
 	vec3 dpdy = dFdy(VERTEX);
 	float dhdx = dFdx(h_bump);
@@ -172,8 +185,9 @@ void fragment() {
 	}
 
 	ALBEDO = col;
-	ROUGHNESS = clamp(mix(0.86, 0.97, max(surf_crack, u_char)) + (micro - 0.5) * 0.14, 0.58, 0.98);
-	METALLIC = 0.02;
+	float base_rough = u_is_roof > 0.5 ? mix(0.42, 0.88, rust_mask) : mix(0.86, 0.97, max(surf_crack, u_char));
+	ROUGHNESS = clamp(base_rough + (micro - 0.5) * 0.14, 0.34, 0.98);
+	METALLIC = u_is_roof > 0.5 ? mix(0.56, 0.12, rust_mask) : 0.02;
 
 	// Subtle glowing orange-red embers inside charred fissures
 	if (ember_mask > 0.01) {

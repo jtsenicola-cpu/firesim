@@ -61,36 +61,50 @@ void fragment() {
 	float h_bump = 0.0;
 	float rough = 0.88;
 
-	// 1. Lush Tropical Grass: blade noise + rich clover/soil patches
+	// 1. Lush Tropical Grass: multi-tone emerald/olive blades + trodden dirt patches
 	if (greenness > 0.05) {
-		float blades = noise2d(wp * 26.0) * 0.6 + fine * 0.4;
-		vec3 soil = vec3(0.26, 0.21, 0.14);
-		vec3 lush = base_col * mix(0.84, 1.22, blades);
-		float patch_mix = smoothstep(0.58, 0.84, macro) * 0.35;
-		vec3 grass_final = mix(lush, soil, patch_mix);
+		float blades = noise2d(wp * 28.0) * 0.55 + fine * 0.45;
+		vec3 soil = vec3(0.30, 0.24, 0.16);
+		vec3 olive = vec3(0.24, 0.36, 0.16);
+		vec3 lush_base = mix(base_col, olive, smoothstep(0.32, 0.72, med) * 0.55);
+		vec3 lush = lush_base * mix(0.80, 1.24, blades);
+		float patch_mix = smoothstep(0.54, 0.82, macro) * 0.46;
+		vec3 grass_final = mix(lush, soil * (0.85 + 0.30 * fine), patch_mix);
 		col = mix(col, grass_final, greenness);
-		h_bump += (blades * 0.32 + med * 0.18) * greenness;
+		h_bump += (blades * 0.38 + med * 0.22) * greenness;
 		rough = mix(rough, 0.94, greenness);
 	}
 
-	// 2. Weathered Asphalt Road: crisp stone aggregate + subtle hairline tar cracks
+	// 2. Weathered Cracked Asphalt: coarse stone aggregate + sharp tar-sealed crack veins + dual tire tracks + damp sheen
 	if (is_asphalt > 0.05) {
-		float agg = noise2d(wp * 32.0) * 0.55 + fine * 0.45;
-		float crack = smoothstep(0.76, 0.88, fbm2d(wp * 1.8));
-		vec3 asph = base_col * mix(0.82, 1.18, agg) * mix(1.0, 0.72, crack * 0.6);
+		float agg = noise2d(wp * 36.0) * 0.55 + fine * 0.45;
+		// Sharp ridge-noise tar crack veins across the road
+		float crack_v = 1.0 - smoothstep(0.012, 0.052, abs(fbm2d(wp * 0.75 + vec2(4.2, 1.7)) - 0.5));
+		float crack_fine = 1.0 - smoothstep(0.008, 0.036, abs(fbm2d(wp * 2.1) - 0.5));
+		float cracks = max(crack_v, crack_fine * 0.55);
+		// Subtle darkened dual tire-wear tracks along the main E-W boulevard & N-S avenue
+		float tire_ew = exp(-pow(wp.y - 7.1, 2.0) * 1.4) + exp(-pow(wp.y - 11.9, 2.0) * 1.4);
+		float tire_ns = exp(-pow(wp.x + 2.2, 2.0) * 1.4) + exp(-pow(wp.x - 2.2, 2.0) * 1.4);
+		float tire_wear = clamp(max(tire_ew, tire_ns), 0.0, 1.0) * 0.22;
+		float damp = smoothstep(0.62, 0.86, macro);
+		vec3 asph = base_col * mix(0.78, 1.20, agg) * (1.0 - tire_wear);
+		asph = mix(asph, vec3(0.06, 0.062, 0.068), cracks * 0.72);
+		asph = mix(asph, asph * 0.76, damp * 0.45);
 		col = mix(col, asph, is_asphalt);
-		h_bump += (agg * 0.14 - crack * 0.28) * is_asphalt;
-		rough = mix(rough, 0.82 - agg * 0.10, is_asphalt);
+		h_bump += (agg * 0.16 - cracks * 0.42) * is_asphalt;
+		float asph_rough = mix(0.80 - agg * 0.10, 0.36, damp * 0.75);
+		rough = mix(rough, asph_rough, is_asphalt);
 	}
 
-	// 3. Concrete Sidewalks: expansion slab joints every 2.2m + gritty stone speckle
+	// 3. Concrete Sidewalks: expansion slab joints every 2.2m + gritty stone speckle + curb grime
 	if (is_sidewalk > 0.05) {
 		vec2 grid = abs(fract(wp / 2.2) - 0.5);
-		float joint = 1.0 - smoothstep(0.45, 0.495, max(grid.x, grid.y));
-		vec3 sw = base_col * mix(0.90, 1.10, fine) * mix(0.68, 1.0, joint);
+		float joint = 1.0 - smoothstep(0.455, 0.495, max(grid.x, grid.y));
+		float grime = smoothstep(0.42, 0.78, med) * 0.24;
+		vec3 sw = base_col * mix(0.86, 1.12, fine) * mix(0.58, 1.0, joint) * (1.0 - grime);
 		col = mix(col, sw, is_sidewalk);
-		h_bump += (fine * 0.12 - (1.0 - joint) * 0.25) * is_sidewalk;
-		rough = mix(rough, 0.86, is_sidewalk);
+		h_bump += (fine * 0.14 - (1.0 - joint) * 0.34) * is_sidewalk;
+		rough = mix(rough, 0.88, is_sidewalk);
 	}
 
 	// 4. Blast Craters: rocky exposed dark earth & scorched soot
