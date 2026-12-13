@@ -427,6 +427,7 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 			bm.size = col_size
 			m.mesh = bm
 			m.material_override = timber_mat
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		elif is_wedge:
 			# Compound jagged fractured masonry chunk (2 overlapping angled prisms so it never looks like a toy cube!)
 			var pm := PrismMesh.new()
@@ -436,12 +437,14 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 			pm.left_to_right = randf_range(0.12, 0.88)
 			m.mesh = pm
 			m.material_override = rubble_mat
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var m2 := MeshInstance3D.new()
 			var pm2 := PrismMesh.new()
 			pm2.size = col_size * Vector3(0.75, 0.82, 0.85)
 			pm2.left_to_right = randf_range(0.15, 0.85)
 			m2.mesh = pm2
 			m2.material_override = rubble_mat
+			m2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			m2.position = Vector3(col_size.x * 0.22, -col_size.y * 0.12, col_size.z * 0.16)
 			m2.rotation = Vector3(0.25, 0.65, -0.3)
 			rb.add_child(m2)
@@ -454,6 +457,7 @@ func _spawn_rubble_chunks(wall_pos: Vector3, blast_pos: Vector3, count: int = 7,
 			bm.size = col_size
 			m.mesh = bm
 			m.material_override = rubble_mat
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		rb.add_child(m)
 
 		var cs := CollisionShape3D.new()

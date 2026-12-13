@@ -43,6 +43,8 @@ var _aim_cur_pitch: float = 0.0
 var _aim_initialized: bool = false
 var _target_acquire_timer: float = 0.0
 var _last_target_id: int = 0
+var _perch_idle_timer: float = 0.0
+var _perch_cooldown: float = 0.0
 var _stuck_timer: float = 0.0
 var _last_pos: Vector3 = Vector3.ZERO
 
@@ -56,6 +58,12 @@ func _ready() -> void:
 	_nav_agent.avoidance_enabled = false
 	_fighter.add_child.call_deferred(_nav_agent)
 	_strafe_dir = 1.0 if randf() < 0.5 else -1.0
+	# Stagger AI sensor timers so all 9 AI bots never spike CPU on the same frame!
+	_repath_timer = randf_range(0.08, 0.55)
+	_los_check_timer = randf_range(0.04, 0.20)
+	_danger_check_timer = randf_range(0.04, 0.22)
+	_door_check_timer = randf_range(0.05, 0.28)
+	_lpg_check_timer = randf_range(0.10, 0.45)
 	_build_role_route()
 
 func _build_role_route() -> void:
@@ -155,6 +163,8 @@ func compute_command(delta: float) -> InputCommand:
 		_danger_escape_timer = maxf(0.0, _danger_escape_timer - delta)
 	if _target_acquire_timer > 0.0:
 		_target_acquire_timer = maxf(0.0, _target_acquire_timer - delta)
+	if _perch_cooldown > 0.0:
+		_perch_cooldown = maxf(0.0, _perch_cooldown - delta)
 
 	# 0a. DANGER-ZONE AWARENESS: Evade live Frag Grenades (combat roll/sprint away!) & active FireHazard blazes!
 	_danger_check_timer -= delta
@@ -200,19 +210,6 @@ func compute_command(delta: float) -> InputCommand:
 		_burst_firing = not _burst_firing
 		_burst_timer = randf_range(0.55, 0.92) if _burst_firing else randf_range(0.95, 1.55)
 
-	# Unstuck detector: vault/jump or advance route index if blocked by rubble
-	if _has_move_goal and my_pos.distance_squared_to(_last_pos) < 0.008:
-		_stuck_timer += delta
-		if _stuck_timer > 0.90:
-			cmd.jump_pressed = true
-			_stuck_timer = 0.0
-			_cover_pos = Vector3.INF
-			if not _route_points.is_empty():
-				_route_idx = (_route_idx + 1) % _route_points.size()
-	else:
-		_stuck_timer = maxf(0.0, _stuck_timer - delta * 2.0)
-	_last_pos = my_pos
-
 	_strafe_timer -= delta
 	if _strafe_timer <= 0.0:
 		_strafe_timer = randf_range(0.85, 2.0)
@@ -247,7 +244,7 @@ func compute_command(delta: float) -> InputCommand:
 	# Periodic tactical brain refresh
 	_repath_timer -= delta
 	if _repath_timer <= 0.0 or _target == null or not is_instance_valid(_target) or _target.is_ko or WorldSim.are_allies(_fighter, _target):
-		_repath_timer = 0.40
+		_repath_timer = 0.55
 		_target = _pick_best_target()
 		if _cover_timer <= 0.0:
 			_update_tactical_goal(melee_only)
@@ -323,23 +320,37 @@ func compute_command(delta: float) -> InputCommand:
 		_cached_los = false
 		_lpg_trap_pos = Vector3.INF
 
-	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies across the map!
-	var on_perch := has_sniper and _assigned_perch.is_finite() and my_pos.y >= (_assigned_perch.y - 1.0) and my_pos.distance_to(_assigned_perch) < 3.0
+	# 1. Perched Sniper Overwatch: crouch on watchtower deck & pick off enemies, rotating off if idle >10s or wounded!
+	var on_perch := _fighter.ai_role == "sniper" and has_sniper and _perch_cooldown <= 0.0 and _assigned_perch.is_finite() and my_pos.y >= (_assigned_perch.y - 1.0) and my_pos.distance_to(_assigned_perch) < 3.0
 	if on_perch:
 		_climbing_ramp = false
-		cmd.crouch = true
-		cmd.weapon_slot = FighterController.WeaponSlot.SNIPER
-		if _target != null and has_los and target_dist <= FighterController.SNIPER_RANGE * 0.94:
-			var aim_pt := _lpg_trap_pos if _lpg_trap_pos.is_finite() else (_target.global_position + Vector3(0.0, 0.12, 0.0))
-			var sn_vec := aim_pt - my_pos
-			var desired_y := atan2(-sn_vec.x, -sn_vec.z)
-			var desired_p := clampf(atan2(sn_vec.y, maxf(0.1, Vector2(sn_vec.x, sn_vec.z).length())), -0.62, 0.52)
-			var slewed := _slew_aim(desired_y, desired_p, 6.2, delta)
-			cmd.aim_yaw = slewed.x
-			cmd.aim_pitch = slewed.y
-			cmd.secondary_held = true
-			cmd.primary_pressed = (_target_acquire_timer <= 0.0 and absf(wrapf(desired_y - slewed.x, -PI, PI)) < 0.16)
-		return cmd
+		_stuck_timer = 0.0
+		_last_pos = my_pos
+		if _fighter.hp < 60.0 or _perch_idle_timer > 10.5:
+			# Rotate off the watchtower instead of camping forever!
+			_perch_cooldown = 18.0
+			_perch_idle_timer = 0.0
+			_assigned_perch = Vector3.INF
+			_assigned_perch_route = {}
+			if not _route_points.is_empty():
+				_set_goal(_route_points[_route_idx])
+		else:
+			cmd.crouch = true
+			cmd.weapon_slot = FighterController.WeaponSlot.SNIPER
+			if _target != null and has_los and target_dist <= FighterController.SNIPER_RANGE * 0.94:
+				_perch_idle_timer = 0.0
+				var aim_pt := _lpg_trap_pos if _lpg_trap_pos.is_finite() else (_target.global_position + Vector3(0.0, 0.12, 0.0))
+				var sn_vec := aim_pt - my_pos
+				var desired_y := atan2(-sn_vec.x, -sn_vec.z)
+				var desired_p := clampf(atan2(sn_vec.y, maxf(0.1, Vector2(sn_vec.x, sn_vec.z).length())), -0.62, 0.52)
+				var slewed := _slew_aim(desired_y, desired_p, 6.2, delta)
+				cmd.aim_yaw = slewed.x
+				cmd.aim_pitch = slewed.y
+				cmd.secondary_held = true
+				cmd.primary_pressed = (_target_acquire_timer <= 0.0 and absf(wrapf(desired_y - slewed.x, -PI, PI)) < 0.16)
+			else:
+				_perch_idle_timer += delta
+			return cmd
 
 	# 1b. Vertical Ladder Climb Execution when ascending a Sniper Watchtower!
 	if not melee_only and not _assigned_perch_route.is_empty():
@@ -495,10 +506,31 @@ func compute_command(delta: float) -> InputCommand:
 			var sep_local := _get_ally_separation_local(cmd.aim_yaw)
 			cmd.move_dir = (Vector2(0.0, -1.0) + sep_local * 0.65).normalized()
 			cmd.sprint = (target_dist > 26.0)
+		# Smart Unstuck Detector: ONLY triggers while actively navigating far from goal (never while perched, in cover, or next to a watchtower wall!)
+		if not _fighter.is_in_cover and _fighter.reload_timer <= 0.0 and my_pos.distance_to(_move_goal) > 2.4 and my_pos.distance_squared_to(_last_pos) < 0.008:
+			_stuck_timer += delta
+			if _stuck_timer > 1.15:
+				_stuck_timer = 0.0
+				_cover_pos = Vector3.INF
+				var near_tower := false
+				for perch in WorldSim.sniper_perches:
+					if Vector2(my_pos.x - perch.x, my_pos.z - perch.z).length() < 5.2:
+						near_tower = true
+						break
+				if not near_tower:
+					cmd.jump_pressed = true
+				if not _route_points.is_empty():
+					_route_idx = (_route_idx + 1) % _route_points.size()
+					_set_goal(_route_points[_route_idx])
+		else:
+			_stuck_timer = maxf(0.0, _stuck_timer - delta * 2.0)
 		if not melee_only and _target != null and not has_los and target_dist > 7.5 and target_dist < 19.0 and _fighter.grenade_cooldown <= 0.0 and randf() < 0.022:
 			var g_lead := _target.global_position + _target.velocity * clampf(target_dist / 14.0, 0.0, 0.75) - my_pos
 			cmd.aim_yaw = atan2(-g_lead.x, -g_lead.z)
 			cmd.grenade_pressed = true
+	else:
+		_stuck_timer = 0.0
+	_last_pos = my_pos
 
 	return cmd
 
@@ -580,8 +612,8 @@ func _update_tactical_goal(melee_only: bool) -> void:
 			_set_goal(wp_pos)
 			return
 
-	# Priority 3: Designated Sniper with Sniper Rifle -> climb onto nearest unoccupied Sniper Watchtower!
-	if not melee_only and _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and not WorldSim.sniper_perch_routes.is_empty():
+	# Priority 3: Designated Sniper role ONLY (max 1 per watchtower, with rotation cooldown so nobody camps forever!)
+	if not melee_only and _fighter.ai_role == "sniper" and _perch_cooldown <= 0.0 and _fighter.has_weapon(FighterController.WeaponSlot.SNIPER) and not WorldSim.sniper_perch_routes.is_empty():
 		if _assigned_perch_route.is_empty():
 			_assigned_perch_route = _pick_sniper_perch_route()
 			_assigned_perch = _assigned_perch_route["deck"] if not _assigned_perch_route.is_empty() else Vector3.INF
