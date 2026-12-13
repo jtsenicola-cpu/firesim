@@ -141,6 +141,14 @@ var _equip_anim_timer: float = 0.0
 var _bolt_cycle_timer: float = 0.0
 var _blast_ragdoll_timer: float = 0.0
 var _limp_phase: float = 0.0
+static var _casing_pool: Array[RigidBody3D] = []
+static var _casing_pool_idx: int = 0
+static var _spark_pool: Array[GPUParticles3D] = []
+static var _spark_pool_idx: int = 0
+static var _blood_pool: Array[GPUParticles3D] = []
+static var _blood_pool_idx: int = 0
+
+var _anim_lod_tick: int = 0
 var _model_root: Node3D = null
 var _camera_pivot: Node3D = null
 var _spring_arm: SpringArm3D = null
@@ -539,8 +547,16 @@ func _process(delta: float) -> void:
 				_model_root.rotation_degrees.z = lerpf(_model_root.rotation_degrees.z, _slope_tilt.y, clampf(delta * 10.0, 0.0, 1.0))
 		# Only layer additive upper-body deltas when AnimationTree (or procedural Mixamo) writes fresh poses every frame!
 		# Prevents compounding bone twists while jumping or playing non-looping clips!
+		# Distant AI Animation LOD: throttle procedural bone math to 30 Hz for AI > 45m from camera!
 		if is_on_floor() and roll_timer <= 0.0 and not _vault_active and ((_anim_tree != null and _anim_tree.active) or (_is_mixamo_rig and _mixamo_anim_cache.is_empty())):
-			_apply_upper_body_aim_offset()
+			var run_upper := true
+			if not is_player:
+				var cam := get_viewport().get_camera_3d()
+				if cam != null and cam.global_position.distance_squared_to(global_position) > 2025.0:
+					_anim_lod_tick += 1
+					run_upper = (_anim_lod_tick % 2 == 0)
+			if run_upper:
+				_apply_upper_body_aim_offset()
 	if _gore != null:
 		_gore.apply_severed_scales()
 
@@ -1210,34 +1226,44 @@ func _spawn_brass_casing() -> void:
 	var root := get_tree().current_scene
 	if root == null or not is_player:
 		return
-	var rb := RigidBody3D.new()
-	rb.collision_layer = 0
-	rb.collision_mask = 1
-	rb.mass = 0.05
-	var m := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.010
-	cm.bottom_radius = 0.011
-	cm.height = 0.048
-	cm.radial_segments = 6
-	m.mesh = cm
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.92, 0.74, 0.24)
-	mat.metallic = 0.88
-	mat.roughness = 0.26
-	m.material_override = mat
-	rb.add_child(m)
-	var cs := CollisionShape3D.new()
-	var sh := BoxShape3D.new()
-	sh.size = Vector3(0.02, 0.05, 0.02)
-	cs.shape = sh
-	rb.add_child(cs)
-	root.add_child(rb)
+	# Ring-pooled brass shell casings (zero mid-firefight node/material allocations!)
+	if not _casing_pool.is_empty() and not is_instance_valid(_casing_pool[0]):
+		_casing_pool.clear()
+		_casing_pool_idx = 0
+	var rb: RigidBody3D
+	if _casing_pool.size() < 14:
+		rb = RigidBody3D.new()
+		rb.collision_layer = 0
+		rb.collision_mask = 1
+		rb.mass = 0.05
+		var m := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.010
+		cm.bottom_radius = 0.011
+		cm.height = 0.048
+		cm.radial_segments = 6
+		m.mesh = cm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.92, 0.74, 0.24)
+		mat.metallic = 0.88
+		mat.roughness = 0.26
+		m.material_override = mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rb.add_child(m)
+		var cs := CollisionShape3D.new()
+		var sh := BoxShape3D.new()
+		sh.size = Vector3(0.02, 0.05, 0.02)
+		cs.shape = sh
+		rb.add_child(cs)
+		root.add_child(rb)
+		_casing_pool.append(rb)
+	else:
+		rb = _casing_pool[_casing_pool_idx]
+		_casing_pool_idx = (_casing_pool_idx + 1) % _casing_pool.size()
 	var right_dir := Basis(Vector3.UP, _aim_yaw) * Vector3.RIGHT
 	rb.global_position = global_position + Vector3(0.0, 1.44, 0.0) + right_dir * 0.28
 	rb.linear_velocity = velocity + right_dir * randf_range(2.2, 3.8) + Vector3.UP * randf_range(1.6, 2.8)
 	rb.angular_velocity = Vector3(randf_range(-14.0, 14.0), randf_range(-14.0, 14.0), randf_range(-14.0, 14.0))
-	get_tree().create_timer(2.2).timeout.connect(rb.queue_free)
 
 func _perform_rifle_shot() -> void:
 	if reload_timer > 0.0:
@@ -1298,82 +1324,103 @@ func _spawn_impact_sparks(pos: Vector3, normal: Vector3) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
-	var sp := GPUParticles3D.new()
-	sp.one_shot = true
-	sp.explosiveness = 0.95
-	sp.amount = 8
-	sp.lifetime = 0.24
-	var pm := ParticleProcessMaterial.new()
-	pm.direction = normal if normal.length_squared() > 0.1 else Vector3.UP
-	pm.spread = 58.0
-	pm.gravity = Vector3(0.0, -14.0, 0.0)
-	pm.initial_velocity_min = 2.8
-	pm.initial_velocity_max = 6.5
-	pm.scale_min = 0.05
-	pm.scale_max = 0.11
-	var grad := Gradient.new()
-	grad.add_point(0.0, Color(1.0, 0.92, 0.55, 1.0))
-	grad.add_point(1.0, Color(0.95, 0.42, 0.08, 0.0))
-	var gt := GradientTexture1D.new()
-	gt.gradient = grad
-	pm.color_ramp = gt
-	sp.process_material = pm
-	var q := QuadMesh.new()
-	q.size = Vector2(0.14, 0.14)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = WorldSim.get_soft_puff_texture()
-	q.material = mat
-	sp.draw_pass_1 = q
-	root.add_child(sp)
+	# Ring-pooled bullet impact sparks (zero mid-firefight GPUParticles3D allocations!)
+	if not _spark_pool.is_empty() and not is_instance_valid(_spark_pool[0]):
+		_spark_pool.clear()
+		_spark_pool_idx = 0
+	var sp: GPUParticles3D
+	if _spark_pool.size() < 12:
+		sp = GPUParticles3D.new()
+		sp.one_shot = true
+		sp.explosiveness = 0.95
+		sp.amount = 8
+		sp.lifetime = 0.24
+		var pm := ParticleProcessMaterial.new()
+		pm.spread = 58.0
+		pm.gravity = Vector3(0.0, -14.0, 0.0)
+		pm.initial_velocity_min = 2.8
+		pm.initial_velocity_max = 6.5
+		pm.scale_min = 0.05
+		pm.scale_max = 0.11
+		var grad := Gradient.new()
+		grad.add_point(0.0, Color(1.0, 0.92, 0.55, 1.0))
+		grad.add_point(1.0, Color(0.95, 0.42, 0.08, 0.0))
+		var gt := GradientTexture1D.new()
+		gt.gradient = grad
+		pm.color_ramp = gt
+		sp.process_material = pm
+		var q := QuadMesh.new()
+		q.size = Vector2(0.14, 0.14)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		mat.vertex_color_use_as_albedo = true
+		mat.albedo_texture = WorldSim.get_soft_puff_texture()
+		q.material = mat
+		sp.draw_pass_1 = q
+		root.add_child(sp)
+		_spark_pool.append(sp)
+	else:
+		sp = _spark_pool[_spark_pool_idx]
+		_spark_pool_idx = (_spark_pool_idx + 1) % _spark_pool.size()
+	(sp.process_material as ParticleProcessMaterial).direction = normal if normal.length_squared() > 0.1 else Vector3.UP
 	sp.global_position = pos + normal * 0.04
+	sp.restart()
 	sp.emitting = true
-	get_tree().create_timer(0.35).timeout.connect(sp.queue_free)
 
 func _spawn_hit_blood_mist(pos: Vector3, bullet_dir: Vector3, heavy: bool = false) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
-	var mist := GPUParticles3D.new()
-	mist.one_shot = true
-	mist.explosiveness = 0.94
-	mist.amount = 14 if heavy else 8
-	mist.lifetime = 0.30 if heavy else 0.24
-	var pm := ParticleProcessMaterial.new()
+	# Ring-pooled arterial blood-mist puffs (zero mid-firefight GPUParticles3D allocations!)
+	if not _blood_pool.is_empty() and not is_instance_valid(_blood_pool[0]):
+		_blood_pool.clear()
+		_blood_pool_idx = 0
+	var mist: GPUParticles3D
+	if _blood_pool.size() < 12:
+		mist = GPUParticles3D.new()
+		mist.one_shot = true
+		mist.explosiveness = 0.94
+		mist.amount = 12
+		mist.lifetime = 0.28
+		var pm := ParticleProcessMaterial.new()
+		pm.spread = 44.0
+		pm.gravity = Vector3(0.0, -9.8, 0.0)
+		pm.initial_velocity_min = 2.0
+		pm.initial_velocity_max = 5.2
+		pm.scale_min = 0.12
+		pm.scale_max = 0.28
+		var grad := Gradient.new()
+		grad.add_point(0.0, Color(0.76, 0.03, 0.04, 0.94))
+		grad.add_point(0.55, Color(0.42, 0.01, 0.02, 0.68))
+		grad.add_point(1.0, Color(0.18, 0.0, 0.01, 0.0))
+		var gt := GradientTexture1D.new()
+		gt.gradient = grad
+		pm.color_ramp = gt
+		mist.process_material = pm
+		var q := QuadMesh.new()
+		q.size = Vector2(0.28, 0.28)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		mat.vertex_color_use_as_albedo = true
+		mat.albedo_texture = WorldSim.get_soft_puff_texture()
+		q.material = mat
+		mist.draw_pass_1 = q
+		root.add_child(mist)
+		_blood_pool.append(mist)
+	else:
+		mist = _blood_pool[_blood_pool_idx]
+		_blood_pool_idx = (_blood_pool_idx + 1) % _blood_pool.size()
 	var spray_dir := (bullet_dir * 0.65 + Vector3.UP * 0.35).normalized()
-	pm.direction = spray_dir
-	pm.spread = 48.0 if heavy else 38.0
-	pm.gravity = Vector3(0.0, -9.8, 0.0)
-	pm.initial_velocity_min = 2.4 if heavy else 1.6
-	pm.initial_velocity_max = 5.8 if heavy else 4.0
-	pm.scale_min = 0.14 if heavy else 0.10
-	pm.scale_max = 0.32 if heavy else 0.22
-	var grad := Gradient.new()
-	grad.add_point(0.0, Color(0.76, 0.03, 0.04, 0.94))
-	grad.add_point(0.55, Color(0.42, 0.01, 0.02, 0.68))
-	grad.add_point(1.0, Color(0.18, 0.0, 0.01, 0.0))
-	var gt := GradientTexture1D.new()
-	gt.gradient = grad
-	pm.color_ramp = gt
-	mist.process_material = pm
-	var q := QuadMesh.new()
-	q.size = Vector2(0.28, 0.28)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = WorldSim.get_soft_puff_texture()
-	q.material = mat
-	mist.draw_pass_1 = q
-	root.add_child(mist)
+	(mist.process_material as ParticleProcessMaterial).direction = spray_dir
+	mist.scale = Vector3.ONE * (1.30 if heavy else 0.92)
 	mist.global_position = pos + bullet_dir * 0.06
+	mist.restart()
 	mist.emitting = true
-	get_tree().create_timer(0.42).timeout.connect(mist.queue_free)
 
 func _perform_sniper_shot() -> void:
 	if reload_timer > 0.0:

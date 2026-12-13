@@ -30,6 +30,10 @@ var _hud_hp: Label = null
 var _hud_mode: Label = null
 var _hud_weapon: Label = null
 var _visual_mat_cache: Dictionary = {}
+var _world_env: Environment = null
+var _sun_light: DirectionalLight3D = null
+var _grass_mmi: MultiMeshInstance3D = null
+var _gfx_preset: int = 2 ## 2 = HIGH, 1 = MEDIUM, 0 = LOW
 var _hud_controls: Label = null
 var _hud_feed: Label = null
 var _hud_score_pill: PanelContainer = null
@@ -252,6 +256,7 @@ func _setup_environment_and_sun() -> void:
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
+	_world_env = env
 	add_child(world_env)
 
 	var sun := DirectionalLight3D.new()
@@ -263,6 +268,7 @@ func _setup_environment_and_sun() -> void:
 	sun.directional_shadow_max_distance = 145.0
 	sun.directional_shadow_fade_start = 0.80
 	sun.rotation_degrees = Vector3(-24.0, 38.0, 0.0)
+	_sun_light = sun
 	add_child(sun)
 	_build_horizon_mountains_and_clouds()
 
@@ -393,24 +399,34 @@ func _setup_nav_region_and_world() -> void:
 		_on_disaster_status("FLASHOVER in House %d Floor %d! Ventilation reignited the room!" % [hid + 1, fl + 1])
 	)
 
-	# Yellow center dashes & zebra crosswalks across the multi-block Barangay Town road network!
+	# GPU-Instanced Yellow center dashes & zebra crosswalks (2 MultiMesh draw calls instead of ~125 nodes!)
+	var dash_xforms: Array[Transform3D] = []
 	for i in range(-30, 31):
 		var dx := float(i) * 4.5
 		if absf(dx) > 5.8 and absf(absf(dx) - 68.0) > 5.0:
-			_add_visual_box(_nav_region, Vector3(dx, 0.048, 9.5), Vector3(2.2, 0.01, 0.16), Color(0.95, 0.80, 0.12), 0.78)
+			dash_xforms.append(Transform3D(Basis.IDENTITY, Vector3(dx, 0.048, 9.5)))
 			if absf(dx) <= 115.0:
-				_add_visual_box(_nav_region, Vector3(dx, 0.048, -52.0), Vector3(2.2, 0.01, 0.16), Color(0.95, 0.80, 0.12), 0.78)
+				dash_xforms.append(Transform3D(Basis.IDENTITY, Vector3(dx, 0.048, -52.0)))
 	for j in range(-22, 23):
 		var dz := float(j) * 4.6
 		if (dz < 3.5 or dz > 15.5) and (dz < -57.0 or dz > -47.0):
-			_add_visual_box(_nav_region, Vector3(0.0, 0.048, dz), Vector3(0.16, 0.01, 2.2), Color(0.95, 0.80, 0.12), 0.78)
-	# Zebra crosswalks around the central intersection & boulevard
+			dash_xforms.append(Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(0.0, 0.048, dz)))
+	var dash_mat := StandardMaterial3D.new()
+	dash_mat.albedo_color = Color(0.95, 0.80, 0.12)
+	dash_mat.roughness = 0.78
+	_spawn_box_multimesh(_nav_region, "RoadDashesMMI", Vector3(2.2, 0.01, 0.16), dash_mat, dash_xforms)
+
+	var zebra_xforms: Array[Transform3D] = []
 	for cx in [-42.0, -7.2, 7.2, 42.0]:
 		for bi in range(6):
-			_add_visual_box(_nav_region, Vector3(cx, 0.052, 6.2 + bi * 1.3), Vector3(2.4, 0.01, 0.48), Color(0.88, 0.90, 0.92), 0.88)
+			zebra_xforms.append(Transform3D(Basis.IDENTITY, Vector3(cx, 0.052, 6.2 + bi * 1.3)))
 	for cz in [2.6, 16.4]:
 		for bi in range(6):
-			_add_visual_box(_nav_region, Vector3(-3.2 + bi * 1.28, 0.052, cz), Vector3(0.48, 0.01, 2.4), Color(0.88, 0.90, 0.92), 0.88)
+			zebra_xforms.append(Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(-3.2 + bi * 1.28, 0.052, cz)))
+	var zebra_mat := StandardMaterial3D.new()
+	zebra_mat.albedo_color = Color(0.88, 0.90, 0.92)
+	zebra_mat.roughness = 0.88
+	_spawn_box_multimesh(_nav_region, "CrosswalkStripesMMI", Vector3(2.4, 0.01, 0.48), zebra_mat, zebra_xforms)
 
 	# =========================================================================
 	# 22 FURNISHED DESTRUCTIBLE BUILDINGS AT 1.5x HUMAN-PROPORTIONAL SCALE!
@@ -735,6 +751,44 @@ func _unhandled_input(event: InputEvent) -> void:
 			if is_instance_valid(n):
 				n.visible = not _cutaway_enabled
 		_on_disaster_status("Cutaway Interior View: %s ([V] to toggle)" % ("ON" if _cutaway_enabled else "OFF"))
+	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F4:
+		_cycle_graphics_preset()
+
+func _cycle_graphics_preset() -> void:
+	_gfx_preset = (_gfx_preset + 2) % 3 # Cycles HIGH (2) -> MEDIUM (1) -> LOW (0) -> HIGH (2)
+	var label := "HIGH"
+	if _gfx_preset == 2:
+		label = "HIGH"
+		if _world_env != null:
+			_world_env.ssao_enabled = true
+			_world_env.glow_enabled = true
+		if _sun_light != null:
+			_sun_light.directional_shadow_max_distance = 145.0
+		if _grass_mmi != null:
+			_grass_mmi.visible = true
+			_grass_mmi.visibility_range_end = 78.0
+	elif _gfx_preset == 1:
+		label = "MEDIUM"
+		if _world_env != null:
+			_world_env.ssao_enabled = false
+			_world_env.glow_enabled = true
+		if _sun_light != null:
+			_sun_light.directional_shadow_max_distance = 95.0
+		if _grass_mmi != null:
+			_grass_mmi.visible = true
+			_grass_mmi.visibility_range_end = 48.0
+	else:
+		label = "LOW (MAX FPS)"
+		if _world_env != null:
+			_world_env.ssao_enabled = false
+			_world_env.glow_enabled = false
+		if _sun_light != null:
+			_sun_light.directional_shadow_max_distance = 55.0
+		if _grass_mmi != null:
+			_grass_mmi.visible = false
+	_on_disaster_status("Graphics Preset: %s ([F4] to cycle)" % label)
+	if _crosshair_hud != null:
+		_crosshair_hud.trigger_callout("GRAPHICS: %s" % label, Color(0.45, 0.90, 1.0))
 
 func _build_barangay_house(origin: Vector3, wall_col: Color, roof_col: Color, idx: int) -> void:
 	var house := Node3D.new()
@@ -1611,33 +1665,43 @@ func _build_instanced_grass_tufts() -> void:
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.visibility_range_end = 78.0
 	mmi.visibility_range_end_margin = 10.0
+	_grass_mmi = mmi
 	add_child(mmi)
 
+func _spawn_box_multimesh(parent: Node3D, mesh_name: String, box_size: Vector3, mat: Material, xforms: Array[Transform3D], vis_end: float = 0.0) -> MultiMeshInstance3D:
+	var bm := BoxMesh.new()
+	bm.size = box_size
+	bm.material = mat
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = bm
+	mm.instance_count = xforms.size()
+	for i in range(xforms.size()):
+		mm.set_instance_transform(i, xforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = mesh_name
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vis_end > 0.0:
+		mmi.visibility_range_end = vis_end
+	parent.add_child(mmi)
+	return mmi
+
 func _build_boulevard_curbs_and_clutter() -> void:
-	# Raised concrete curb stones & dark iron storm-drain grates along the main E-W Boulevard!
+	# GPU-Instanced concrete curb stones & dark iron storm-drain grates (2 MultiMesh draw calls!)
 	var curb_mat := PBRMaterials.make_concrete(Color(0.54, 0.54, 0.52))
 	var drain_mat := StandardMaterial3D.new()
 	drain_mat.albedo_color = Color(0.14, 0.15, 0.16)
 	drain_mat.roughness = 0.58
 	drain_mat.metallic = 0.72
+	var curb_xforms: Array[Transform3D] = []
+	var drain_xforms: Array[Transform3D] = []
 	for seg_x in [-108.0, -86.0, -40.0, -22.0, 22.0, 40.0, 86.0, 108.0]:
 		for cz in [4.38, 14.62]:
-			var curb := MeshInstance3D.new()
-			var cb := BoxMesh.new()
-			cb.size = Vector3(16.0, 0.14, 0.24)
-			curb.mesh = cb
-			curb.material_override = curb_mat
-			curb.position = Vector3(seg_x, 0.08, cz)
-			curb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(curb)
-			var grate := MeshInstance3D.new()
-			var gb := BoxMesh.new()
-			gb.size = Vector3(0.72, 0.03, 0.44)
-			grate.mesh = gb
-			grate.material_override = drain_mat
-			grate.position = Vector3(seg_x, 0.045, cz + (0.34 if cz < 9.5 else -0.34))
-			grate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(grate)
+			curb_xforms.append(Transform3D(Basis.IDENTITY, Vector3(seg_x, 0.08, cz)))
+			drain_xforms.append(Transform3D(Basis.IDENTITY, Vector3(seg_x, 0.045, cz + (0.34 if cz < 9.5 else -0.34))))
+	_spawn_box_multimesh(self, "BoulevardCurbsMMI", Vector3(16.0, 0.14, 0.24), curb_mat, curb_xforms)
+	_spawn_box_multimesh(self, "StormDrainsMMI", Vector3(0.72, 0.03, 0.44), drain_mat, drain_xforms, 75.0)
 
 	# Street-level wooden crates & terracotta potted plants outside Sari-Sari stores, timber houses & villas!
 	var crate_mat := StandardMaterial3D.new()
