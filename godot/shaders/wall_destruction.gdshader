@@ -57,6 +57,10 @@ float fbm3d(vec3 p) {
 	return v;
 }
 
+float fbm3d_fast(vec3 p) {
+	return noise3d(p) * 0.65 + noise3d(p * 2.07 + vec3(3.1, 1.7, 4.3)) * 0.35;
+}
+
 // Sharp Voronoi edge distance for authentic hairline concrete/plaster fracture cracks
 vec2 voronoi_edge(vec3 p) {
 	vec3 n = floor(p);
@@ -91,25 +95,57 @@ void fragment() {
 	vec3 col = albedo_tint.rgb;
 	float wall_vert = 1.0 - abs(v_world_norm.y);
 
-	// 1. Tactile painted stucco / concrete micro-grain OR horizontal timber plank grain & knots!
+	// 1. Tactile painted stucco / concrete micro-grain OR horizontal timber plank grain OR weathered galvanized-iron yero roof!
 	float micro = noise3d(v_world_pos * 18.0) * 0.65 + noise3d(v_world_pos * 44.0) * 0.35;
-	float weather = smoothstep(0.36, 0.80, fbm3d(v_world_pos * 0.85));
-	float rain = smoothstep(0.45, 0.84, fbm3d(vec3(v_world_pos.x * 2.4, v_world_pos.y * 0.32, v_world_pos.z * 2.4)));
 	float base_grime = smoothstep(1.05, -0.05, v_world_pos.y) * wall_vert * (0.55 + 0.45 * micro);
 	float plank_groove = 0.0;
 	float roof_rib = 0.0;
 	float rust_mask = 0.0;
 
 	if (u_is_roof > 0.5) {
-		// Corrugated Galvanized-Iron Filipino "Yero" Metal Roof with ribs, sheet seams & tropical rust streaks!
-		float rib = sin(v_world_pos.x * 26.0) * 0.5 + 0.5;
-		roof_rib = rib;
-		float seam = 1.0 - smoothstep(0.0, 0.06, abs(fract(v_world_pos.z / 2.6) - 0.5));
-		rust_mask = smoothstep(0.52, 0.80, fbm3d(vec3(v_world_pos.x * 0.65, 0.0, v_world_pos.z * 0.35))) * (0.65 + 0.35 * seam);
-		col *= mix(0.84, 1.16, rib);
-		col *= mix(1.0, 0.62, seam * 0.65);
-		vec3 rust_col = vec3(0.46, 0.22, 0.10) * (0.82 + 0.36 * micro);
-		col = mix(col, rust_col, rust_mask * 0.72);
+		// Realistic Sun-Faded Painted Galvanized-Iron Filipino "Yero" Roof:
+		// - Top-surface only (fascia edges stay clean weathered trim)
+		// - Distance-faded trapezoidal sheet-metal ribs (zero harsh moire aliasing!)
+		// - Per-sheet panel tonal variation + lap seams + seam-bleeding multi-tone tropical rust
+		float top_mask = smoothstep(0.55, 0.85, abs(v_world_norm.y));
+		float cam_dist = length(VERTEX);
+		float detail_fade = 1.0 - smoothstep(28.0, 88.0, cam_dist);
+
+		// Desaturate bright roof paint into authentic sun-bleached chalky tropical patina
+		float luma = dot(col, vec3(0.299, 0.587, 0.114));
+		col = mix(col, vec3(luma * 1.06 + 0.05), 0.32);
+
+		// Individual 1.35m x 2.75m metal sheet panels with subtle tone variation & lap seams
+		vec2 sheet_id = floor(vec2(v_world_pos.x / 1.35, v_world_pos.z / 2.75));
+		float sheet_var = 0.91 + 0.17 * hash31(vec3(sheet_id.x, sheet_id.y, 7.3));
+		vec2 sheet_f = fract(vec2(v_world_pos.x / 1.35, v_world_pos.z / 2.75));
+		float lap_z = 1.0 - smoothstep(0.0, 0.045, min(sheet_f.y, 1.0 - sheet_f.y));
+		float lap_x = 1.0 - smoothstep(0.0, 0.032, min(sheet_f.x, 1.0 - sheet_f.x));
+		float seam = max(lap_z, lap_x * 0.7) * top_mask;
+
+		// Soft trapezoidal corrugated ribs (0.36m pitch) — distance-faded to prevent aliasing!
+		float rib_phase = abs(fract(v_world_pos.x / 0.36) - 0.5) * 2.0;
+		float trap_rib = smoothstep(0.22, 0.62, rib_phase);
+		roof_rib = (trap_rib - 0.5) * top_mask * detail_fade;
+
+		// Sun-chalking & rain-wash dirt streaks running along the roof channels
+		float grime_streak = fbm3d_fast(vec3(v_world_pos.x * 1.4, 0.0, v_world_pos.z * 0.28));
+		float dust = smoothstep(0.42, 0.82, fbm3d_fast(vec3(v_world_pos.x * 0.35, 0.0, v_world_pos.z * 0.35)));
+
+		col *= mix(1.0, sheet_var, top_mask);
+		col *= mix(1.0, mix(0.86, 1.08, trap_rib), top_mask * detail_fade * 0.85);
+		col *= mix(1.0, 0.70, seam * 0.65);
+		col = mix(col, col * vec3(0.76, 0.74, 0.70), grime_streak * 0.32 * top_mask);
+		col = mix(col, vec3(0.56, 0.54, 0.50), dust * 0.20 * top_mask);
+
+		// Organic multi-tone rust bleeding outward from panel lap seams & weather pockets
+		float rust_n = fbm3d_fast(vec3(v_world_pos.x * 0.95, 0.0, v_world_pos.z * 0.55));
+		float rust_field = rust_n + seam * 0.36 + (1.0 - trap_rib) * 0.08 * detail_fade;
+		rust_mask = smoothstep(0.62, 0.88, rust_field) * top_mask;
+		vec3 rust_dark = vec3(0.24, 0.11, 0.06);
+		vec3 rust_warm = vec3(0.48, 0.22, 0.09);
+		vec3 rust_col = mix(rust_warm, rust_dark, smoothstep(0.5, 0.92, rust_n)) * (0.82 + 0.32 * micro);
+		col = mix(col, rust_col, rust_mask * 0.82);
 	} else if (u_is_wood > 0.5) {
 		// Authentic Filipino hardwood / timber plank siding (horizontal boards + wood grain + plank seams)
 		float board_coord = (wall_vert > 0.5 ? v_world_pos.y : v_world_pos.z) * 4.2;
@@ -118,11 +154,13 @@ void fragment() {
 		plank_groove = 1.0 - smoothstep(0.0, 0.065, min(board_frac, 1.0 - board_frac));
 		float board_tone = 0.86 + 0.28 * hash31(vec3(board_id, board_id * 1.7, 3.1));
 		vec3 grain_p = vec3(v_world_pos.x * 1.8, v_world_pos.y * 16.0, v_world_pos.z * 1.8) + vec3(board_id * 3.7, 0.0, board_id * 2.1);
-		float grain = sin(grain_p.y * 1.4 + fbm3d(grain_p * 0.65) * 6.5) * 0.5 + 0.5;
+		float grain = sin(grain_p.y * 1.4 + fbm3d_fast(grain_p * 0.65) * 6.5) * 0.5 + 0.5;
 		col *= board_tone * mix(0.84, 1.12, grain);
 		col *= mix(1.0, 0.42, plank_groove * 0.85);
 		col = mix(col, col * vec3(0.55, 0.46, 0.36), base_grime * 0.42);
 	} else {
+		float weather = smoothstep(0.36, 0.80, fbm3d_fast(v_world_pos * 0.85));
+		float rain = smoothstep(0.45, 0.84, fbm3d_fast(vec3(v_world_pos.x * 2.4, v_world_pos.y * 0.32, v_world_pos.z * 2.4)));
 		col *= mix(1.0, 0.93 + micro * 0.13, 0.85);
 		col *= mix(1.0, 0.86, weather * 0.45);
 		col *= mix(1.0, 0.88, rain * wall_vert * 0.40);
@@ -174,20 +212,20 @@ void fragment() {
 	}
 
 	// 4. Procedural micro-bump & crack-recess normal perturbation so cracks, wood planks & metal roof ribs catch sun & firelight!
-	float h_bump = micro * 0.14 + roof_rib * 0.42 - plank_groove * 0.38 - spall_mask * 0.35 - surf_crack * 0.95;
+	float h_bump = micro * 0.14 + roof_rib * 0.24 - plank_groove * 0.38 - spall_mask * 0.35 - surf_crack * 0.95;
 	vec3 dpdx = dFdx(VERTEX);
 	vec3 dpdy = dFdy(VERTEX);
 	float dhdx = dFdx(h_bump);
 	float dhdy = dFdy(h_bump);
 	vec3 surf_grad = normalize(cross(dpdx, dpdy));
 	if (length(dpdx) > 0.0001 && length(dpdy) > 0.0001) {
-		NORMAL = normalize(NORMAL - (dpdx * dhdx + dpdy * dhdy) * 1.8);
+		NORMAL = normalize(NORMAL - (dpdx * dhdx + dpdy * dhdy) * 1.6);
 	}
 
 	ALBEDO = col;
-	float base_rough = u_is_roof > 0.5 ? mix(0.42, 0.88, rust_mask) : mix(0.86, 0.97, max(surf_crack, u_char));
-	ROUGHNESS = clamp(base_rough + (micro - 0.5) * 0.14, 0.34, 0.98);
-	METALLIC = u_is_roof > 0.5 ? mix(0.56, 0.12, rust_mask) : 0.02;
+	float base_rough = u_is_roof > 0.5 ? mix(0.68, 0.94, rust_mask) : mix(0.86, 0.97, max(surf_crack, u_char));
+	ROUGHNESS = clamp(base_rough + (micro - 0.5) * 0.12, 0.54, 0.98);
+	METALLIC = u_is_roof > 0.5 ? mix(0.18, 0.04, rust_mask) : 0.02;
 
 	// Subtle glowing orange-red embers inside charred fissures
 	if (ember_mask > 0.01) {

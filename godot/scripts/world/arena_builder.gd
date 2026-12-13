@@ -29,6 +29,7 @@ var _player: FighterController = null
 var _hud_hp: Label = null
 var _hud_mode: Label = null
 var _hud_weapon: Label = null
+var _visual_mat_cache: Dictionary = {}
 var _hud_controls: Label = null
 var _hud_feed: Label = null
 var _hud_score_pill: PanelContainer = null
@@ -1521,6 +1522,9 @@ func _build_barangay_banderitas_and_wires(pole_xs: Array[float]) -> void:
 		lamp.omni_range = 14.5
 		lamp.omni_attenuation = 1.6
 		lamp.shadow_enabled = false
+		lamp.distance_fade_enabled = true
+		lamp.distance_fade_begin = 32.0
+		lamp.distance_fade_length = 12.0
 		lamp.position = Vector3(lx, 5.1, 4.2)
 		add_child(lamp)
 
@@ -1605,6 +1609,8 @@ func _build_instanced_grass_tufts() -> void:
 	mmi.name = "InstancedGrassTufts"
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.visibility_range_end = 78.0
+	mmi.visibility_range_end_margin = 10.0
 	add_child(mmi)
 
 func _build_boulevard_curbs_and_clutter() -> void:
@@ -1667,6 +1673,7 @@ func _build_boulevard_curbs_and_clutter() -> void:
 		pot.material_override = pot_mat
 		pot.position = cpos + Vector3(0.75, 0.18, 0.15)
 		pot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pot.visibility_range_end = 65.0
 		add_child(pot)
 		var plant := MeshInstance3D.new()
 		var sm := SphereMesh.new()
@@ -1678,6 +1685,7 @@ func _build_boulevard_curbs_and_clutter() -> void:
 		plant.material_override = leaf_mat
 		plant.position = cpos + Vector3(0.75, 0.48, 0.15)
 		plant.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		plant.visibility_range_end = 65.0
 		add_child(plant)
 
 func _add_destructible_wall(parent: Node3D, pos: Vector3, size: Vector3, color: Color, p_house_id: int = -1, p_floor: int = 0, p_is_wood: bool = false) -> DestructibleWall:
@@ -1722,13 +1730,23 @@ func _add_static_box_mat(parent: Node3D, pos: Vector3, size: Vector3, mat: Mater
 func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, roughness: float) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
 	mesh.position = pos * _bldg_scale
+	var scaled_sz := size * _bldg_scale
 	var box := BoxMesh.new()
-	box.size = size * _bldg_scale
+	box.size = scaled_sz
 	mesh.mesh = box
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = roughness
+	var mat_key := "%s_%.2f" % [color.to_html(false), roughness]
+	var mat: StandardMaterial3D
+	if _visual_mat_cache.has(mat_key):
+		mat = _visual_mat_cache[mat_key]
+	else:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = color
+		mat.roughness = roughness
+		_visual_mat_cache[mat_key] = mat
 	mesh.material_override = mat
+	# Auto-cull shadow pass on flat road markings, thin trim, and tiny decorative boxes (huge GPU win!)
+	if scaled_sz.y <= 0.16 or maxf(scaled_sz.x, maxf(scaled_sz.y, scaled_sz.z)) <= 0.85:
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mesh)
 	return mesh
 
