@@ -324,9 +324,13 @@ func _spawn_collapsed_slab_fragments(impact_origin: Vector3, extra_vel: Vector3)
 		WorldSim.register_structural_slab(rb)
 
 func _spawn_broken_wall_stump() -> void:
-	# Leave a jagged broken concrete wall base + bent exposed rebar along the ground floor foundation!
+	# Leave a jagged broken concrete wall base + bent exposed rebar ONLY for walls resting on the ground!
+	# Prevents window headers, upper lintels, or elevated watchtower parapets from spawning floating stumps in mid-air!
 	var root := get_tree().current_scene
 	if root == null:
+		return
+	var base_y := global_position.y - _wall_size.y * 0.5
+	if base_y > 0.45:
 		return
 	var is_x_aligned := _wall_size.x >= _wall_size.z
 	var span := _wall_size.x if is_x_aligned else _wall_size.z
@@ -336,7 +340,6 @@ func _spawn_broken_wall_stump() -> void:
 	var stump_root := StaticBody3D.new()
 	stump_root.collision_layer = 1
 	stump_root.collision_mask = 1 | 2
-	var base_y := global_position.y - _wall_size.y * 0.5
 
 	var stump_mat := ShaderMaterial.new()
 	stump_mat.shader = DestructionShader

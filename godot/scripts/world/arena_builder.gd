@@ -30,10 +30,11 @@ var _hud_hp: Label = null
 var _hud_mode: Label = null
 var _hud_weapon: Label = null
 var _visual_mat_cache: Dictionary = {}
+var _building_pads: Array[Rect2] = [] ## World XZ footprints of all building foundations (prevents grass/bushes clipping!)
 var _world_env: Environment = null
 var _sun_light: DirectionalLight3D = null
 var _grass_mmi: MultiMeshInstance3D = null
-var _gfx_preset: int = 2 ## 2 = HIGH, 1 = MEDIUM, 0 = LOW
+var _gfx_preset: int = 1 ## 2 = ULTRA (SSAO), 1 = HIGH (Default 60+ FPS), 0 = LOW (MAX FPS)
 var _hud_controls: Label = null
 var _hud_feed: Label = null
 var _hud_score_pill: PanelContainer = null
@@ -233,7 +234,7 @@ func _setup_environment_and_sun() -> void:
 	env.ambient_light_sky_contribution = 0.52
 	env.ambient_light_energy = 0.52
 	env.sdfgi_enabled = false
-	env.ssao_enabled = true
+	env.ssao_enabled = false
 	env.ssao_radius = 1.35
 	env.ssao_intensity = 1.35
 	env.ssil_enabled = false
@@ -755,10 +756,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		_cycle_graphics_preset()
 
 func _cycle_graphics_preset() -> void:
-	_gfx_preset = (_gfx_preset + 2) % 3 # Cycles HIGH (2) -> MEDIUM (1) -> LOW (0) -> HIGH (2)
+	_gfx_preset = (_gfx_preset + 1) % 3 # Cycles HIGH (1) -> ULTRA SSAO (2) -> LOW MAX FPS (0) -> HIGH (1)
 	var label := "HIGH"
 	if _gfx_preset == 2:
-		label = "HIGH"
+		label = "ULTRA (SSAO)"
 		if _world_env != null:
 			_world_env.ssao_enabled = true
 			_world_env.glow_enabled = true
@@ -768,15 +769,15 @@ func _cycle_graphics_preset() -> void:
 			_grass_mmi.visible = true
 			_grass_mmi.visibility_range_end = 78.0
 	elif _gfx_preset == 1:
-		label = "MEDIUM"
+		label = "HIGH (FAST)"
 		if _world_env != null:
 			_world_env.ssao_enabled = false
 			_world_env.glow_enabled = true
 		if _sun_light != null:
-			_sun_light.directional_shadow_max_distance = 95.0
+			_sun_light.directional_shadow_max_distance = 120.0
 		if _grass_mmi != null:
 			_grass_mmi.visible = true
-			_grass_mmi.visibility_range_end = 48.0
+			_grass_mmi.visibility_range_end = 68.0
 	else:
 		label = "LOW (MAX FPS)"
 		if _world_env != null:
@@ -1330,15 +1331,14 @@ func _build_sniper_perch(origin: Vector3, yaw_deg: float = 0.0) -> void:
 		br1.rotation_degrees.x = 42.0
 		var br2 := _add_visual_box(tower, Vector3(sx, plat_h * 0.5, 0.0), Vector3(0.12, 0.14, 5.4), dark_wood, 0.85)
 		br2.rotation_degrees.x = -42.0
-	# Stacked sandbags crowning the front sniper parapet
-	for sbi in range(5):
-		var sbx := -1.55 + float(sbi) * 0.78
-		_add_visual_box(tower, Vector3(sbx, plat_h + 1.24, 2.05), Vector3(0.66, 0.24, 0.34), Color(0.64, 0.58, 0.44), 0.94)
-
 	# Destructible chest-high CHB/sandbag sniper parapet walls on front, left & right sides!
-	_add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 2.05), Vector3(4.2, 1.08, 0.22), Color(0.58, 0.54, 0.46))
+	var front_parapet := _add_destructible_wall(tower, Vector3(0.0, plat_h + 0.62, 2.05), Vector3(4.2, 1.08, 0.22), Color(0.58, 0.54, 0.46))
 	_add_destructible_wall(tower, Vector3(-2.05, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 4.2), Color(0.58, 0.54, 0.46))
 	_add_destructible_wall(tower, Vector3(2.05, plat_h + 0.62, 0.0), Vector3(0.22, 1.08, 4.2), Color(0.58, 0.54, 0.46))
+	# Parent the 5 sandbags directly to front_parapet so they NEVER float in mid-air if the parapet is destroyed!
+	for sbi in range(5):
+		var sbx := -1.55 + float(sbi) * 0.78
+		_add_visual_box(front_parapet, Vector3(sbx, 0.62, 0.0), Vector3(0.66, 0.24, 0.34), Color(0.64, 0.58, 0.44), 0.94)
 	# Lightweight corrugated roof canopy above the sniper nest
 	_add_visual_box(tower, Vector3(-2.0, plat_h + 1.6, 2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
 	_add_visual_box(tower, Vector3(2.0, plat_h + 1.6, 2.0), Vector3(0.14, 3.1, 0.14), Color(0.35, 0.36, 0.38), 0.6)
@@ -1434,7 +1434,16 @@ func _build_food_cart(origin: Vector3, umbrella_col: Color) -> void:
 	umb.material_override = umat
 	cart.add_child(umb)
 
+func _is_inside_building_pad(wx: float, wz: float, margin: float = 0.85) -> bool:
+	var pt := Vector2(wx, wz)
+	for r in _building_pads:
+		if r.grow(margin).has_point(pt):
+			return true
+	return false
+
 func _build_bush_cluster(origin: Vector3) -> void:
+	if _is_inside_building_pad(origin.x, origin.z, 1.1):
+		return
 	# Multi-tone layered tropical fern/shrub frond clusters (replaces plain spheres!)
 	var bush := Node3D.new()
 	bush.position = origin
@@ -1644,6 +1653,8 @@ func _build_instanced_grass_tufts() -> void:
 			continue
 		if gz >= -40.0 and gz <= -18.0 and absf(gx) < 62.0 and absf(gx) > 10.0:
 			continue
+		if _is_inside_building_pad(gx, gz, 0.95):
+			continue
 		positions.append(Vector3(gx, 0.02, gz))
 
 	var mm := MultiMesh.new()
@@ -1763,7 +1774,13 @@ func _add_destructible_slab(parent: Node3D, pos: Vector3, size: Vector3, color: 
 	var slab := DestructibleWall.new()
 	slab.position = pos * _bldg_scale
 	parent.add_child(slab)
-	slab.setup_box(size * _bldg_scale, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false, p_is_wood)
+	var scaled_sz := size * _bldg_scale
+	slab.setup_box(scaled_sz, color, p_house_id, p_floor, false, not p_is_roof, p_is_roof, false, p_is_wood)
+	if not p_is_roof and pos.y < 1.0 and scaled_sz.x >= 3.0 and scaled_sz.z >= 3.0:
+		var wp := slab.global_position
+		var pad_w := maxf(scaled_sz.x, scaled_sz.z) if absf(parent.rotation_degrees.y) > 40.0 else scaled_sz.x
+		var pad_d := maxf(scaled_sz.x, scaled_sz.z) if absf(parent.rotation_degrees.y) > 40.0 else scaled_sz.z
+		_building_pads.append(Rect2(wp.x - pad_w * 0.5, wp.z - pad_d * 0.5, pad_w, pad_d))
 	return slab
 
 func _add_shatterable_window(parent: Node3D, pos: Vector3, size: Vector3) -> ShatterableWindow:
@@ -1780,16 +1797,23 @@ func _add_static_box_mat(parent: Node3D, pos: Vector3, size: Vector3, mat: Mater
 	body.collision_mask = 1 | 2
 	var mesh := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = size * _bldg_scale
+	var scaled_sz := size * _bldg_scale
+	box.size = scaled_sz
 	mesh.mesh = box
 	mesh.material_override = mat
 	body.add_child(mesh)
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
-	shape.size = size * _bldg_scale
+	shape.size = scaled_sz
 	col.shape = shape
 	body.add_child(col)
 	parent.add_child(body)
+	# Record ground-level building foundation footprints so grass & bushes NEVER poke through concrete slabs!
+	if body.position.y < 1.2 and scaled_sz.x >= 3.0 and scaled_sz.z >= 3.0:
+		var wp := body.global_position
+		var pad_w := maxf(scaled_sz.x, scaled_sz.z) if absf(parent.rotation_degrees.y) > 40.0 else scaled_sz.x
+		var pad_d := maxf(scaled_sz.x, scaled_sz.z) if absf(parent.rotation_degrees.y) > 40.0 else scaled_sz.z
+		_building_pads.append(Rect2(wp.x - pad_w * 0.5, wp.z - pad_d * 0.5, pad_w, pad_d))
 
 func _add_visual_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, roughness: float) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
